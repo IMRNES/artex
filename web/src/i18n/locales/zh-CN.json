@@ -2724,5 +2724,12 @@
   "Search company…": "搜索企业…",
   "Failed to load companies": "加载企业失败",
   "No company found": "未找到企业",
-  "Manage companies": "管理企业"
+  "Manage companies": "管理企业",
+  "Batch Campaigns": "批量战役",
+  "C2 Command": "C2 指挥",
+  "Webshell Manager": "Webshell 管理",
+  "Toolbox": "工具箱",
+  "Knowledge Base": "知识库",
+  "Source Code Audit": "源码审计",
+  "POC Library": "POC 闭环"
 }

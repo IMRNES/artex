@@ -2724,5 +2724,12 @@
   "Search company…": "Şirket ara…",
   "Failed to load companies": "Şirketler yüklenemedi",
   "No company found": "Şirket bulunamadı",
-  "Manage companies": "Şirketleri yönet"
+  "Manage companies": "Şirketleri yönet",
+  "Batch Campaigns": "Toplu Kampanyalar",
+  "C2 Command": "C2 Komuta",
+  "Webshell Manager": "Webshell Yönetimi",
+  "Toolbox": "Araç Kutusu",
+  "Knowledge Base": "Bilgi Tabanı",
+  "Source Code Audit": "Kaynak Kodu Denetimi",
+  "POC Library": "POC Kütüphanesi"
 }

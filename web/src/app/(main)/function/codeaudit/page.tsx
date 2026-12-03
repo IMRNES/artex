@@ -1,6 +1,6 @@
 "use client";
 
-// codeaudit/page.tsx — 源码审计：上传源码 zip（XHR 进度条，支持大包）→ 一键创建审计任务。
+// codeaudit/page.tsx — Source Code Audit：上传Source ZIP（XHR 进度条，支持大包）→ 一键创建审计任务。
 // 审计任务里 agent 只读源码（Read/Grep/Glob），工具面按任务收口：不出网、不执行命令。
 import * as React from "react";
 import Link from "next/link";
@@ -27,7 +27,7 @@ function fmtSize(n: number): string {
 export default function CodeAuditPage() {
   const [uploads, setUploads] = React.useState<CodeUpload[]>([]);
   const [file, setFile] = React.useState<File | null>(null);
-  const [progress, setProgress] = React.useState(-1); // -1=空闲，0-100=上传中
+  const [progress, setProgress] = React.useState(-1); // -1=空闲，0-100=Uploading
   const [focus, setFocus] = React.useState("");
   const [creating, setCreating] = React.useState("");
 
@@ -52,19 +52,19 @@ export default function CodeAuditPage() {
       try {
         const j = JSON.parse(xhr.responseText);
         if (xhr.status >= 400) {
-          toast.error(j.error || `上传失败（HTTP ${xhr.status}）`);
+          toast.error(j.error || `Upload failed (HTTP ${xhr.status})`);
           return;
         }
-        toast.success(`已解压 ${j.file_count} 个文件（${fmtSize(j.total_bytes)}）`);
+        toast.success(`Extracted ${j.file_count} files (${fmtSize(j.total_bytes)})`);
         setFile(null);
         load();
       } catch {
-        toast.error("上传响应解析失败");
+        toast.error("Failed to parse upload response");
       }
     };
     xhr.onerror = () => {
       setProgress(-1);
-      toast.error("上传失败：网络中断（大包上传请确认网络稳定，上限 2GB）");
+      toast.error("Upload failed: network connection interrupted (for large uploads, ensure a stable connection; 2 GB limit)");
     };
     const fd = new FormData();
     fd.append("file", file);
@@ -76,7 +76,7 @@ export default function CodeAuditPage() {
     api
       .codeAuditCreateTask(u.id, focus)
       .then((r) => {
-        toast.success(`审计任务 #${r.task_id} 已创建并开始执行`);
+        toast.success(`Audit task #${r.task_id} created and started`);
         load();
       })
       .catch((e) => toast.error(e.message))
@@ -90,23 +90,23 @@ export default function CodeAuditPage() {
     <div className="flex min-w-0 flex-1 flex-col gap-4 p-4 sm:p-6">
       <div>
         <h1 className="flex items-center gap-2 text-lg font-semibold">
-          <FileCode2Icon className="size-5" /> 源码审计
+          <FileCode2Icon className="size-5" /> Source Code Audit
         </h1>
         <p className="text-sm text-muted-foreground">
-          上传源码 zip → AI 静态审计：接口清点与权限判定、SQL 注入 / 命令执行 / 未授权 / 路径穿越 / 硬编码凭据，
-          每条漏洞带 文件:行号 + 代码片段。审计任务不出网、不执行命令，结论全部由源码证据支撑。
+          Upload a source ZIP for an AI-powered static audit: endpoint inventory and authorization checks, SQL injection / command execution / unauthorized access / path traversal / hard-coded credentials,
+          Each finding includes a file:line reference and code snippet. Audit tasks do not access the network or execute commands; all conclusions are supported by source-code evidence.
         </p>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base"><FolderArchiveIcon className="size-4" /> 上传源码包</CardTitle>
-          <CardDescription>仅支持 .zip，上限 2GB / 解压后 6GB / 30 万文件。上传后立即解压，创建任务时搬入任务目录。</CardDescription>
+          <CardTitle className="flex items-center gap-2 text-base"><FolderArchiveIcon className="size-4" /> Upload Source Package</CardTitle>
+          <CardDescription>ZIP only. Limits: 2 GB upload / 6 GB extracted / 300,000 files. Files are extracted immediately and moved into the task directory when a task is created.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="flex flex-wrap items-end gap-3">
             <div className="min-w-64 flex-1">
-              <Label className="text-xs">源码 zip</Label>
+              <Label className="text-xs">Source ZIP</Label>
               <Input
                 type="file"
                 accept=".zip"
@@ -121,7 +121,7 @@ export default function CodeAuditPage() {
             </div>
             <Button onClick={upload} disabled={!file || progress >= 0}>
               {progress >= 0 ? <Loader2Icon className="mr-1 size-4 animate-spin" /> : <UploadIcon className="mr-1 size-4" />}
-              {progress >= 0 ? `上传中 ${progress}%` : "上传并解压"}
+              {progress >= 0 ? `Uploading ${progress}%` : "Upload and Extract"}
             </Button>
           </div>
           {progress >= 0 ? (
@@ -130,10 +130,10 @@ export default function CodeAuditPage() {
             </div>
           ) : null}
           <div>
-            <Label className="text-xs">审计重点（可选，留空全面审计）</Label>
+            <Label className="text-xs">Audit focus (optional; leave blank for a full audit)</Label>
             <Input
               className="mt-1"
-              placeholder="如：重点查订单接口的越权与支付金额篡改"
+              placeholder="e.g., Focus on authorization flaws in order endpoints and payment amount tampering"
               value={focus}
               onChange={(e) => setFocus(e.target.value)}
             />
@@ -143,25 +143,25 @@ export default function CodeAuditPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">待审计源码（{open.length}）</CardTitle>
-          <CardDescription>上传后可随时创建审计任务；刷新页面不丢失。</CardDescription>
+          <CardTitle className="text-base">Sources Awaiting Audit（{open.length}）</CardTitle>
+          <CardDescription>Create an audit task at any time after uploading; uploads persist when you refresh the page.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
           {open.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">暂无待审计源码——上传 zip 开始。</p>
+            <p className="py-6 text-center text-sm text-muted-foreground">No source packages awaiting audit. Upload a ZIP to get started.</p>
           ) : (
             open.map((u) => (
               <div key={u.id} className="flex flex-wrap items-center gap-3 rounded-md border p-3">
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium">{u.filename}</p>
                   <p className="text-xs text-muted-foreground">
-                    {u.file_count} 文件 · {fmtSize(u.total_bytes)} · {u.created_at}
-                    {u.entries?.length ? ` · 顶层: ${u.entries.slice(0, 5).join("、")}${u.entries.length > 5 ? "…" : ""}` : ""}
+                    {u.file_count} files · {fmtSize(u.total_bytes)} · {u.created_at}
+                    {u.entries?.length ? ` · Top-level: ${u.entries.slice(0, 5).join("、")}${u.entries.length > 5 ? "…" : ""}` : ""}
                   </p>
                 </div>
                 <Button size="sm" disabled={creating === u.id} onClick={() => createTask(u)}>
                   {creating === u.id ? <Loader2Icon className="mr-1 size-3.5 animate-spin" /> : <FileCode2Icon className="mr-1 size-3.5" />}
-                  {creating === u.id ? "创建中…" : "开始审计"}
+                  {creating === u.id ? "Creating…" : "Start Audit"}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => api.codeUploadDelete(u.id).then(load).catch((e) => toast.error(e.message))}>
                   <Trash2Icon className="size-3.5" />
@@ -175,14 +175,14 @@ export default function CodeAuditPage() {
       {used.length > 0 ? (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">已审计（{used.length}）</CardTitle>
+            <CardTitle className="text-base">Audited（{used.length}）</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
             {used.map((u) => (
               <div key={u.id} className="flex items-center gap-3 rounded-md border p-3">
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm">{u.filename}</p>
-                  <p className="text-xs text-muted-foreground">{u.file_count} 文件 · {fmtSize(u.total_bytes)}</p>
+                  <p className="text-xs text-muted-foreground">{u.file_count} files · {fmtSize(u.total_bytes)}</p>
                 </div>
                 {u.task_id ? (
                   <div className="flex items-center gap-2">
@@ -190,7 +190,7 @@ export default function CodeAuditPage() {
                       "text-[10px]",
                       u.task_status === "done" ? "border-green-500/40 text-green-600" : "border-blue-500/40 text-blue-600",
                     )}>
-                      {u.task_status === "done" ? "审计完成" : u.task_status === "running" ? "审计中" : u.task_status === "failed" ? "失败" : u.task_status || "—"}
+                      {u.task_status === "done" ? "Audit complete" : u.task_status === "running" ? "Auditing" : u.task_status === "failed" ? "Failed" : u.task_status || "—"}
                     </Badge>
                     <Link
                       href={`/function/tasks/detail?id=${u.task_id}`}

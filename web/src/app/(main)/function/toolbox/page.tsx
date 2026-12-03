@@ -1,5 +1,5 @@
-// 工具箱 · Repeater（原始报文忠实重放 + 历史收藏）+ 综合解码（CyberChef）+
-// 端口扫描 / 目录扫描（Go 原生任务制）。工具矩阵移植自 AI-PENTEST 工具模块。
+// Toolbox · Repeater(faithful raw request replay + saved history) + CyberChef decoding +
+// port scanning / directory scanning (native Go jobs). Tool suite ported from the AI-PENTEST tools module.
 "use client";
 
 import React from "react";
@@ -45,7 +45,7 @@ interface JobResp {
 
 const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-// hlRequest 请求高亮：首行 方法(紫) 路径(蓝) 版本(紫)，头名(绿)+值。
+// hlRequest request highlighting: first line method (purple), path (blue), version (purple); header names (green) + values.
 function hlRequest(text: string): string {
   return esc(text)
     .split("\n")
@@ -66,7 +66,7 @@ function hlRequest(text: string): string {
     .join("\n");
 }
 
-// hlResponse 响应高亮：状态行按码段变色（2xx绿/3xx黄/4xx橙/5xx红），头名绿。
+// hlResponse response highlighting: status line colored by code (2xx green/3xx yellow/4xx orange/5xx red); header names green.
 function hlResponse(text: string): string {
   return esc(text)
     .split("\n")
@@ -94,16 +94,16 @@ type Tab = "repeater" | "cyberchef" | "portscan" | "dirscan" | "mumu";
 export default function ToolboxPage() {
   const [tab, setTab] = React.useState<Tab>("repeater");
   const tabs: { key: Tab; label: string; icon: React.ReactNode }[] = [
-    { key: "repeater", label: "Repeater 重放", icon: <HammerIcon className="size-4" /> },
-    { key: "cyberchef", label: "综合解码", icon: <ChefHatIcon className="size-4" /> },
-    { key: "portscan", label: "端口扫描", icon: <RadarIcon className="size-4" /> },
-    { key: "dirscan", label: "目录扫描", icon: <FolderSearchIcon className="size-4" /> },
-    { key: "mumu", label: "MuMu 模拟器", icon: <SmartphoneIcon className="size-4" /> },
+    { key: "repeater", label: "Repeater", icon: <HammerIcon className="size-4" /> },
+    { key: "cyberchef", label: "Decoder", icon: <ChefHatIcon className="size-4" /> },
+    { key: "portscan", label: "Port Scan", icon: <RadarIcon className="size-4" /> },
+    { key: "dirscan", label: "Directory Scan", icon: <FolderSearchIcon className="size-4" /> },
+    { key: "mumu", label: "MuMu Emulator", icon: <SmartphoneIcon className="size-4" /> },
   ];
   return (
     <div className="space-y-4 p-4">
       <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
-        <HammerIcon className="size-5" /> 工具箱
+        <HammerIcon className="size-5" /> Toolbox
       </h1>
       <div className="flex flex-wrap gap-1 border-b pb-2">
         {tabs.map((t) => (
@@ -131,7 +131,7 @@ export default function ToolboxPage() {
 // ==================== Repeater ====================
 
 function RepeaterTab() {
-  // 跨页预填：漏洞详情「在 Repeater 中重放」经 sessionStorage 传入 POC 请求包。
+  // Cross-page prefill: “Replay in Repeater” from vulnerability details passes the POC request via sessionStorage.
   const [raw, setRaw] = React.useState(() => {
     try {
       const pre = sessionStorage.getItem("forang_repeater_raw");
@@ -155,7 +155,7 @@ function RepeaterTab() {
   const [copied, setCopied] = React.useState(false);
   const preRef = React.useRef<HTMLPreElement>(null);
 
-  // 历史（移植自 AI-PENTEST Repeater）
+  // History (ported from AI-PENTEST Repeater)
   const [history, setHistory] = React.useState<RepHistoryItem[]>([]);
   const [histOpen, setHistOpen] = React.useState(true);
   const [histSearch, setHistSearch] = React.useState("");
@@ -171,7 +171,7 @@ function RepeaterTab() {
       const r = await api.repHistoryList(q, starred);
       setHistory(r.data || []);
     } catch {
-      /* 历史加载失败不打断主流程 */
+      /* Failure to load history does not interrupt the main flow */
     }
   }, []);
 
@@ -191,7 +191,7 @@ function RepeaterTab() {
         try {
           const r: JobResp = await api.repeaterJob(id);
           if (r.state === "running") return void setTimeout(tick, 400);
-          if (r.state === "error") throw new Error(r.error || "任务失败");
+          if (r.state === "error") throw new Error(r.error || "Task failed");
           resolve(r);
         } catch (e) {
           reject(e);
@@ -205,7 +205,7 @@ function RepeaterTab() {
     try {
       await api.repeaterStop(jobId);
     } catch {
-      /* 已结束 */
+      /* Finished */
     }
   };
 
@@ -227,7 +227,7 @@ function RepeaterTab() {
       if (kind === "send") {
         setResult(res || null);
       } else {
-        if (!r.png) throw new Error("截图未生成");
+        if (!r.png) throw new Error("Screenshot was not generated");
         setShot({ png: r.png, size: r.size || 0 });
       }
     } catch (e) {
@@ -240,16 +240,16 @@ function RepeaterTab() {
   };
 
   const capture = async () => {
-    const n = window.prompt("留证说明（显示在取证面板，如：未授权访问 /admin 的证据）", "");
+    const n = window.prompt("Evidence description (shown in the evidence panel, e.g. evidence of unauthorized access to /admin)", "");
     if (n === null) return;
     await startJob("capture");
   };
 
-  // 保存/更新历史
+  // Save/update history
   const onSave = async () => {
-    if (!raw.trim()) return void window.alert("请求内容为空");
+    if (!raw.trim()) return void window.alert("Request is empty");
     const guess = raw.split("\n")[0].slice(0, 80);
-    const title = window.prompt("保存标题", selectedId ? history.find((h) => h.id === selectedId)?.title || guess : guess);
+    const title = window.prompt("Save title", selectedId ? history.find((h) => h.id === selectedId)?.title || guess : guess);
     if (title === null) return;
     try {
       if (selectedId) {
@@ -264,7 +264,7 @@ function RepeaterTab() {
       }
       loadHistory(histSearch.trim() || undefined, starOnly);
     } catch (e) {
-      window.alert("保存失败: " + (e instanceof Error ? e.message : String(e)));
+      window.alert("Save failed: " + (e instanceof Error ? e.message : String(e)));
     }
   };
 
@@ -283,13 +283,13 @@ function RepeaterTab() {
   };
 
   const removeHistory = async (h: RepHistoryItem) => {
-    if (!window.confirm(`删除「${h.title || h.preview}」？`)) return;
+    if (!window.confirm(`Delete “${h.title || h.preview}”?`)) return;
     if (selectedId === h.id) setSelectedId(null);
     await api.repHistoryDelete(h.id);
     loadHistory(histSearch.trim() || undefined, starOnly);
   };
 
-  // copyURL 从当前报文提取目标 URL 并复制到剪贴板。
+  // copyURL extracts the target URL from the current request and copies it to the clipboard.
   const copyURL = async () => {
     const CR = String.fromCharCode(13);
     const LF = String.fromCharCode(10);
@@ -314,7 +314,7 @@ function RepeaterTab() {
         host = u.hostname;
         port = Number(u.port) || (scheme === "https" ? 443 : 80);
       } catch {
-        /* 保持头信息推导 */
+        /* Keep header-based inference */
       }
     } else if (host.includes(":")) {
       const seg = host.split(":");
@@ -323,7 +323,7 @@ function RepeaterTab() {
       if (pn) port = pn;
     }
     if (!host) {
-      window.alert("报文里没有 Host 头，无法生成 URL");
+      window.alert("No Host header found in the request; cannot generate URL");
       return;
     }
     const defaultPort = (scheme === "https" && port === 443) || (scheme === "http" && port === 80);
@@ -332,12 +332,12 @@ function RepeaterTab() {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } else {
-      window.alert(url); // 复制彻底失败时兜底展示，让用户手动复制
+      window.alert(url); // fallback display if copying completely fails , so the user can copy it manually
     }
   };
 
   const buildFromURL = () => {
-    const u = window.prompt("输入目标 URL（https://example.com/path）", "http://");
+    const u = window.prompt("Enter target URL (https://example.com/path)", "http://");
     if (!u) return;
     try {
       const p = new URL(u);
@@ -346,44 +346,44 @@ function RepeaterTab() {
       );
       if (p.protocol === "https:") setForceHTTPS(true);
     } catch {
-      window.alert("URL 不合法");
+      window.alert("Invalid URL");
     }
   };
 
   const f = result?.final;
   const respText = f
-    ? `${f.status_line}\n${f.headers}\n\n${f.body}${f.err ? `\n\n[错误] ${f.err}` : ""}`
-    : "（发送后显示响应）";
-  const redirects = (result?.hops || []).slice(0, -1); // 跳变链（最后一跳是最终响应）
+    ? `${f.status_line}\n${f.headers}\n\n${f.body}${f.err ? `\n\n[Error] ${f.err}` : ""}`
+    : "(Response will appear after sending)";
+  const redirects = (result?.hops || []).slice(0, -1); // Redirect chain (last hop is the final response)
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => setHistOpen(!histOpen)}>
-            历史 ({history.length}) {histOpen ? "▸" : "▾"}
+            History ({history.length}) {histOpen ? "▸" : "▾"}
           </Button>
           <Button variant="outline" size="sm" onClick={onSave} disabled={running}>
-            <StarIcon className="mr-1 size-4" /> {selectedId ? "更新" : "保存"}
+            <StarIcon className="mr-1 size-4" /> {selectedId ? "Update" : "Save"}
           </Button>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={copyURL} disabled={running}>
-            {copied ? "已复制 ✓" : "复制 URL"}
+            {copied ? "Copied ✓" : "Copy URL"}
           </Button>
           <Button variant="outline" size="sm" onClick={buildFromURL} disabled={running}>
-            <WandIcon className="mr-1 size-4" /> 构造请求
+            <WandIcon className="mr-1 size-4" /> Build Request
           </Button>
           <Button size="sm" onClick={() => startJob("send")} disabled={running}>
-            <PlayIcon className="mr-1 size-4" /> {busy ? "发送中…" : "发送请求"}
+            <PlayIcon className="mr-1 size-4" /> {busy ? "Sending…" : "Send Request"}
           </Button>
           {running ? (
             <Button size="sm" className="bg-amber-400 text-black hover:bg-amber-300" onClick={stop}>
-              <SquareIcon className="mr-1 size-4" /> 停止
+              <SquareIcon className="mr-1 size-4" /> Stop
             </Button>
           ) : (
             <Button variant="secondary" size="sm" onClick={capture}>
-              <CameraIcon className="mr-1 size-4" /> 截图留证
+              <CameraIcon className="mr-1 size-4" /> Capture Evidence
             </Button>
           )}
         </div>
@@ -399,7 +399,7 @@ function RepeaterTab() {
             <CardContent className="space-y-2 p-2">
               <Input
                 className="h-7 text-xs"
-                placeholder="搜索标题/报文…"
+                placeholder="Search titles/requests…"
                 value={histSearch}
                 onChange={(e) => onHistSearch(e.target.value)}
               />
@@ -412,11 +412,11 @@ function RepeaterTab() {
                     loadHistory(histSearch.trim() || undefined, e.target.checked);
                   }}
                 />
-                只看收藏
+                Show favorites only
               </label>
               <div className="max-h-[560px] space-y-1 overflow-auto">
                 {history.length === 0 && (
-                  <div className="py-4 text-center text-xs text-muted-foreground">暂无历史</div>
+                  <div className="py-4 text-center text-xs text-muted-foreground">No history</div>
                 )}
                 {history.map((h) => (
                   <div
@@ -430,7 +430,7 @@ function RepeaterTab() {
                       <span className="truncate font-medium">{h.title || h.preview}</span>
                       <span className="hidden shrink-0 gap-0.5 group-hover:flex">
                         <button
-                          title={h.starred ? "取消收藏" : "收藏"}
+                          title={h.starred ? "Unfavorite" : "Favorite"}
                           onClick={(e) => {
                             e.stopPropagation();
                             toggleStar(h);
@@ -439,7 +439,7 @@ function RepeaterTab() {
                           <StarIcon className={`size-3.5 ${h.starred ? "fill-amber-400 text-amber-400" : ""}`} />
                         </button>
                         <button
-                          title="删除"
+                          title="Delete"
                           onClick={(e) => {
                             e.stopPropagation();
                             removeHistory(h);
@@ -466,14 +466,14 @@ function RepeaterTab() {
             <CardContent className="flex flex-wrap items-center gap-4 py-3 text-sm">
               <label className="flex items-center gap-1.5">
                 <input type="checkbox" checked={forceHTTPS} onChange={(e) => setForceHTTPS(e.target.checked)} disabled={running} />
-                强制 HTTPS
+                Force HTTPS
               </label>
               <label className="flex items-center gap-1.5">
                 <input type="checkbox" checked={followRedirect} onChange={(e) => setFollowRedirect(e.target.checked)} disabled={running} />
-                跟随重定向
+                Follow redirects
               </label>
               <label className="flex items-center gap-1.5">
-                响应体限制
+                Response body limit
                 <Input
                   className="h-7 w-24"
                   type="number"
@@ -484,7 +484,7 @@ function RepeaterTab() {
                 KB
               </label>
               <label className="flex items-center gap-1.5">
-                超时
+                Timeout
                 <Input
                   className="h-7 w-16"
                   type="number"
@@ -492,10 +492,10 @@ function RepeaterTab() {
                   onChange={(e) => setTimeoutSec(Number(e.target.value) || 30)}
                   disabled={running}
                 />
-                秒
+                seconds
               </label>
               <span className="text-xs text-muted-foreground">
-                TCP 直写忠实重放；二进制响应自动转 hex 预览。
+                Faithful replay via raw TCP write; binary responses are automatically shown as a hex preview.
               </span>
             </CardContent>
           </Card>
@@ -547,7 +547,7 @@ function RepeaterTab() {
           {redirects.length > 0 && (
             <Card>
               <CardHeader className="py-2">
-                <CardTitle className="text-sm">重定向链（{redirects.length} 跳）</CardTitle>
+                <CardTitle className="text-sm">Redirect chain ({redirects.length} hops)</CardTitle>
               </CardHeader>
               <CardContent className="flex flex-wrap items-center gap-1 p-2 text-xs">
                 {result && (
@@ -568,7 +568,7 @@ function RepeaterTab() {
                 ))}
                 <span className="text-muted-foreground">→</span>
                 <span className="rounded bg-green-500/15 px-1.5 py-0.5 font-mono text-green-600">
-                  {f?.status_line.split(" ")[1]} 最终响应
+                  {f?.status_line.split(" ")[1]} Final response
                 </span>
               </CardContent>
             </Card>
@@ -578,12 +578,12 @@ function RepeaterTab() {
             <Card>
               <CardHeader className="py-2">
                 <CardTitle className="text-sm">
-                  留证截图（已存 {shot.png}，{Math.round(shot.size / 1024)} KB —— 可在漏洞/报告中引用该路径）
+                  Evidence screenshot (saved to {shot.png} , {Math.round(shot.size / 1024)} KB — reference this path in vulnerabilities/reports)
                 </CardTitle>
               </CardHeader>
               <CardContent className="p-2">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={shot.png} alt="取证截图" className="max-h-[520px] w-auto rounded border" />
+                <img src={shot.png} alt="Evidence screenshot" className="max-h-[520px] w-auto rounded border" />
               </CardContent>
             </Card>
           )}
@@ -600,7 +600,7 @@ function CyberChefTab() {
     <Card>
       <CardContent className="p-0">
         <iframe
-          title="综合解码 CyberChef"
+          title="Decoder CyberChef"
           src="/cyberchef/CyberChef_v10.5.2.html"
           className="h-[calc(100vh-220px)] min-h-[480px] w-full rounded border bg-white"
         />
@@ -609,7 +609,7 @@ function CyberChefTab() {
   );
 }
 
-// ==================== 端口扫描 ====================
+// ==================== Port Scan ====================
 
 function PortScanTab() {
   const [targets, setTargets] = React.useState("");
@@ -637,14 +637,14 @@ function PortScanTab() {
   }, [loadJobs]);
 
   const start = async () => {
-    if (!targets.trim()) return void window.alert("targets 不能为空");
+    if (!targets.trim()) return void window.alert("targets cannot be empty");
     setBusy(true);
     try {
       const r = await api.portScanStart({ targets, ports, timeout_sec: timeoutSec });
       await loadJobs();
       poll(r.data?.job_id ?? 0);
     } catch (e) {
-      window.alert("启动失败: " + (e instanceof Error ? e.message : String(e)));
+      window.alert("Failed to start: " + (e instanceof Error ? e.message : String(e)));
     } finally {
       setBusy(false);
     }
@@ -680,22 +680,22 @@ function PortScanTab() {
       <Card>
         <CardContent className="grid gap-2 py-3 text-sm md:grid-cols-4">
           <div className="md:col-span-2">
-            <div className="mb-1 text-xs text-muted-foreground">目标（逗号分隔 / a-b 区间 / CIDR）</div>
+            <div className="mb-1 text-xs text-muted-foreground">Targets (comma-separated / a-b range / CIDR)</div>
             <Input value={targets} onChange={(e) => setTargets(e.target.value)} placeholder="192.168.1.10-20, 192.168.1.0/24" />
           </div>
           <div>
-            <div className="mb-1 text-xs text-muted-foreground">端口（top100 / 80,443 / 8000-8100）</div>
+            <div className="mb-1 text-xs text-muted-foreground">Ports (top100 / 80,443 / 8000-8100)</div>
             <Input value={ports} onChange={(e) => setPorts(e.target.value)} />
           </div>
           <div>
-            <div className="mb-1 text-xs text-muted-foreground">总超时（秒）</div>
+            <div className="mb-1 text-xs text-muted-foreground">Total timeout (seconds)</div>
             <Input type="number" value={timeoutSec} onChange={(e) => setTimeoutSec(Number(e.target.value) || 300)} />
           </div>
           <div className="md:col-span-4">
             <Button size="sm" onClick={start} disabled={busy}>
-              <PlayIcon className="mr-1 size-4" /> {busy ? "启动中…" : "开始扫描"}
+              <PlayIcon className="mr-1 size-4" /> {busy ? "Starting…" : "Start Scan"}
             </Button>
-            <span className="ml-2 text-xs text-muted-foreground">Go 原生并发 TCP 探测（无 nmap 依赖），任务落库可回看。</span>
+            <span className="ml-2 text-xs text-muted-foreground">Native concurrent TCP probing in Go (no nmap dependency); jobs are saved for later review.</span>
           </div>
         </CardContent>
       </Card>
@@ -703,10 +703,10 @@ function PortScanTab() {
       <div className="grid gap-3 md:grid-cols-3">
         <Card className="md:col-span-1">
           <CardHeader className="py-2">
-            <CardTitle className="text-sm">最近任务</CardTitle>
+            <CardTitle className="text-sm">Recent Jobs</CardTitle>
           </CardHeader>
           <CardContent className="max-h-[460px] space-y-1 overflow-auto p-2 text-xs">
-            {jobs.length === 0 && <div className="py-4 text-center text-muted-foreground">暂无任务</div>}
+            {jobs.length === 0 && <div className="py-4 text-center text-muted-foreground">No jobs</div>}
             {jobs.map((j) => (
               <div
                 key={j.id}
@@ -731,16 +731,16 @@ function PortScanTab() {
         <Card className="md:col-span-2">
           <CardHeader className="py-2">
             <CardTitle className="text-sm">
-              扫描结果
-              {fin && fin.total ? ` · ${fin.scanned}/${fin.total} 主机 · ${fin.open_total || 0} 开放端口` : ""}
+              Scan Results
+              {fin && fin.total ? ` · ${fin.scanned}/${fin.total} hosts · ${fin.open_total || 0} open ports` : ""}
             </CardTitle>
           </CardHeader>
           <CardContent className="max-h-[460px] overflow-auto p-2">
-            {!fin && <div className="py-8 text-center text-sm text-muted-foreground">（启动后显示）</div>}
+            {!fin && <div className="py-8 text-center text-sm text-muted-foreground">(Shown after starting)</div>}
             {fin && (
               <div className="space-y-1 font-mono text-xs">
                 {(fin.hosts || []).length === 0 && (fin.scanned || 0) >= (fin.total || 0) && (
-                  <div className="text-muted-foreground">无开放端口</div>
+                  <div className="text-muted-foreground">No open ports</div>
                 )}
                 {(fin.hosts || []).map((h) => (
                   <div key={h.host} className="rounded border p-1.5">
@@ -763,7 +763,7 @@ function PortScanTab() {
   );
 }
 
-// ==================== 目录扫描 ====================
+// ==================== Directory Scan ====================
 
 function DirScanTab() {
   const [baseURL, setBaseURL] = React.useState("");
@@ -791,7 +791,7 @@ function DirScanTab() {
   }, [loadJobs]);
 
   const start = async () => {
-    if (!baseURL.trim().startsWith("http")) return void window.alert("base_url 需以 http(s):// 开头");
+    if (!baseURL.trim().startsWith("http")) return void window.alert("base_url must start with http(s)://");
     setBusy(true);
     try {
       await api.dirScanStart({ base_url: baseURL, wordlist, extensions });
@@ -800,7 +800,7 @@ function DirScanTab() {
       const j = (r.data || [])[0];
       if (j) poll(j.id);
     } catch (e) {
-      window.alert("启动失败: " + (e instanceof Error ? e.message : String(e)));
+      window.alert("Failed to start: " + (e instanceof Error ? e.message : String(e)));
     } finally {
       setBusy(false);
     }
@@ -836,15 +836,15 @@ function DirScanTab() {
       <Card>
         <CardContent className="grid gap-2 py-3 text-sm md:grid-cols-4">
           <div className="md:col-span-2">
-            <div className="mb-1 text-xs text-muted-foreground">目标 Base URL</div>
+            <div className="mb-1 text-xs text-muted-foreground">Target Base URL</div>
             <Input value={baseURL} onChange={(e) => setBaseURL(e.target.value)} placeholder="http://target.example.com" />
           </div>
           <div>
-            <div className="mb-1 text-xs text-muted-foreground">附加扩展名（逗号分隔，如 php,jsp）</div>
+            <div className="mb-1 text-xs text-muted-foreground">Additional extensions (comma-separated, e.g. php,jsp)</div>
             <Input value={extensions} onChange={(e) => setExtensions(e.target.value)} placeholder="php,jsp,html" />
           </div>
           <div>
-            <div className="mb-1 text-xs text-muted-foreground">自定义字典（留空用内置 ~180 条）</div>
+            <div className="mb-1 text-xs text-muted-foreground">Custom wordlist (leave blank to use the built-in ~180 entries)</div>
             <textarea
               className="h-[52px] w-full rounded border bg-transparent p-1.5 font-mono text-xs"
               value={wordlist}
@@ -854,9 +854,9 @@ function DirScanTab() {
           </div>
           <div className="md:col-span-4">
             <Button size="sm" onClick={start} disabled={busy}>
-              <PlayIcon className="mr-1 size-4" /> {busy ? "启动中…" : "开始扫描"}
+              <PlayIcon className="mr-1 size-4" /> {busy ? "Starting…" : "Start Scan"}
             </Button>
-            <span className="ml-2 text-xs text-muted-foreground">非 404 即命中；301/302 标注跳转位置（可能是目录）。</span>
+            <span className="ml-2 text-xs text-muted-foreground">Any response other than 404 counts as a hit; 301/302 show the redirect location (possibly a directory).</span>
           </div>
         </CardContent>
       </Card>
@@ -864,10 +864,10 @@ function DirScanTab() {
       <div className="grid gap-3 md:grid-cols-3">
         <Card className="md:col-span-1">
           <CardHeader className="py-2">
-            <CardTitle className="text-sm">最近任务</CardTitle>
+            <CardTitle className="text-sm">Recent Jobs</CardTitle>
           </CardHeader>
           <CardContent className="max-h-[460px] space-y-1 overflow-auto p-2 text-xs">
-            {jobs.length === 0 && <div className="py-4 text-center text-muted-foreground">暂无任务</div>}
+            {jobs.length === 0 && <div className="py-4 text-center text-muted-foreground">No jobs</div>}
             {jobs.map((j) => (
               <div
                 key={j.id}
@@ -892,20 +892,20 @@ function DirScanTab() {
         <Card className="md:col-span-2">
           <CardHeader className="py-2">
             <CardTitle className="text-sm">
-              命中结果
-              {fin ? ` · ${fin.scanned}/${fin.total} 已探测 · ${hits.length} 命中` : ""}
+              Results
+              {fin ? ` · ${fin.scanned}/${fin.total} probed · ${hits.length} hits` : ""}
             </CardTitle>
           </CardHeader>
           <CardContent className="max-h-[460px] overflow-auto p-2">
-            {!fin && <div className="py-8 text-center text-sm text-muted-foreground">（启动后显示）</div>}
+            {!fin && <div className="py-8 text-center text-sm text-muted-foreground">(Shown after starting)</div>}
             {fin && (
               <table className="w-full font-mono text-xs">
                 <thead>
                   <tr className="border-b text-left text-muted-foreground">
-                    <th className="py-1">路径</th>
-                    <th className="w-16">状态</th>
-                    <th className="w-20">大小</th>
-                    <th>跳转</th>
+                    <th className="py-1">Path</th>
+                    <th className="w-16">Status</th>
+                    <th className="w-20">Size</th>
+                    <th>Redirect</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -930,7 +930,7 @@ function DirScanTab() {
                   {hits.length === 0 && (fin.scanned || 0) >= (fin.total || 0) && (
                     <tr>
                       <td colSpan={4} className="py-4 text-center text-muted-foreground">
-                        无命中
+                        No hits
                       </td>
                     </tr>
                   )}

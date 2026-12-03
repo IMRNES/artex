@@ -1,12 +1,12 @@
 "use client";
 
-// c2-shell-panel.tsx — C2 反弹 Shell 面板：SSE 推输出 + POST 发命令（交互式）
-// c2-agent-builder.tsx — Agent 生成器面板：参数 → API → 下载
+// c2-shell-panel.tsx — C2 Reverse Shell panel: SSE output streaming + POST command submission (interactive)
+// c2-agent-builder.tsx — Agent Generatorpanel: parameters → API → download
 import React from "react";
 import { api } from "@/lib/api";
 import { TerminalIcon, XIcon, PackageIcon, DownloadIcon, CogIcon, ShieldIcon } from "lucide-react";
 
-// ---------- 反弹 Shell ----------
+// ---------- Reverse Shell ----------
 export function C2ShellPanel({ beaconId }: { beaconId: string }) {
   const [output, setOutput] = React.useState("");
   const [cmd, setCmd] = React.useState("");
@@ -22,7 +22,7 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
 
   const connect = () => {
     if (esRef.current) esRef.current.close();
-    // 1958：token 不再拼 URL（同源请求自动携带 forang_token cookie 鉴权）。
+    // 1958: token is no longer appended to the URL (same-origin requests automatically include the forang_token cookie for authentication).
     const es = new EventSource(`/api/tools/c2/shell/ws?session_id=${beaconId}`);
     esRef.current = es;
 
@@ -30,7 +30,7 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
       const d = JSON.parse((e as MessageEvent).data);
       setShellId(d.shell_id);
       setConnected(true);
-      setOutput(`[*] Shell 已建立 (${d.shell_id})\n`);
+      setOutput(`[*] Shell established (${d.shell_id})\n`);
     });
     es.addEventListener("output", (e) => {
       const d = JSON.parse((e as MessageEvent).data);
@@ -38,7 +38,7 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
     });
     es.onerror = () => {
       setConnected(false);
-      append("[!] Shell 连接断开");
+      append("[!] Shell connection lost");
     };
   };
 
@@ -70,7 +70,7 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
         body: JSON.stringify({ shell_id: shellId, cmd }),
       });
     } catch (e) {
-      append("[!] 发送失败: " + (e instanceof Error ? e.message : String(e)));
+      append("[!] Send failed: " + (e instanceof Error ? e.message : String(e)));
     }
   };
 
@@ -78,24 +78,24 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
     <div className="flex h-full flex-col text-[11px]">
       <div className="flex items-center gap-1 border-b border-zinc-800 px-2 py-1">
         <TerminalIcon className="size-3.5 text-red-400" />
-        <span className="font-semibold text-zinc-300">反弹 Shell</span>
+        <span className="font-semibold text-zinc-300">Reverse Shell</span>
         <span className={`rounded px-1.5 text-[9px] ${connected ? "bg-green-500/20 text-green-400" : "bg-red-500/20 text-red-400"}`}>
-          {connected ? "已连接" : "未连接"}
+          {connected ? "Connected" : "Disconnected"}
         </span>
         {!connected ? (
-          <button className="ml-auto rounded border border-blue-500 bg-blue-500/10 px-1.5 py-0.5 text-blue-300 hover:bg-blue-500/20" onClick={connect}>连接</button>
+          <button className="ml-auto rounded border border-blue-500 bg-blue-500/10 px-1.5 py-0.5 text-blue-300 hover:bg-blue-500/20" onClick={connect}>Connect</button>
         ) : (
           <button className="ml-auto rounded border border-red-800 bg-red-950/50 px-1.5 py-0.5 text-red-300 hover:bg-red-900/50" onClick={disconnect}><XIcon className="size-3" /></button>
         )}
       </div>
       <pre ref={outRef} className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap bg-black px-2 py-1 font-mono text-green-400">
-        {output || "（点击「连接」建立交互式 Shell）"}
+        {output || "(Click “Connect” to establish an interactive shell)"}
       </pre>
       <div className="flex items-center gap-1 border-t border-zinc-800 px-2 py-1">
         <span className="shrink-0 font-mono text-red-400">shell&gt;</span>
         <input
           className="flex-1 bg-transparent font-mono text-zinc-200 outline-none placeholder:text-zinc-600"
-          placeholder={connected ? "输入命令（Enter 发送，↑↓ 历史）" : "先连接…"}
+          placeholder={connected ? "Enter a command (Enter to send, ↑↓ for history)" : "Connect first…"}
           value={cmd}
           disabled={!connected}
           onChange={(e) => setCmd(e.target.value)}
@@ -121,18 +121,18 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
   );
 }
 
-// ---------- Agent 生成器 ----------
-// CS/vshell 风格一键载荷：选监听器 + 平台格式 → 真实 beacon 二进制（连接参数
-// 编译时内嵌），下载即部署。旧版只本地拼配置 JSON 让用户自己找工具链编译。
+// ---------- Agent Generator ----------
+// One-click payload in the CS/vshell style: select a listener + platform format → actual beacon binary (connection settings
+// embedded at compile time); download and deploy. The old version only assembled configuration JSON locally and required users to compile with their own toolchain.
 type ListenerLite = { id: string; name: string; host: string; port: number; protocol: string };
 
 const AGENT_FORMATS: { value: string; label: string }[] = [
   { value: "amd64_exe", label: "Windows x64 EXE" },
   { value: "x86_exe", label: "Windows x86 EXE" },
   { value: "amd64_dll", label: "Windows x64 DLL" },
-  { value: "amd64_exe_g", label: "Windows x64 EXE（调试版）" },
+  { value: "amd64_exe_g", label: "Windows x64 EXE (debug build)" },
   { value: "linux_elf", label: "Linux x64 ELF" },
-  { value: "linux_elf_g", label: "Linux x64 ELF（调试版）" },
+  { value: "linux_elf_g", label: "Linux x64 ELF (debug build)" },
   { value: "linux_arm64", label: "Linux ARM64 ELF" },
   { value: "darwin_amd64", label: "macOS Intel（x64）" },
   { value: "darwin_arm64", label: "macOS Apple Silicon（ARM64）" },
@@ -147,7 +147,7 @@ export function C2AgentBuilder() {
   const [aiPoly, setAiPoly] = React.useState(false);
   const [interval_, setInterval_] = React.useState(5);
   const [jitter, setJitter] = React.useState(20);
-  // 回连地址覆盖：云部署/反代/跨网段场景手动指定（空=自动取当前访问地址+监听端口）
+  // Callback address override: manually specify for cloud/reverse proxy/cross-network deployments (blank = current access address + listener port)
   const [srvOverride, setSrvOverride] = React.useState(() => localStorage.getItem("forang_c2_server") || "");
   const [result, setResult] = React.useState<{ url: string; filename: string; size: number; sha256: string; server: string; downloadUrl?: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -162,21 +162,21 @@ export function C2AgentBuilder() {
       setListeners(list);
       if (list.length > 0 && !listenerId) setListenerId(list[0].id);
     } catch (e) {
-      setErr("监听器加载失败: " + (e instanceof Error ? e.message : String(e)));
+      setErr("Failed to load listeners: " + (e instanceof Error ? e.message : String(e)));
     }
   }, [listenerId]);
 
   React.useEffect(() => { void loadListeners(); }, [loadListeners]);
 
   const build = async () => {
-    if (!listenerId) { setErr("请先选择监听器"); return; }
+    if (!listenerId) { setErr("Please select a listener first"); return; }
     setBusy(true); setErr(""); setResult(null);
     try {
       const srv = srvOverride.trim();
       localStorage.setItem("forang_c2_server", srv);
       const { blob, filename, server, downloadUrl } = await api.c2Generate({ listener_id: listenerId, format, ...(srv ? { server: srv } : {}) });
       const buf = await blob.arrayBuffer();
-      // WebCrypto 仅安全上下文（HTTPS/localhost）可用——HTTP 部署下降级跳过哈希
+      // WebCrypto is available only in secure contexts (HTTPS/localhost); on HTTP deployments, skip hashing as a fallback
       let sha256 = "";
       if (typeof crypto !== "undefined" && crypto.subtle) {
         const digest = await crypto.subtle.digest("SHA-256", buf);
@@ -190,7 +190,7 @@ export function C2AgentBuilder() {
   };
 
   const loaderBuild = async () => {
-    if (!listenerId) { setErr("请先选择监听器"); return; }
+    if (!listenerId) { setErr("Please select a listener first"); return; }
     setBusy(true); setErr(""); setResult(null);
     try {
       const srv = srvOverride.trim();
@@ -203,11 +203,11 @@ export function C2AgentBuilder() {
     } finally { setBusy(false); }
   };
 
-  // 程序化下载（<a download> 对 blob URL 在部分浏览器/策略下不生效——文件名变 UUID）
+  // Programmatic download(<a download> may not work for blob URLs in some browsers/policies, causing the filename to become a UUID)
   const forceDownload = (url: string, filename: string, directUrl?: string) => {
-    // 直链优先：服务端 Content-Disposition 原生文件名（企业管理浏览器 blob 属性失效的终极兜底）
+    // Prefer direct links: the server Content-Disposition provides the native filename (fallback when managed browsers ignore blob attributes)
     if (directUrl) {
-      // 隐藏 iframe 下载：不导航走当前页（window.location.href 会离开平台页面）
+      // Hidden iframe download: avoid navigating the current page (window.location.href would leave the platform)
       const iframe = document.createElement("iframe");
       iframe.style.display = "none";
       iframe.src = directUrl;
@@ -215,8 +215,8 @@ export function C2AgentBuilder() {
       setTimeout(() => { document.body.removeChild(iframe); }, 30000);
       return;
     }
-    // 企业管理浏览器（"由所属组织管理"）对 blob URL 的 download 属性可能忽略——
-    // octet-stream MIME + title + download 三重确保文件名
+    // Managed browsers (“Managed by your organization”) may ignore the download attribute on blob URLs —
+    // octet-stream MIME + title + download together ensure the filename
     const a = document.createElement("a");
     a.href = url;
     a.download = filename;
@@ -234,41 +234,41 @@ export function C2AgentBuilder() {
     <div className="mx-auto max-w-2xl space-y-3 text-sm">
       <div className="flex items-center gap-2">
         <PackageIcon className="size-5 text-blue-500" />
-        <span className="text-base font-semibold">Agent 生成器</span>
-        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">连接参数编译内嵌 · 下载即部署</span>
+        <span className="text-base font-semibold">Agent Generator</span>
+        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">Connection settings embedded at compile time · download and deploy</span>
       </div>
 
       {err && <div className="rounded border border-red-500/40 bg-red-500/10 p-2 text-xs text-red-600">{err}</div>}
 
       <div className="grid grid-cols-2 gap-3">
         <div className="col-span-2">
-          <label className="mb-1 block text-xs text-muted-foreground">监听器（回连目标）</label>
+          <label className="mb-1 block text-xs text-muted-foreground">Listener (callback target)</label>
           <select className="w-full rounded border bg-zinc-900 p-2 text-sm text-zinc-100 [color-scheme:dark]" value={listenerId} onChange={(e) => setListenerId(e.target.value)}>
-            {listeners.length === 0 && <option value="">（无可用监听器）</option>}
+            {listeners.length === 0 && <option value="">(No listeners available)</option>}
             {listeners.map((l) => (
               <option key={l.id} value={l.id}>{l.name} · {l.host}:{l.port} ({l.protocol})</option>
             ))}
           </select>
         </div>
         <div className="col-span-2">
-          <label className="mb-1 block text-xs text-muted-foreground">载荷格式</label>
+          <label className="mb-1 block text-xs text-muted-foreground">Payload format</label>
           <select className="w-full rounded border bg-zinc-900 p-2 text-sm text-zinc-100 [color-scheme:dark]" value={format} onChange={(e) => setFormat(e.target.value)}>
             {AGENT_FORMATS.map((f) => (<option key={f.value} value={f.value}>{f.label}</option>))}
           </select>
         </div>
         <div>
-          <label className="mb-1 block text-xs text-muted-foreground">回连地址覆盖（可选，host:port——云部署/反代/跨网段时填写；留空=自动用当前访问地址+监听端口）</label>
+          <label className="mb-1 block text-xs text-muted-foreground">Callback address override (optional, host:port — set for cloud/reverse proxy/cross-network deployments; blank = use current access address + listener port)</label>
           <input type="text" className="w-full rounded border bg-transparent p-2 font-mono text-sm" value={srvOverride}
                  onChange={(e) => setSrvOverride(e.target.value)}
-                 placeholder="例如 1.2.3.4:18248（须在云安全组放行该端口）" />
+                 placeholder="e.g. 1.2.3.4:18248 (allow this port in the cloud security group)" />
         </div>
         <div>
-          <label className="mb-1 block text-xs text-muted-foreground">回连间隔（秒，部署后 sleep 指令可调）</label>
+          <label className="mb-1 block text-xs text-muted-foreground">Callback interval (seconds; adjustable with the sleep command after deployment)</label>
           <input type="number" className="w-full rounded border bg-transparent p-2 text-sm" value={interval_}
                  onChange={(e) => setInterval_(Number(e.target.value) || 5)} />
         </div>
         <div>
-          <label className="mb-1 block text-xs text-muted-foreground">抖动（%）</label>
+          <label className="mb-1 block text-xs text-muted-foreground">Jitter (%)</label>
           <input type="number" className="w-full rounded border bg-transparent p-2 text-sm" value={jitter}
                  onChange={(e) => setJitter(Number(e.target.value) || 20)} />
         </div>
@@ -279,39 +279,39 @@ export function C2AgentBuilder() {
         onClick={build}
         disabled={busy || listeners.length === 0}
       >
-        <CogIcon className="size-4" /> {busy ? "生成中…" : "生成 Agent 载荷"}
+        <CogIcon className="size-4" /> {busy ? "Generating…" : "Generate Agent Payload"}
       </button>
 
       <div className="rounded border border-amber-500/40 bg-amber-500/5 p-3 space-y-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-amber-400">
-          <ShieldIcon className="size-4" /> 免杀加载器（shellcode → 随机密钥模板 → 重编译）
+          <ShieldIcon className="size-4" /> Evasion loader (shellcode → randomized-key template → recompile)
         </div>
         <select className="w-full rounded border bg-zinc-900 p-2 text-sm text-zinc-100 [color-scheme:dark]" value={technique} onChange={(e) => setTechnique(e.target.value)}>
-          <option value="t0_drop">T0 稳定：内嵌加密 beacon → 随机名落盘执行（回连最可靠）</option>
-          <option value="t1_classic">T1 经典：HellsGate + DoubleXOR + IPv4 + ETW/AMSI 补丁 + NTDLL 脱钩</option>
-          <option value="t3_sleep">T3 强免杀：+ VEH 保护 + 睡眠混淆 + 深度沙箱检测 + 行为延迟</option>
+          <option value="t0_drop">T0 Stable: embedded encrypted beacon → execute from disk with a random filename (most reliable callback)</option>
+          <option value="t1_classic">T1 Classic: HellsGate + DoubleXOR + IPv4 + ETW/AMSI patches + NTDLL unhooking</option>
+          <option value="t3_sleep">T3 High Evasion: + VEH protection + sleep obfuscation + deep sandbox detection + behavior delays</option>
         </select>
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
           <input type="checkbox" checked={aiPoly && technique !== "t0_drop"} disabled={technique === "t0_drop"} onChange={(e) => setAiPoly(e.target.checked)} />
-          {technique === "t0_drop" ? "AI 多态变形仅 shellcode 型（T1/T3）支持——T0 为整 EXE 内嵌，密钥仍每次随机" : "AI 源码级多态变形（LLM 语义保持改写 + 编译验证，每次源码结构全新；+30~90 秒）"}
+          {technique === "t0_drop" ? "AI polymorphic transformation is supported only for shellcode builds (T1/T3) — T0 embeds the full EXE; the key is still randomized each time" : "AI source-level polymorphic transformation (LLM meaning-preserving rewrite + build verification; new source structure each time; +30–90 seconds)"}
         </label>
         <button
           className="flex items-center gap-2 rounded bg-amber-500 px-4 py-2 font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-40"
           onClick={loaderBuild}
           disabled={busy || listeners.length === 0}
         >
-          <CogIcon className="size-4" /> {busy ? (aiPoly ? "AI 变形 + 编译中（约 1-3 分钟）…" : "编译中（约 1-3 分钟）…") : "生成免杀 EXE"}
+          <CogIcon className="size-4" /> {busy ? (aiPoly ? "AI transformation + compiling (about 1–3 minutes)…" : "Compiling (about 1–3 minutes)…") : "Generate Evasive EXE"}
         </button>
       </div>
 
       {result && (
         <div className="space-y-1 rounded border border-green-500/40 bg-green-500/10 p-3">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-green-600">✓ {result.filename} 生成完成（{result.size} 字节）</span>
+            <span className="text-sm font-medium text-green-600">✓ {result.filename} generated ({result.size} bytes)</span>
             <button
               onClick={() => forceDownload(result.url, result.filename, result.downloadUrl)}
               className="flex items-center gap-1 rounded border border-green-600 px-3 py-1 text-xs text-green-600 hover:bg-green-500/20">
-              <DownloadIcon className="size-3" /> 下载
+              <DownloadIcon className="size-3" /> Download
             </button>
           </div>
           {result.sha256 && (
@@ -319,7 +319,7 @@ export function C2AgentBuilder() {
           )}
           {result.server && (
             <div className="text-[10px] text-muted-foreground">
-              内嵌回连地址：{result.server} · 在授权目标上执行即回连 {sel ? `监听器 ${sel.name}` : "所选监听器"}；回连间隔/抖动部署后可用 sleep 任务调整
+              Embedded callback address: {result.server} · Run on an authorized target to connect back to {sel ? `Listener ${sel.name}` : "the selected listener"} ; adjust callback interval/jitter after deployment using the sleep task
             </div>
           )}
         </div>

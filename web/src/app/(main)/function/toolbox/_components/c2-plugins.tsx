@@ -1,7 +1,7 @@
 "use client";
 
-// c2-plugins.tsx — CS 插件面板（后渗透动作库）：内置/自定义插件一键在目标机
-// 逐条执行并聚合回显；支持新建自定义插件（命令序列）。
+// c2-plugins.tsx — CS 插件面板(后渗透Action库 )：内置/自定义插件一键在目标机
+// 逐条Run并聚合回显；支持新建自定义插件(Command序列 )。
 import React from "react";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -32,26 +32,26 @@ export default function C2PluginsPanel({ beaconId }: { beaconId: string }) {
       const r = await api.c2PluginRun(beaconId, p.id);
       setResult(r.data);
     } catch (e) {
-      setResult({ plugin: p.name, steps: [{ cmd: "（执行失败）", output: "", error: e instanceof Error ? e.message : String(e), ms: 0 }] });
+      setResult({ plugin: p.name, steps: [{ cmd: "(Execution failed)", output: "", error: e instanceof Error ? e.message : String(e), ms: 0 }] });
     } finally { setRunning(null); }
   };
 
   const del = async (p: Plugin) => {
-    if (!window.confirm(`删除插件「${p.name}」？`)) return;
+    if (!window.confirm(`Delete plugin “${p.name}”?`)) return;
     await api.c2PluginDelete(p.id);
     load();
   };
 
   const save = async () => {
     const cmds = form.commands.split("\n").map((x) => x.trim()).filter(Boolean);
-    if (!form.name.trim() || cmds.length === 0) return void window.alert("名称与命令必填");
+    if (!form.name.trim() || cmds.length === 0) return void window.alert("Name and commands are required");
     try {
       await api.c2PluginCreate({ name: form.name.trim(), description: form.description, commands: cmds });
       setAddOpen(false);
       setForm({ name: "", description: "", commands: "" });
       load();
     } catch (e) {
-      window.alert("失败: " + (e instanceof Error ? e.message : String(e)));
+      window.alert("Failed: " + (e instanceof Error ? e.message : String(e)));
     }
   };
 
@@ -59,21 +59,21 @@ export default function C2PluginsPanel({ beaconId }: { beaconId: string }) {
     <div className="flex h-full flex-col text-[11px]">
       <div className="flex items-center gap-2 border-b border-zinc-800 px-2 py-1">
         <PuzzleIcon className="size-3.5 text-red-400" />
-        <span className="font-semibold text-zinc-300">后渗透插件</span>
-        <span className="text-zinc-500">一键在目标机执行命令序列并聚合回显</span>
+        <span className="font-semibold text-zinc-300">Post-Exploitation Plugins</span>
+        <span className="text-zinc-500">Run a command sequence on the target with one click and aggregate the output</span>
         <div className="ml-auto flex gap-1">
-          <button className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={load}><RefreshCw className="size-3" /> 刷新</button>
-          <button className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => setAddOpen(!addOpen)}><PlusIcon className="size-3" /> 新插件</button>
+          <button className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={load}><RefreshCw className="size-3" /> Refresh</button>
+          <button className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => setAddOpen(!addOpen)}><PlusIcon className="size-3" /> New Plugin</button>
         </div>
       </div>
       {addOpen && (
         <div className="space-y-1 border-b border-zinc-800 bg-zinc-900 px-2 py-1.5">
           <div className="flex gap-1">
-            <Input className="h-6 w-32 border-zinc-700 bg-zinc-800 text-[11px] text-zinc-200" placeholder="插件名" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            <Input className="h-6 flex-1 border-zinc-700 bg-zinc-800 text-[11px] text-zinc-200" placeholder="描述（可选）" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+            <Input className="h-6 w-32 border-zinc-700 bg-zinc-800 text-[11px] text-zinc-200" placeholder="Plugin name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            <Input className="h-6 flex-1 border-zinc-700 bg-zinc-800 text-[11px] text-zinc-200" placeholder="Description (optional)" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
           </div>
-          <textarea className="h-20 w-full rounded border border-zinc-700 bg-zinc-800 p-1.5 font-mono text-[11px] text-zinc-200" placeholder={"每行一条命令（≤10 条），如：\nid\nnetstat -antp | head -20"} value={form.commands} onChange={(e) => setForm({ ...form, commands: e.target.value })} />
-          <Button size="sm" onClick={save}>保存插件</Button>
+          <textarea className="h-20 w-full rounded border border-zinc-700 bg-zinc-800 p-1.5 font-mono text-[11px] text-zinc-200" placeholder={"One command per line (up to 10), e.g.:\nid\nnetstat -antp | head -20"} value={form.commands} onChange={(e) => setForm({ ...form, commands: e.target.value })} />
+          <Button size="sm" onClick={save}>Save Plugin</Button>
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-auto p-2">
@@ -83,28 +83,28 @@ export default function C2PluginsPanel({ beaconId }: { beaconId: string }) {
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-zinc-100">{p.name}</span>
                 <span className="flex gap-1">
-                  <button title="执行" disabled={running !== null} onClick={() => run(p)} className="text-blue-400 hover:text-blue-300 disabled:opacity-40">
+                  <button title="Run" disabled={running !== null} onClick={() => run(p)} className="text-blue-400 hover:text-blue-300 disabled:opacity-40">
                     <PlayIcon className={`size-3.5 ${running === p.id ? "animate-pulse" : ""}`} />
                   </button>
                   {!p.builtin && (
-                    <button title="删除" onClick={() => del(p)} className="text-red-400 opacity-0 group-hover:opacity-100"><TrashIcon className="size-3" /></button>
+                    <button title="Delete" onClick={() => del(p)} className="text-red-400 opacity-0 group-hover:opacity-100"><TrashIcon className="size-3" /></button>
                   )}
                 </span>
               </div>
-              <div className="truncate text-[10px] text-zinc-500" title={p.description}>{p.description || `${p.commands.length} 条命令`}</div>
+              <div className="truncate text-[10px] text-zinc-500" title={p.description}>{p.description || `${p.commands.length} commands`}</div>
             </div>
           ))}
-          {plugins.length === 0 && <div className="col-span-3 py-6 text-center text-zinc-500">（暂无插件）</div>}
+          {plugins.length === 0 && <div className="col-span-3 py-6 text-center text-zinc-500">(No plugins yet)</div>}
         </div>
         {result && (
           <div className="mt-2 space-y-1">
-            <div className="font-semibold text-blue-400">「{result.plugin}」执行结果</div>
+            <div className="font-semibold text-blue-400">Run results for “{result.plugin}”</div>
             {result.steps.map((st, i) => (
               <div key={i} className="rounded border border-zinc-800 bg-black/50">
                 <div className="border-b border-zinc-800 px-2 py-1 font-mono text-[10px] text-amber-300">
-                  $ {st.cmd} <span className="text-zinc-600">（{st.ms}ms{st.error ? " · 失败" : ""}）</span>
+                  $ {st.cmd} <span className="text-zinc-600">({st.ms}ms{st.error ? " · Failed" : ""} )</span>
                 </div>
-                <pre className="max-h-40 overflow-auto whitespace-pre-wrap px-2 py-1 font-mono text-[10px] text-zinc-300">{st.error || st.output || "（无输出）"}</pre>
+                <pre className="max-h-40 overflow-auto whitespace-pre-wrap px-2 py-1 font-mono text-[10px] text-zinc-300">{st.error || st.output || "(No output)"}</pre>
               </div>
             ))}
           </div>

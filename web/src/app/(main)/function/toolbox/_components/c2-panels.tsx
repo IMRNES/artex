@@ -1,6 +1,6 @@
 "use client";
 
-// c2-panels.tsx — C2 升级面板：SysInfo（系统信息快照+敏感文件）/ Schedule（定时任务）/ Audit（审计日志+报告+KillSwitch）
+// c2-panels.tsx — C2 升级面板：SysInfo(System Info快照+Sensitive Files )/ Schedule(定时任务 )/ Audit(Audit Log+报告+KillSwitch )
 import React from "react";
 import { api } from "@/lib/api";
 import { InfoIcon, ClockIcon, ScrollTextIcon, ZapIcon, TrashIcon, RefreshCw } from "lucide-react";
@@ -32,17 +32,17 @@ export function SysInfoPanel({ beaconId }: { beaconId: string }) {
     <div className="flex h-full flex-col text-[11px]">
       <div className="flex items-center gap-1 border-b border-zinc-800 px-2 py-1">
         <button className={`flex items-center gap-1 rounded px-2 py-0.5 ${tab === "sys" ? "bg-blue-600 text-white" : "text-zinc-300 hover:bg-zinc-700"}`} onClick={() => setTab("sys")}>
-          <InfoIcon className="size-3" /> 系统信息
+          <InfoIcon className="size-3" /> System Info
         </button>
         <button className={`flex items-center gap-1 rounded px-2 py-0.5 ${tab === "sens" ? "bg-blue-600 text-white" : "text-zinc-300 hover:bg-zinc-700"}`} onClick={scanSensitive} disabled={busy}>
-          <ZapIcon className="size-3" /> 敏感文件
+          <ZapIcon className="size-3" /> Sensitive Files
         </button>
         <button className="ml-auto flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700 disabled:opacity-40" onClick={collect} disabled={busy}>
-          <RefreshCw className={`size-3 ${busy ? "animate-spin" : ""}`} /> 采集
+          <RefreshCw className={`size-3 ${busy ? "animate-spin" : ""}`} /> Collect
         </button>
       </div>
       <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap px-2 py-1 font-mono text-zinc-300">
-        {(tab === "sys" ? report : sensitive) || "（点「采集」或「敏感文件」获取）"}
+        {(tab === "sys" ? report : sensitive) || "(Click “Collect” or “Sensitive Files” to retrieve)"}
       </pre>
     </div>
   );
@@ -61,7 +61,7 @@ export function SchedulePanel({ beaconId }: { beaconId: string }) {
       const r = await api.c2Schedule(beaconId, action, opts as never);
       setOutput(r.data?.output || "");
     } catch (e) {
-      setOutput("错误: " + (e instanceof Error ? e.message : String(e)));
+      setOutput("Error: " + (e instanceof Error ? e.message : String(e)));
     } finally { setBusy(false); }
   };
 
@@ -69,15 +69,15 @@ export function SchedulePanel({ beaconId }: { beaconId: string }) {
     <div className="flex h-full flex-col text-[11px]">
       <div className="flex flex-wrap items-center gap-1 border-b border-zinc-800 px-2 py-1">
         <input type="number" className="w-20 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 text-zinc-200" value={interval} onChange={(e) => setInterval(Number(e.target.value) || 60)} />
-        <span className="text-zinc-500">秒</span>
-        <input className="flex-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200" value={cmd} onChange={(e) => setCmd(e.target.value)} placeholder="命令" />
+        <span className="text-zinc-500">sec</span>
+        <input className="flex-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 font-mono text-zinc-200" value={cmd} onChange={(e) => setCmd(e.target.value)} placeholder="Command" />
         <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700 disabled:opacity-40" onClick={() => run("add", { interval_sec: interval, cmd })} disabled={busy}>
-          <ClockIcon className="mr-0.5 inline size-3" /> 添加
+          <ClockIcon className="mr-0.5 inline size-3" /> Add
         </button>
-        <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => run("ls")} disabled={busy}>列出</button>
-        <button className="rounded border border-red-800 bg-red-950/50 px-1.5 py-0.5 text-red-300 hover:bg-red-900/50" onClick={() => run("clear")} disabled={busy}>清空</button>
+        <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => run("ls")} disabled={busy}>List</button>
+        <button className="rounded border border-red-800 bg-red-950/50 px-1.5 py-0.5 text-red-300 hover:bg-red-900/50" onClick={() => run("clear")} disabled={busy}>Clear</button>
       </div>
-      <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap px-2 py-1 font-mono text-zinc-300">{output || "（添加定时任务或列出已有任务）"}</pre>
+      <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap px-2 py-1 font-mono text-zinc-300">{output || "(Add a scheduled task or list existing tasks)"}</pre>
     </div>
   );
 }
@@ -96,12 +96,12 @@ export function AuditPanel() {
   React.useEffect(() => { load(); }, [load]);
 
   const killAll = async () => {
-    if (!window.confirm("⚠️ 紧急停机：向所有会话下发 kill，确认？")) return;
+    if (!window.confirm("⚠️ Emergency shutdown: send kill to all sessions. Continue?")) return;
     setBusy(true);
     try {
       const r = await api.c2KillSwitch();
       const results = r.data || [];
-      window.alert(`已向 ${results.length} 个会话下发 kill\n` + results.map((x: { session_id: string; status: string }) => `${x.session_id.slice(0, 10)}…: ${x.status}`).join("\n"));
+      window.alert(`Sent kill to ${results.length} sessions\n` + results.map((x: { session_id: string; status: string }) => `${x.session_id.slice(0, 10)}…: ${x.status}`).join("\n"));
       load();
     } finally { setBusy(false); }
   };
@@ -110,21 +110,21 @@ export function AuditPanel() {
     <div className="flex h-full flex-col text-[11px]">
       <div className="flex items-center gap-2 border-b border-zinc-800 px-2 py-1">
         <ScrollTextIcon className="size-3.5 text-zinc-400" />
-        <span className="font-semibold text-zinc-300">审计日志</span>
+        <span className="font-semibold text-zinc-300">Audit Log</span>
         <button className="ml-auto flex items-center gap-1 rounded border border-red-800 bg-red-950/50 px-2 py-0.5 text-red-300 hover:bg-red-900/50 disabled:opacity-40" onClick={killAll} disabled={busy}>
-          <ZapIcon className="size-3" /> Kill Switch（全部会话）
+          <ZapIcon className="size-3" /> Kill Switch (All Sessions)
         </button>
         <button className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={load}>
-          <RefreshCw className="size-3" /> 刷新
+          <RefreshCw className="size-3" /> Refresh
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
         <table className="w-full">
           <thead className="sticky top-0 bg-zinc-900 text-zinc-500">
-            <tr className="text-left"><th className="px-2 py-1">时间</th><th>动作</th><th>详情</th><th>会话</th></tr>
+            <tr className="text-left"><th className="px-2 py-1">Time</th><th>Action</th><th>Details</th><th>Session</th></tr>
           </thead>
           <tbody>
-            {entries.length === 0 && <tr><td colSpan={4} className="py-4 text-center text-zinc-500">（暂无记录）</td></tr>}
+            {entries.length === 0 && <tr><td colSpan={4} className="py-4 text-center text-zinc-500">(No records yet)</td></tr>}
             {entries.map((e) => (
               <tr key={e.id} className="border-b border-zinc-800/60 hover:bg-zinc-800/40">
                 <td className="px-2 py-0.5 text-zinc-400">{e.created_at}</td>

@@ -1,7 +1,7 @@
 "use client";
 
-// realtime-panel.tsx — 作战态势条（仅显示现有仪表盘没有的指标：C2/Webshell/隧道/知识库/字典）
-// 不重复已有的：任务/发现/资产/Token（下方原有面板已覆盖）
+// realtime-panel.tsx — Operational status bar (only metrics not already shown on the dashboard: C2/Webshell/tunnels/knowledge base/dictionaries)
+// Does not repeat existing metrics: tasks/findings/assets/tokens (already covered by the panels below)
 import React from "react";
 import {
   BotIcon, DatabaseIcon, FileTextIcon, GlobeIcon, ShieldIcon, TerminalIcon,
@@ -55,31 +55,31 @@ export default function RealtimePanel() {
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-muted/20 px-2 py-1.5">
-      {/* 实时指示 */}
+      {/* Live indicators */}
       <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
         <span className={`size-1.5 rounded-full ${connected ? "animate-pulse bg-green-500" : "bg-zinc-400"}`} />
-        作战态势
+        Operational Status
       </span>
 
-      {/* 仅新增指标（不与下方面板重复） */}
-      <Pill icon={<TerminalIcon className="size-3" />} label="C2 会话" value={data.c2_sessions}
+      {/* Only additional metrics (not repeated in the panels below) */}
+      <Pill icon={<TerminalIcon className="size-3" />} label="C2 Sessions" value={data.c2_sessions}
             color={data.c2_online ? "#a855f7" : "#71717a"} href="/function/toolbox" />
       <Pill icon={<ShieldIcon className="size-3" />} label="Webshell" value={`${data.webshell_alive}/${data.webshell_targets}`}
             color="#22c55e" href="/function/toolbox" />
       {data.c2_tunnels > 0 && (
-        <Pill icon={<GlobeIcon className="size-3" />} label="隧道" value={data.c2_tunnels}
+        <Pill icon={<GlobeIcon className="size-3" />} label="Tunnels" value={data.c2_tunnels}
               color="#06b6d4" href="/function/toolbox" />
       )}
       {data.c2_autopilot && (
-        <Pill icon={<BotIcon className="size-3" />} label="AI 驾驶" value="ON"
+        <Pill icon={<BotIcon className="size-3" />} label="AI Control" value="ON"
               color="#8b5cf6" pulse href="/function/toolbox" />
       )}
-      <Pill icon={<FileTextIcon className="size-3" />} label="知识库" value={data.kb_total}
+      <Pill icon={<FileTextIcon className="size-3" />} label="Knowledge Base" value={data.kb_total}
             color="#60a5fa" href="/function/knowledge" />
-      <Pill icon={<DatabaseIcon className="size-3" />} label="字典" value={data.dict_total}
+      <Pill icon={<DatabaseIcon className="size-3" />} label="Dictionaries" value={data.dict_total}
             color="#f97316" href="/function/knowledge" />
       {data.c2_ai_calls > 0 && (
-        <Pill icon={<ActivityIcon className="size-3" />} label="AI 发现" value={data.c2_auto_findings}
+        <Pill icon={<ActivityIcon className="size-3" />} label="AI Findings" value={data.c2_auto_findings}
               color="#ec4899" />
       )}
     </div>

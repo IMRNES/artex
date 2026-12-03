@@ -1,8 +1,8 @@
 "use client";
 
-// c2-graph-panel.tsx — C2 攻击链路图（FORANG 探索图同构 SVG 可视化）+ AI 指挥官：
-//   左：SVG 树形图（节点圆形/连线/颜色分类/缩放拖拽/点击详情）
-//   右：AI 指挥官（自然语言 → AI 规划 → 执行 → 自动建节点）
+// c2-graph-panel.tsx — C2 attack graph (FORANG exploration-graph-style SVG visualization) + AI commander:
+//   Left: SVG tree (circular nodes / edges / color categories / zoom / drag / click for details)
+//   Right: AI commander (natural language → AI planning → execution → automatic node creation)
 import React from "react";
 import { api } from "@/lib/api";
 import { NetworkIcon, BotIcon, PlayIcon, RefreshCw, TrashIcon, ZapIcon } from "lucide-react";
@@ -38,10 +38,10 @@ const typeColor: Record<string, string> = {
 };
 const typeLabel: Record<string, string> = {
   beacon: "Beacon",
-  cmd: "命令",
-  asset: "资产",
-  cred: "凭据",
-  lateral: "横向",
+  cmd: "Command",
+  asset: "Asset",
+  cred: "Credential",
+  lateral: "Lateral",
   ai_insight: "AI",
 };
 const NODE_W = 160;
@@ -49,7 +49,7 @@ const NODE_H = 36;
 const GAP_X = 200;
 const GAP_Y = 56;
 
-// 布局：递归计算每个节点的 x/y
+// Layout: recursively calculate each node’s x/y coordinates
 interface LayoutNode {
   node: GNode;
   x: number; y: number;
@@ -61,7 +61,7 @@ function layout(nodes: GNode[], depth = 0, xOffset = { v: 0 }): LayoutNode[] {
     const ln: LayoutNode = { node: n, x: 0, y: depth * GAP_Y, children: [] };
     if (n.children && n.children.length > 0) {
       ln.children = layout(n.children, depth + 1, xOffset);
-      // x = 子节点平均
+      // x = average of child nodes
       ln.x = (ln.children[0].x + ln.children[ln.children.length - 1].x) / 2;
     } else {
       ln.x = xOffset.v * GAP_X;
@@ -120,7 +120,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
       if (j.data?.ai_reply) setAiReply(j.data.ai_reply);
       if (j.data?.results) setAiResults(j.data.results);
       load();
-    } catch (e) { setAiReply("错误: " + (e instanceof Error ? e.message : String(e))); }
+    } catch (e) { setAiReply("Error: " + (e instanceof Error ? e.message : String(e))); }
     finally { setBusy(false); }
   };
 
@@ -136,7 +136,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
   };
 
   const clearGraph = async () => {
-    if (!window.confirm("清空此会话的攻击链路图？")) return;
+    if (!window.confirm("Clear the attack graph for this session?")) return;
     await fetch(`/api/tools/c2/graph/${beaconId}`, {
       method: "DELETE",
       headers: { Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
@@ -144,7 +144,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
     load();
   };
 
-  // SVG 鼠标拖拽
+  // SVG mouse drag
   const onMouseDown = (e: React.MouseEvent) => {
     dragRef.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
   };
@@ -155,7 +155,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
   };
   const onMouseUp = () => { dragRef.current = null; };
 
-  // 布局
+  // Layout
   const laidOut = React.useMemo(() => {
     const offset = { v: 0 };
     return layout(nodes, 0, offset);
@@ -164,7 +164,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
   const svgW = Math.max(leaves * GAP_X + 100, 600);
   const svgH = Math.max(nodes.length > 0 ? getMaxDepth(nodes) * GAP_Y + 100 : 300, 300);
 
-  // 渲染连线 + 节点
+  // Render edges + nodes
   const renderEdges = (lns: LayoutNode[]): React.ReactNode[] => {
     const edges: React.ReactNode[] = [];
     const walk = (items: LayoutNode[]) => {
@@ -197,7 +197,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
         result.push(
           <g key={n.id} transform={`translate(${ln.x}, ${ln.y})`} className="cursor-pointer"
              onClick={() => setSelNode(n)}>
-            {/* 节点背景 */}
+            {/* Node background */}
             <rect
               width={NODE_W} height={NODE_H} rx={6} ry={6}
               fill={n.status === "failed" ? "#450a0a" : "#18181b"}
@@ -205,14 +205,14 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
               strokeWidth={n.status === "running" ? 2 : 1.5}
               strokeDasharray={n.status === "running" ? "4,2" : undefined}
             />
-            {/* 状态灯 */}
+            {/* Status indicator */}
             <circle cx={10} cy={NODE_H / 2} r={4} fill={color}
               className={n.status === "running" ? "animate-pulse" : ""} />
-            {/* 类型标签 */}
+            {/* Type label */}
             <text x={22} y={14} fontSize={8} fill={color} fontWeight="bold">
               {typeLabel[n.node_type] || n.node_type}
             </text>
-            {/* 节点名 */}
+            {/* Node name */}
             <text x={22} y={27} fontSize={10} fill="#d4d4d8" fontWeight="500">
               {n.label.length > 14 ? n.label.slice(0, 13) + "…" : n.label}
             </text>
@@ -227,13 +227,13 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
 
   return (
     <div className="flex h-full text-[11px]">
-      {/* 左：链路图 SVG */}
+      {/* Left: attack graph SVG */}
       <div className={`flex min-w-0 flex-1 flex-col ${showAI ? "" : "w-full"}`}>
         <div className="flex items-center gap-1 border-b border-zinc-800 px-2 py-1">
           <NetworkIcon className="size-3.5 text-red-400" />
-          <span className="font-semibold text-zinc-300">攻击链路图</span>
-          <span className="text-zinc-500">{countAll(nodes)} 节点</span>
-          {/* 图例 */}
+          <span className="font-semibold text-zinc-300">Attack Graph</span>
+          <span className="text-zinc-500">{countAll(nodes)} nodes</span>
+          {/* Legend */}
           <div className="ml-2 flex gap-1.5">
             {Object.entries(typeColor).map(([t, c]) => (
               <span key={t} className="flex items-center gap-0.5 text-[9px] text-zinc-500">
@@ -246,7 +246,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
             <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => setZoom(z => Math.max(0.5, z - 0.15))}>−</button>
             <span className="w-8 text-center text-zinc-400">{Math.round(zoom * 100)}%</span>
             <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => setZoom(z => Math.min(2, z + 0.15))}>+</button>
-            <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>重置</button>
+            <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>Reset</button>
             <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={load}><RefreshCw className="size-3" /></button>
             <button className="rounded border border-red-800 bg-red-950/50 px-1.5 py-0.5 text-red-300 hover:bg-red-900/50" onClick={clearGraph}><TrashIcon className="size-3" /></button>
             <button className={`rounded border px-1.5 py-0.5 ${showAI ? "border-blue-500 bg-blue-500/10" : "border-zinc-700"}`} onClick={() => setShowAI(!showAI)}><BotIcon className="size-3" /></button>
@@ -263,8 +263,8 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
             <div className="flex h-full items-center justify-center text-zinc-500">
               <div className="text-center">
                 <NetworkIcon className="mx-auto mb-2 size-10 opacity-20" />
-                <div className="text-sm">暂无攻击链路数据</div>
-                <div className="mt-1 text-[10px] opacity-50">用右侧 AI 指挥官下达指令，或手动添加节点</div>
+                <div className="text-sm">No attack graph data yet</div>
+                <div className="mt-1 text-[10px] opacity-50">Give an instruction to the AI commander on the right, or add nodes manually</div>
               </div>
             </div>
           ) : (
@@ -281,20 +281,20 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
         </div>
       </div>
 
-      {/* 右：AI 指挥官 */}
+      {/* Right: AI commander */}
       {showAI && (
         <div className="flex w-72 shrink-0 flex-col border-l border-zinc-700">
           <div className="flex items-center gap-1 border-b border-zinc-800 bg-zinc-800/50 px-2 py-1">
             <BotIcon className="size-3.5 text-blue-400" />
-            <span className="font-semibold text-blue-300">AI 指挥官</span>
+            <span className="font-semibold text-blue-300">AI Commander</span>
             <button className="ml-auto rounded border border-zinc-700 bg-zinc-800 px-1 py-0.5 text-[10px] hover:bg-zinc-700" onClick={suggest} disabled={busy}>
-              <ZapIcon className="mr-0.5 inline size-2.5" /> 建议下一步
+              <ZapIcon className="mr-0.5 inline size-2.5" /> Suggest Next Step
             </button>
           </div>
           <div className="border-b border-zinc-800 p-2">
             <textarea
               className="h-16 w-full rounded border border-zinc-700 bg-zinc-800 p-1.5 text-zinc-200 placeholder:text-zinc-600"
-              placeholder="自然语言指令，如：获取所有凭据 / 提权探测 / 扫描内网"
+              placeholder="Natural-language instruction, e.g., collect all credentials / probe for privilege escalation / scan the internal network"
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); aiDrive(); } }}
@@ -305,7 +305,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
               onClick={aiDrive}
               disabled={busy || !instruction.trim()}
             >
-              <PlayIcon className="size-3" /> {busy ? "执行中…" : "AI 规划并执行"}
+              <PlayIcon className="size-3" /> {busy ? "Executing…" : "AI Plan & Execute"}
             </button>
           </div>
           <div className="min-h-0 flex-1 overflow-auto p-2">
@@ -323,14 +323,14 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
             {aiReply && <pre className="whitespace-pre-wrap text-[10px] text-zinc-500">{aiReply}</pre>}
             {!aiResults.length && !aiReply && (
               <div className="pt-4 text-center text-[10px] text-zinc-600">
-                AI 基于攻击链路图上下文规划并执行命令，结果自动入图。
+                AI plans and executes commands using the attack-graph context; results are added to the graph automatically.
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* 节点详情弹窗 */}
+      {/* Node details dialog */}
       {selNode && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={() => setSelNode(null)}>
           <div className="max-h-[60vh] w-[480px] overflow-auto rounded-lg border border-zinc-600 bg-zinc-900 p-3" onClick={(e) => e.stopPropagation()}>
@@ -340,8 +340,8 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
               </span>
               <button onClick={() => setSelNode(null)} className="text-zinc-500 hover:text-white">✕</button>
             </div>
-            <pre className="whitespace-pre-wrap rounded bg-black/50 p-2 font-mono text-[11px] text-zinc-300">{selNode.detail || "（无详情）"}</pre>
-            <div className="mt-2 text-[10px] text-zinc-500">状态: {selNode.status} · 时间: {selNode.created_at}</div>
+            <pre className="whitespace-pre-wrap rounded bg-black/50 p-2 font-mono text-[11px] text-zinc-300">{selNode.detail || "(No details)"}</pre>
+            <div className="mt-2 text-[10px] text-zinc-500">Status: {selNode.status} · Time: {selNode.created_at}</div>
           </div>
         </div>
       )}
