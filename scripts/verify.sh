@@ -77,7 +77,7 @@ if want_go; then
   want=$(awk '/^go /{print $2; exit}' go.mod)
   got=$(go env GOVERSION | sed 's/^go//')
   # Numeric compare, portable to macOS (no GNU `sort -V`). A newer toolchain
-  # is fine: CI deliberately runs a `go-stable` job alongside the pinned floor.
+  # is fine: the go-stable workflow checks the latest release nightly.
   version_ge() {
     awk -v a="$1" -v b="$2" 'BEGIN {
       split(a, A, "."); split(b, B, ".")

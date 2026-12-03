@@ -47,17 +47,21 @@ jobs:
   # anything else -> patch (scripts/next-version.sh). A tag pushed by hand is
   # used as-is.
   #
-  # The tag is created here rather than by a second workflow because a tag
+  # This job only *computes* the tag; the tag itself is pushed by the release
+  # job, after the gate. That ordering is what lets the image build start at the
+  # same moment as the gate instead of queueing behind it: the image needs the
+  # version for its build-arg and its tag, and it needs nothing else from CI.
+  # Computing it is a git walk over the history, so it costs ~10 s and can run
+  # beside the gate; pushing a tag is irreversible, so it waits for a verdict.
+  #
+  # The tag is created in this workflow rather than by a second one because a tag
   # pushed with GITHUB_TOKEN does not trigger workflows: it would need a PAT to
   # start one, and a PAT in a repository that also deploys is a wider secret
   # than this needs. One run, one version, no second trigger to get wrong.
   version:
     name: Version
-    needs: ci
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     outputs:
       tag: ${{ steps.pick.outputs.tag }}
       number: ${{ steps.pick.outputs.number }}
@@ -101,11 +105,7 @@ jobs:
               patch=${rest#*.}
               tag="v${major}.${minor}.$((patch + 1))"
             done
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git tag -a "$tag" -m "$tag"
-            git push origin "$tag"
-            echo "tagged $GITHUB_SHA as $tag"
+            echo "candidate tag: $tag (pushed by the release job, after the gate)"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "number=${tag#v}" >> "$GITHUB_OUTPUT"
@@ -113,9 +113,12 @@ jobs:
   # Frontend static export, built once and reused by the binary builds. The
   # export is architecture-independent; rebuilding it per matrix leg would
   # multiply the slowest step of the release by five.
+  #
+  # No `needs: ci`: nothing here reads the gate's verdict, and starting after it
+  # was pure latency. A broken tree is caught by the gate before anything is
+  # published — the release and deploy jobs both require it.
   web-dist:
     name: Frontend
-    needs: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -214,12 +217,14 @@ jobs:
           if-no-files-found: error
 
   # The release job publishes the artifact the package job verified under the
-  # version the version job cut. `always()` is not needed: a Release is created
-  # only when this run actually tagged something, and `needs.version.outputs.tag`
-  # is empty on a PR or on a push with nothing new to release.
+  # version the version job computed, and it is the job that creates the git tag:
+  # the version job only proposes one. Tagging here means the tag is pushed after
+  # `ci` has passed, so a red run leaves no tag behind to be deleted by hand.
+  # `needs.version.outputs.tag` is empty on a PR or on a push with nothing new to
+  # release, which is what skips this job then.
   release:
     name: Release
-    needs: [package, version]
+    needs: [package, version, ci]
     if: needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
@@ -228,10 +233,25 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: artex-release
           path: dist
+      - name: Push the version tag
+        # A tag pushed by hand is already on the remote; only the computed case
+        # needs creating, and `git tag` on an existing name would fail.
+        if: github.ref_type != 'tag'
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "$TAG"
+          git push origin "$TAG"
+          echo "tagged $GITHUB_SHA as $TAG"
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/*.zip
@@ -267,7 +287,17 @@ jobs:
           body_path: ${{ runner.temp }}/release-body.md
 
   # The image the host actually runs. Built from the same Dockerfile a developer
-  # would use locally, on both architectures the deployment targets.
+  # would use locally.
+  #
+  # No `needs`: this is the longest job after the race detector (222 s) and it
+  # depends on nothing the gate produces — only on the version number, which the
+  # version job computes in ~10 s. Waiting for CI before starting it made the two
+  # run back to back instead of together, which is most of the old 12-minute run.
+  # What must wait for the gate is *publishing under a version*, and that is the
+  # `publish` job below: it copies this image's manifest to the version and
+  # `latest` tags only once the gate has passed, so a red run never moves
+  # `latest`. The sha tag is safe to push early because it names an immutable
+  # commit nobody has been told is good yet, and deploy does not run without CI.
   #
   # Push events only: the runtime stage installs the Python tooling (bbot,
   # impacket, playwright) and a chromium build, so an image build is long. A PR
@@ -276,8 +306,8 @@ jobs:
   # reaches the host.
   docker:
     name: Image
-    needs: [ci, version]
-    if: github.event_name != 'pull_request'
+    needs: [version]
+    if: github.event_name != 'pull_request' && (needs.version.result == 'success' || needs.version.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -299,16 +329,9 @@ jobs:
           tags: |
             # Immutable per-commit tag. The deploy step names this one, so the
             # host pins exactly the image this run built rather than whatever
-            # `latest` points at by the time the pull happens.
+            # `latest` points at by the time the pull happens. The version and
+            # `latest` tags are added by the publish job, after the gate.
             type=sha,format=long,prefix=sha-
-            # The release version, so a human can name a release instead of a
-            # commit. Empty on a push that released nothing.
-            type=raw,value=${{ needs.version.outputs.number }},enable=${{ needs.version.outputs.number != '' }}
-            # `latest` follows a merge to main and also a release tag pushed by
-            # hand: both are a released state, and without the second case a
-            # hand-cut release would leave `latest` pointing at the previous
-            # version, which is the one tag nobody expects to be stale.
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -322,20 +345,64 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             ARTEX_VERSION=${{ needs.version.outputs.number || github.sha }}
+          # SBOM off: the syft scan was 49 s of this job's 222 s, and the image's
+          # provenance attestation (kept, it is metadata) still records the
+          # commit, the Dockerfile and the build arguments, so the contents stay
+          # traceable. `docker scout sbom` or syft regenerates the inventory from
+          # the pushed image whenever it is wanted. The Release zips are attested
+          # separately (see the release job).
           provenance: true
-          sbom: true
+          sbom: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # Adds the version and `latest` tags to the image the docker job pushed, as a
+  # server-side manifest copy: no rebuild, no pull, no push of 6 GB of layers.
+  #
+  # This is where "published" happens, so it is where the gate is required. A
+  # failed gate leaves the image addressable by its commit and nothing else,
+  # which is exactly what it is worth.
+  publish:
+    name: Publish image tags
+    needs: [ci, docker, version]
+    if: needs.docker.result == 'success' && needs.version.outputs.number != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Copy the manifest to the version tag
+        env:
+          NUMBER: ${{ needs.version.outputs.number }}
+        run: |
+          set -euo pipefail
+          # `latest` follows a merge to main and also a release tag pushed by
+          # hand: both are a released state, and without the second case a
+          # hand-cut release would leave `latest` pointing at the previous
+          # version, which is the one tag nobody expects to be stale.
+          args=(-t "$IMAGE:$NUMBER")
+          if [ "$GITHUB_REF" = "refs/heads/main" ] || [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then
+            args+=(-t "$IMAGE:latest")
+          fi
+          docker buildx imagetools create "${args[@]}" "$IMAGE:sha-$GITHUB_SHA"
+          docker buildx imagetools inspect "$IMAGE:$NUMBER" --format '{{json .Manifest.Digest}}'
 
   # Deploy is a pull, not a build. The host gets a restricted SSH key that can
   # run exactly one command (`/usr/local/bin/gh-actions-artex`), which in turn
   # runs /opt/artex/deploy.sh with the tag this run published.
   deploy:
     name: Deploy
-    needs: docker
+    needs: [ci, docker]
     # Every push to main deploys — that is the whole point of the pipeline. The
     # tag is cut by the version job in this same run, so a merge needs no second
-    # action from anyone.
+    # action from anyone. `ci` is a need rather than only an `if` so that a red
+    # gate stops the deploy before it starts.
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: production
