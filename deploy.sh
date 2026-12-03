@@ -131,11 +131,15 @@ say "── prune ──"
 # because they are tagged rather than dangling.
 keep="$tag"
 [ -n "$prev" ] && keep="$keep|$prev"
-docker images --format '{{.Repository}}:{{.Tag}}' "$IMAGE_REPO" \
-  | grep -vE ":(latest|${keep})$" \
-  | while read -r ref; do
-      say "removing $ref"
-      docker rmi "$ref" >/dev/null 2>&1 || true
-    done
+# `|| true` on the pipeline: grep exits 1 when nothing matches, which is the
+# normal case on a first deploy with nothing to prune. Under `set -o pipefail`
+# that would fail a deploy that has already succeeded and is serving traffic.
+{ docker images --format '{{.Repository}}:{{.Tag}}' "$IMAGE_REPO" \
+    | grep -vE ":(latest|${keep})$" \
+    | while read -r ref; do
+        say "removing $ref"
+        docker rmi "$ref" >/dev/null 2>&1 || true
+      done
+} || true
 docker image prune -f >/dev/null 2>&1 || true
 compose ps
