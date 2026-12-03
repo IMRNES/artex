@@ -4,12 +4,16 @@ name: Build
 # the image from GHCR and restarts one container. That keeps a Go + Node
 # toolchain and 40 GB of build cache off a box that also runs other services.
 #
+# A push or merge to main is the whole ceremony: the version job tags the
+# release, the same run builds it, publishes it and deploys it. Nobody edits a
+# version file and nobody cuts a tag by hand.
+#
 # Two outputs per run:
 #   - release zips (5 targets) as workflow artifacts, and as Release assets on a
-#     v* tag;
-#   - a multi-arch image on ghcr.io/<owner>/artex.
+#     version tag;
+#   - an image on ghcr.io/<owner>/artex, tagged with the commit and the version.
 #
-# A push to main deploys; a PR only gets the gate from ci.yml.
+# A PR only gets the gate from ci.yml.
 on:
   push:
     branches: [main]
@@ -38,6 +42,74 @@ jobs:
     name: CI
     uses: ./.github/workflows/ci.yml
 
+  # The version this run releases. A push to main is a release, so the tag is
+  # derived from the commits being shipped: BREAKING -> major, feat -> minor,
+  # anything else -> patch (scripts/next-version.sh). A tag pushed by hand is
+  # used as-is.
+  #
+  # The tag is created here rather than by a second workflow because a tag
+  # pushed with GITHUB_TOKEN does not trigger workflows: it would need a PAT to
+  # start one, and a PAT in a repository that also deploys is a wider secret
+  # than this needs. One run, one version, no second trigger to get wrong.
+  version:
+    name: Version
+    needs: ci
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      number: ${{ steps.pick.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The version is derived from the commit range, so the history and the
+          # tags have to be here; a shallow clone has neither.
+          fetch-depth: 0
+      - name: Pick the version
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ]; then
+            tag=$REF_NAME
+            echo "releasing the tag that was pushed: $tag"
+          else
+            # Exit 3 means this commit is already the one the last tag points
+            # at, so there is nothing new to release.
+            if ! tag=$(bash scripts/next-version.sh); then
+              status=$?
+              if [ "$status" -eq 3 ]; then
+                echo "no new commits since the last tag; nothing to release"
+                exit 0
+              fi
+              exit "$status"
+            fi
+            # A tag can exist on another branch, where the range walk above
+            # cannot see it. Step past any collision instead of failing the
+            # push that carries the fix.
+            while gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; do
+              echo "$tag already exists; stepping to the next patch"
+              base=${tag#v}
+              major=${base%%.*}
+              rest=${base#*.}
+              minor=${rest%%.*}
+              patch=${rest#*.}
+              tag="v${major}.${minor}.$((patch + 1))"
+            done
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git tag -a "$tag" -m "$tag"
+            git push origin "$tag"
+            echo "tagged $GITHUB_SHA as $tag"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "number=${tag#v}" >> "$GITHUB_OUTPUT"
+
   # Frontend static export, built once and reused by the binary builds. The
   # export is architecture-independent; rebuilding it per matrix leg would
   # multiply the slowest step of the release by five.
@@ -65,7 +137,12 @@ jobs:
 
   binaries:
     name: Binary ${{ matrix.goos }}/${{ matrix.goarch }}
-    needs: web-dist
+    needs: [web-dist, version]
+    # version is skipped on a PR (nothing is released there), so the matrix must
+    # not inherit that skip: a PR still builds every platform. It does have to
+    # wait for the frontend export it consumes, and it must not build if the
+    # version job failed — that failure is a reason to stop, not to carry on.
+    if: needs.web-dist.result == 'success' && (needs.version.result == 'success' || needs.version.result == 'skipped')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -90,7 +167,10 @@ jobs:
         env:
           ARTEX_TARGET_OS: ${{ matrix.goos }}
           ARTEX_TARGET_ARCH: ${{ matrix.goarch }}
-          ARTEX_BUILD_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.sha }}
+          # The release version when this run cut one, otherwise the commit.
+          # A PR and a "nothing new to release" push still build, and both want
+          # an identifying version in the archive name rather than an empty one.
+          ARTEX_BUILD_VERSION: ${{ needs.version.outputs.number || github.sha }}
           ARTEX_SKIP_FRONTEND: "1"
           ARTEX_SKIP_NPM_CI: "1"
           # UPX self-extracting ELF binaries crash on some kernels and
@@ -115,6 +195,7 @@ jobs:
   package:
     name: Package
     needs: binaries
+    if: needs.binaries.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -132,12 +213,14 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # A v* tag turns the same artifact into a Release. Nothing is rebuilt here:
-  # what ships is byte-for-byte what the package job verified.
+  # The release job publishes the artifact the package job verified under the
+  # version the version job cut. `always()` is not needed: a Release is created
+  # only when this run actually tagged something, and `needs.version.outputs.tag`
+  # is empty on a PR or on a push with nothing new to release.
   release:
     name: Release
-    needs: package
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package, version]
+    if: needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -154,17 +237,29 @@ jobs:
           subject-path: dist/*.zip
       - name: Release body from CHANGELOG.md
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           version="${TAG#v}"
-          if bash scripts/extract-changelog-section.sh "$version" CHANGELOG.md > "$RUNNER_TEMP/release-body.md"; then
+          body=$RUNNER_TEMP/release-body.md
+          # The version is computed at release time, so CHANGELOG.md usually
+          # still has these notes under Unreleased. Prefer a matching section,
+          # fall back to Unreleased, and only then to a generic line — a release
+          # with an empty body is the one thing worth avoiding here.
+          if bash scripts/extract-changelog-section.sh "$version" CHANGELOG.md > "$body"; then
             echo "Release body: CHANGELOG.md section [$version]"
+          elif bash scripts/extract-changelog-section.sh "Unreleased" CHANGELOG.md > "$body"; then
+            echo "Release body: CHANGELOG.md section [Unreleased]"
           else
-            echo "::warning::CHANGELOG.md has no section [$version]; using the generic body"
-            echo "Release $TAG. See CHANGELOG.md for the changes in this release." > "$RUNNER_TEMP/release-body.md"
+            echo "::warning::CHANGELOG.md has no section for [$version] or [Unreleased]; using a generic body"
+            echo "Release $TAG. See CHANGELOG.md for the changes in this release." > "$body"
           fi
       - uses: softprops/action-gh-release@v2
         with:
+          # Explicit: the release is created from a push to main, where
+          # github.ref_name is "main". Leaving this to the default would file
+          # the release under a branch name instead of the version tag.
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: ${{ needs.version.outputs.tag }}
           files: |
             dist/*.zip
             dist/SHA256SUMS
@@ -181,7 +276,7 @@ jobs:
   # reaches the host.
   docker:
     name: Image
-    needs: ci
+    needs: [ci, version]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -202,13 +297,13 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           tags: |
-            type=ref,event=branch
-            type=ref,event=tag
-            type=semver,pattern={{version}}
             # Immutable per-commit tag. The deploy step names this one, so the
             # host pins exactly the image this run built rather than whatever
             # `latest` points at by the time the pull happens.
             type=sha,format=long,prefix=sha-
+            # The release version, so a human can name a release instead of a
+            # commit. Empty on a push that released nothing.
+            type=raw,value=${{ needs.version.outputs.number }},enable=${{ needs.version.outputs.number != '' }}
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
       - uses: docker/build-push-action@v6
         with:
@@ -222,7 +317,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            ARTEX_VERSION=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || github.sha }}
+            ARTEX_VERSION=${{ needs.version.outputs.number || github.sha }}
           provenance: true
           sbom: true
           cache-from: type=gha
@@ -234,6 +329,9 @@ jobs:
   deploy:
     name: Deploy
     needs: docker
+    # Every push to main deploys — that is the whole point of the pipeline. The
+    # tag is cut by the version job in this same run, so a merge needs no second
+    # action from anyone.
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: production

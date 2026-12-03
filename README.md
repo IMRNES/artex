@@ -56,10 +56,11 @@ printed at startup:
 docker compose logs artex | grep "Setup token"
 ```
 
-> Every push to `main` publishes `ghcr.io/imrnes/artex:sha-<commit>` and `:latest`; each `v*` tag
-> also publishes `:v<version>` and `:<version>`. The image is built in GitHub Actions, so a host
-> only ever pulls. For all installation paths (script, Compose, binaries, source, release
-> archives), see [Installation](#installation).
+> Every push or merge to `main` cuts the next version tag, builds it, publishes
+> `ghcr.io/imrnes/artex:sha-<commit>` plus `:<version>` and `:latest`, and deploys it — one
+> action, no manual tagging. The image is built in GitHub Actions, so a host only ever pulls.
+> For all installation paths (script, Compose, binaries, source, release archives), see
+> [Installation](#installation).
 
 ---
 
@@ -334,10 +335,10 @@ first-run claim), or keep loopback and use a reverse proxy or SSH tunnel.
 
 ### Option 2: Docker (prebuilt image)
 
-The image is built and published by CI; nothing is compiled locally. Every push to `main` publishes
-`ghcr.io/imrnes/artex:sha-<commit>` and `:latest`, and each `v*` tag publishes `:v<version>` and
-`:<version>` as well. A tag is immutable, so pinning one makes a deploy reproducible and rollback a
-matter of naming the previous tag.
+The image is built and published by CI; nothing is compiled locally. Every push or merge to `main`
+cuts the next version and publishes `ghcr.io/imrnes/artex:sha-<commit>`, `:<version>` and `:latest`;
+a `v*` tag pushed by hand is released as-is. A tag is immutable, so pinning one makes a deploy
+reproducible and rollback a matter of naming the previous tag.
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/IMRNES/artex/main/docker-compose.yml
@@ -401,8 +402,10 @@ Legacy SSE servers usually establish the event stream with `GET /sse` and receiv
 
 ### Option 3: prebuilt binaries (Releases)
 
-Download the zip for your platform from [Releases](https://github.com/IMRNES/artex/releases). It
-contains `artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`:
+Download the zip for your platform from [Releases](https://github.com/IMRNES/artex/releases). A
+release is cut automatically from the commits since the last one, so the newest version is always the
+newest `main`. It contains `artex`, `start.sh` (`start.bat` on Windows), `skills/` and
+`config.example.json`:
 
 ```bash
 cp config.example.json config.json   # fill in the database connection
@@ -849,6 +852,37 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 - Reproduce the fast CI checks locally: `./scripts/verify.sh` (add `--full` for `-race` and the static web build; add `--security` for `govulncheck`)
 - Security scan: install `govulncheck` and run `./scripts/verify.sh --security` (CI runs this on every push and pull request)
 - Mock preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
+- Next version, without releasing anything: `./scripts/next-version.sh` (see [Releasing](#releasing))
+
+### Releasing
+
+Push or merge to `main`. That is the whole procedure: `.github/workflows/build.yml` derives the
+version, tags it, builds all five platforms and the image, publishes the Release, and deploys to the
+host — in one run, with no second action from anyone.
+
+The version comes from the commits since the last `v*` tag, so nothing has to be edited by hand:
+
+| commits in the range | bump | example |
+| --- | --- | --- |
+| a `type!:` subject, or a `BREAKING CHANGE:` footer | major | `v0.7.0` → `v1.0.0` |
+| any `feat` / `feat(scope)` subject | minor | `v0.7.0` → `v0.8.0` |
+| anything else | patch | `v0.7.0` → `v0.7.1` |
+
+`scripts/next-version.sh` holds the rule and `scripts/test-next-version.sh` tests it. A push whose
+commit is already tagged releases nothing (`next-version.sh` exits 3) but still builds, so the
+artifacts and the gate stay honest.
+
+A `v*` tag pushed by hand is released as-is, which is how a hotfix can be named deliberately.
+Release notes come from `CHANGELOG.md`: the matching version section if it exists, otherwise
+`Unreleased`. Writing the notes there before merging is what makes the Release body useful — the
+pipeline does not invent prose.
+
+Rollback on a deployed host:
+
+```bash
+/opt/artex/deploy.sh --status     # what is running, and what it can go back to
+/opt/artex/deploy.sh --rollback   # return to the previously deployed tag
+```
 
 ---
 
