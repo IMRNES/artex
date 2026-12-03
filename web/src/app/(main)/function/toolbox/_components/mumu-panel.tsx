@@ -88,7 +88,7 @@ export default function MumuPanel() {
     try {
       const r = await fetch("/api/tasks", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({
           name: `MuMu app dynamic test (${new Date().toLocaleDateString()})`,
           goal,

@@ -47,7 +47,7 @@ export default function BatchPage() {
   const load = React.useCallback(async () => {
     try {
       const r = await fetch("/api/batch", {
-        headers: { Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
       });
       const j = await r.json() as { data?: Campaign[] };
       setCampaigns(j.data || []);
@@ -62,7 +62,7 @@ export default function BatchPage() {
     try {
       const r = await fetch("/api/batch/create", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ name, targets: list, goal_template: goalTemplate || undefined }),
       });
       const j = await r.json() as { data?: { campaign_id: number; message: string }; error?: string };
@@ -74,7 +74,7 @@ export default function BatchPage() {
   const openDetail = async (id: number) => {
     try {
       const r = await fetch(`/api/batch/${id}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
       });
       const j = await r.json() as { data?: CampaignDetail };
       setSel(j.data || null);

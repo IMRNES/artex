@@ -252,7 +252,7 @@ function DictsModule() {
 
   const exportDict = async () => {
     try {
-      const token = localStorage.getItem("forang_token") || "";
+      const token = localStorage.getItem("artex_token") || "";
       const resp = await fetch(api.kbDictExportUrl(kind), { headers: { Authorization: `Bearer ${token}` } });
       const blob = await resp.blob();
       const a = document.createElement("a");

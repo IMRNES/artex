@@ -222,7 +222,7 @@ function PrefixCard() {
 }
 
 function authHeaders(): Record<string, string> {
-  const token = typeof window !== "undefined" ? window.localStorage.getItem("forang_token") : "";
+  const token = typeof window !== "undefined" ? window.localStorage.getItem("artex_token") : "";
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 

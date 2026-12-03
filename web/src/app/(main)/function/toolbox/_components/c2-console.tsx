@@ -185,7 +185,7 @@ export default function C2Console() {
     if (n === null) return;
     await fetch(`/api/tools/c2/clients/${encodeURIComponent(b.id)}/notes`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
       body: JSON.stringify({ notes: n }),
     });
     setReload((x) => x + 1);

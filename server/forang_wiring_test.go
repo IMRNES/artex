@@ -3,14 +3,16 @@ package server
 // forang_wiring_test.go — regression tests for the FORANG startup wiring.
 //
 // Each test pins one defect that made the ported screens inert: the internal
-// token was never minted, and an empty bearer token short-circuited the cookie
-// fallback (rejecting valid sessions and, worse, suppressing the same-origin
-// check on state-changing requests).
+// token was never minted, and the panels read their session from a localStorage
+// key nothing ever wrote, so every call reached the API without a credential.
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -34,60 +36,40 @@ func TestMintInternalTokenExportsEnv(t *testing.T) {
 	}
 }
 
-// TestExtractTokenFallsThroughEmptyBearer pins the cookie fallback. Thirteen
-// ported panels send `Authorization: Bearer ${localStorage.forang_token || ""}`,
-// and nothing writes that key, so they all send a bare "Bearer ".
-func TestExtractTokenFallsThroughEmptyBearer(t *testing.T) {
-	const cookieTok = "cookie-session-token"
-	cases := []struct {
-		name   string
-		header string
-		want   string
-	}{
-		{"bare bearer falls through to the cookie", "Bearer ", cookieTok},
-		{"bearer with only spaces falls through", "Bearer    ", cookieTok},
-		{"real bearer wins over the cookie", "Bearer header-token", "header-token"},
-		{"no header uses the cookie", "", cookieTok},
+// TestPortedPanelsSendTheConsoleToken pins the wiring the ported FORANG panels
+// need. They read the session out of localStorage under a key of their own; it
+// used to be a key nothing ever wrote, so every call carried an empty bearer and
+// the API refused it. They now read the same key the console writes, and send it
+// as a bearer, which is the only session extractToken accepts.
+func TestPortedPanelsSendTheConsoleToken(t *testing.T) {
+	const consoleKey = "artex_token"
+	root := filepath.Join("..", "web", "src")
+	var scanned int
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".tsx") {
+			return nil
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		src := string(body)
+		if strings.Contains(src, "forang_token") {
+			t.Errorf("%s: reads a localStorage key nothing writes", path)
+		}
+		if strings.Contains(src, `localStorage.getItem("`+consoleKey+`")`) {
+			scanned++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodGet, "/api/x", nil)
-			r.AddCookie(&http.Cookie{Name: "artex_token", Value: cookieTok})
-			if c.header != "" {
-				r.Header.Set("Authorization", c.header)
-			}
-			if got := extractToken(r); got != c.want {
-				t.Errorf("extractToken = %q, want %q", got, c.want)
-			}
-		})
-	}
-}
-
-// TestCookieAuthenticatedRejectsBareBearer pins the CSRF fix. A bare "Bearer "
-// carries no token, so the session still comes from the cookie and the
-// same-origin check must stay armed; otherwise any foreign page could disable
-// it with one header.
-func TestCookieAuthenticatedRejectsBareBearer(t *testing.T) {
-	cases := []struct {
-		name   string
-		header string
-		want   bool
-	}{
-		{"bare bearer must not disable the same-origin check", "Bearer ", true},
-		{"real bearer means caller-supplied, check stays off", "Bearer real-token", false},
-		{"no header means cookie session", "", true},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, "/api/x", nil)
-			r.AddCookie(&http.Cookie{Name: "artex_token", Value: "tok"})
-			if c.header != "" {
-				r.Header.Set("Authorization", c.header)
-			}
-			if got := cookieAuthenticated(r); got != c.want {
-				t.Errorf("cookieAuthenticated = %v, want %v", got, c.want)
-			}
-		})
+	if scanned == 0 {
+		t.Fatalf("no panel reads %q; the walk stopped matching the tree", consoleKey)
 	}
 }
 

@@ -34,7 +34,7 @@ export default function C2TunnelPanel({ beaconId, hostname, internalIP }: { beac
   const load = React.useCallback(async () => {
     try {
       const r = await fetch("/api/tools/c2/tunnel/status", {
-        headers: { Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
       });
       const j = await r.json() as { data?: TunnelState };
       setState(j.data || null);
@@ -49,7 +49,7 @@ export default function C2TunnelPanel({ beaconId, hostname, internalIP }: { beac
     try {
       const r = await fetch("/api/tools/c2/tunnel/auto", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ session_id: beaconId, hostname, internal_ip: internalIP }),
       });
       const j = await r.json() as { data?: { step: string; detail: string; output?: string; ok: boolean }[] };
@@ -68,7 +68,7 @@ export default function C2TunnelPanel({ beaconId, hostname, internalIP }: { beac
     try {
       const r = await fetch("/api/tools/c2/tunnel/start", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ session_id: beaconId, hostname, internal_ip: internalIP, socks_port: socksPort }),
       });
       const j = await r.json() as { data?: { message?: string }; error?: string };
@@ -84,7 +84,7 @@ export default function C2TunnelPanel({ beaconId, hostname, internalIP }: { beac
     try {
       await fetch("/api/tools/c2/tunnel/stop", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: "{}",
       });
       setMsg("All tunnels stopped");

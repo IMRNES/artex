@@ -22,7 +22,7 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
 
   const connect = () => {
     if (esRef.current) esRef.current.close();
-    // 1958: token is no longer appended to the URL (same-origin requests automatically include the forang_token cookie for authentication).
+    // 1958: token is no longer appended to the URL (same-origin requests automatically include the artex_token cookie for authentication).
     const es = new EventSource(`/api/tools/c2/shell/ws?session_id=${beaconId}`);
     esRef.current = es;
 
@@ -49,7 +49,7 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
     if (shellId) {
       fetch(`/api/tools/c2/shell/${shellId}`, {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
       });
     }
   };
@@ -66,7 +66,7 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
     try {
       await fetch("/api/tools/c2/shell/cmd", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ shell_id: shellId, cmd }),
       });
     } catch (e) {

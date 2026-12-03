@@ -43,7 +43,7 @@ export default function CodeAuditPage() {
     setProgress(0);
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/codeaudit/upload");
-    xhr.setRequestHeader("Authorization", `Bearer ${localStorage.getItem("forang_token") || ""}`);
+    xhr.setRequestHeader("Authorization", `Bearer ${localStorage.getItem("artex_token") || ""}`);
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) setProgress(Math.round((e.loaded / e.total) * 100));
     };

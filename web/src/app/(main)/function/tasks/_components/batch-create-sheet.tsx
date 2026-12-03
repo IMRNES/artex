@@ -26,7 +26,7 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
     try {
       const r = await fetch("/api/batch/create", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ name: batchName || undefined, targets: list, goal_template: goalTemplate || undefined }),
       });
       const j = await r.json();

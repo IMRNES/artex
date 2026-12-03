@@ -26,6 +26,12 @@ var wantPublicRoutes = []string{
 	"POST /api/auth/change-password",
 	"GET /api/health",
 	"GET /api/ready",
+	// The login page reads and records the consent notice before any session exists.
+	"GET /api/auth/consent",
+	"POST /api/auth/consent",
+	// Exempt by the /api/auth/ prefix; the handler checks the session itself
+	// before minting a stream ticket.
+	"POST /api/auth/sse-ticket",
 }
 
 // Every API route is registered with a permission, and the public ones are

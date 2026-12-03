@@ -99,7 +99,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
   const load = React.useCallback(async () => {
     try {
       const r = await fetch(`/api/tools/c2/graph?session_id=${beaconId}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
       });
       const j = await r.json() as { data?: GNode[] };
       setNodes(j.data || []);
@@ -113,7 +113,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
     try {
       const r = await fetch("/api/tools/c2/ai", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ session_id: beaconId, instruction }),
       });
       const j = await r.json() as { data?: { ai_reply?: string; results?: ExecResult[] } };
@@ -128,7 +128,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
     setBusy(true);
     try {
       const r = await fetch(`/api/tools/c2/ai/suggestions?session_id=${beaconId}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
       });
       const j = await r.json() as { data?: { suggestions?: string } };
       if (j.data?.suggestions) setAiReply(j.data.suggestions);
@@ -139,7 +139,7 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
     if (!window.confirm("Clear the attack graph for this session?")) return;
     await fetch(`/api/tools/c2/graph/${beaconId}`, {
       method: "DELETE",
-      headers: { Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+      headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
     });
     load();
   };

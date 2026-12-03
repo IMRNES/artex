@@ -15,7 +15,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 
 function authHeaders(): Record<string, string> {
-  const token = typeof window !== "undefined" ? window.localStorage.getItem("forang_token") : "";
+  const token = typeof window !== "undefined" ? window.localStorage.getItem("artex_token") : "";
   const h: Record<string, string> = { "Content-Type": "application/json" };
   if (token) h.Authorization = `Bearer ${token}`;
   return h;
@@ -166,7 +166,7 @@ function PluginsCard() {
     setBusy(true);
     const fd = new FormData();
     fd.append("package", file);
-    const token = typeof window !== "undefined" ? window.localStorage.getItem("forang_token") : "";
+    const token = typeof window !== "undefined" ? window.localStorage.getItem("artex_token") : "";
     fetch("/api/plugins", { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd })
       .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error || "Upload failed"); toast.success(`Plugin ${d.name} installed (disabled)`); load(); })
       .catch((e) => toast.error(e.message))

@@ -19,7 +19,7 @@ export default function C2AutopilotPanel({ beaconId }: { beaconId: string }) {
   const loadStatus = React.useCallback(async () => {
     try {
       const r = await fetch("/api/tools/c2/autopilot/status", {
-        headers: { Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
       });
       const j = await r.json() as { data?: typeof status };
       setStatus(j.data || null);
@@ -48,7 +48,7 @@ export default function C2AutopilotPanel({ beaconId }: { beaconId: string }) {
     try {
       const r = await fetch("/api/tools/c2/autopilot/start", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ session_id: beaconId, goal, max_rounds: 10, cooldown_sec: 5 }),
       });
       const j = await r.json();
@@ -63,7 +63,7 @@ export default function C2AutopilotPanel({ beaconId }: { beaconId: string }) {
     try {
       await fetch("/api/tools/c2/autopilot/stop", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: "{}",
       });
       setRunning(false);
@@ -77,7 +77,7 @@ export default function C2AutopilotPanel({ beaconId }: { beaconId: string }) {
     try {
       const r = await fetch("/api/tools/c2/autopilot/chain", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ session_id: beaconId }),
       });
       const j = await r.json() as { data?: typeof chainResult };
@@ -91,7 +91,7 @@ export default function C2AutopilotPanel({ beaconId }: { beaconId: string }) {
     try {
       const r = await fetch("/api/tools/c2/autopilot/match", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ session_id: beaconId }),
       });
       const j = await r.json() as { data?: typeof matchResult };
@@ -105,7 +105,7 @@ export default function C2AutopilotPanel({ beaconId }: { beaconId: string }) {
     try {
       const r = await fetch("/api/tools/c2/autopilot/report", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ session_id: beaconId }),
       });
       const j = await r.json() as { data?: { report?: string } };

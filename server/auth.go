@@ -297,60 +297,17 @@ func (s *Server) approver(r *http.Request) string {
 	return jwtSubject(tok, s.jwtKey)
 }
 
-// extractToken reads the JWT from Authorization: Bearer <token>, the
-// artex_token cookie, or ?token= query param (for SSE connections).
-//
-// An empty Bearer value falls through to the cookie: 13 ported FORANG panels
-// send `Authorization: Bearer ${localStorage.getItem("forang_token") || ""}`,
-// and nothing ever writes that key, so they all send a bare "Bearer ". Returning
-// the empty string there rejected the request even though the cookie was valid.
+// extractToken reads the JWT from Authorization: Bearer *** URLs must never
+// carry reusable session credentials, including for SSE. A cookie is never a
+// session either: the browser attaches cookies to requests a foreign page makes,
+// while a bearer token is put there by the caller. The console sends the bearer
+// header on every API call; its artex_token cookie only tells the Next.js
+// route guard (web/src/proxy.ts) that a login happened.
 func extractToken(r *http.Request) string {
-	if tok := bearerToken(r); tok != "" {
-		return tok
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		return strings.TrimPrefix(h, "Bearer ")
 	}
 	return ""
-}
-
-// bearerToken returns the Authorization bearer value, or "" when the header is
-// absent or carries no token.
-func bearerToken(r *http.Request) string {
-	h := r.Header.Get("Authorization")
-	if !strings.HasPrefix(h, "Bearer ") {
-		return ""
-	}
-	return strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
-}
-
-// cookieAuthenticated reports whether extractToken takes the session from the
-// artex_token cookie. The browser attaches that cookie on its own, to requests
-// a foreign page makes as well; a bearer token is put there by the caller.
-// A bare "Bearer " carries no token and must not disable the same-origin check —
-// otherwise a foreign page could suppress CSRF protection with that header.
-func cookieAuthenticated(r *http.Request) bool {
-	if bearerToken(r) != "" {
-		return false
-	}
-	c, err := r.Cookie("artex_token")
-	return err == nil && c.Value != ""
-}
-
-// sameOrigin reports whether the browser states that the request comes from a
-// page of this server: Sec-Fetch-Site is same-origin, or Origin names the
-// scheme, host and port the request was sent to. Scripts can set neither
-// header. A request that carries neither is not same-origin.
-func sameOrigin(r *http.Request) bool {
-	if r.Header.Get("Sec-Fetch-Site") == "same-origin" {
-		return true
-	}
-	o, err := url.Parse(r.Header.Get("Origin"))
-	if err != nil || o.Host == "" {
-		return false
-	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return o.Scheme == scheme && hostWithPort(o.Host, scheme) == hostWithPort(r.Host, scheme)
 }
 
 // originMatchesRequest checks strictly whether the Origin header matches the
@@ -462,7 +419,15 @@ func isSSEPath(r *http.Request) bool {
 }
 
 // sseTicketIssue POST /api/auth/sse-ticket — hands EventSource a short ticket.
+// The route sits under /api/auth/, which requireAuth exempts by prefix, so the
+// session is checked here: a ticket stands in for a token on the stream, and
+// minting one without a session would be the same hole as putting the token in
+// the URL.
 func (s *Server) sseTicketIssue(w http.ResponseWriter, r *http.Request) {
+	if !s.sessionOK(extractToken(r)) {
+		writeErr(w, 401, "Unauthorized")
+		return
+	}
 	tk, ttl := issueSSETicket()
 	writeJSON(w, 200, map[string]any{"ticket": tk, "expires_in": ttl})
 }

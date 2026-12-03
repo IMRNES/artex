@@ -43,7 +43,7 @@ export default function RealtimePanel() {
   React.useEffect(() => {
     const load = () => {
       fetch("/api/dashboard/enhanced", {
-        headers: { Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
+        headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
       }).then(r => r.json()).then(j => setData(j.data || null)).catch(() => {});
     };
     load();
