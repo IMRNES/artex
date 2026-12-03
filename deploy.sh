@@ -78,6 +78,26 @@ case "$arg" in
 esac
 [ ${#sha} -eq 40 ] || die "expected a full 40-character commit sha, got '$arg'"
 
+# The deploy script itself travels with the commit, like the compose file. This
+# is not tidiness: the host keeps no checkout, so a script that only exists on
+# the box drifts from the code, and the first deploy that needs a new env var
+# fails on the host instead of in CI. Re-exec so the rest of this run is the
+# fetched version — the same arguments, one process deeper.
+self=$(mktemp)
+if curl -fsSL --max-time 30 "$RAW/$sha/deploy.sh" -o "$self"; then
+  if ! cmp -s "$self" "$0"; then
+    say "── script ──"
+    say "deploy.sh at $sha differs from the one installed here; updating"
+    chmod 0755 "$self"
+    mv "$self" "$0"
+    exec "$0" "$@"
+  fi
+  rm -f "$self"
+else
+  rm -f "$self"
+  die "cannot fetch deploy.sh at $sha"
+fi
+
 say "── pre-flight ──"
 say "commit : $sha"
 say "image  : $IMAGE_REPO:$tag"
