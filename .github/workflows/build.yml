@@ -382,16 +382,23 @@ jobs:
           NUMBER: ${{ needs.version.outputs.number }}
         run: |
           set -euo pipefail
+          # A container reference must be lowercase, and github.repository keeps
+          # the owner's spelling (IMRNES/artex). metadata-action normalises this
+          # itself, which is why the image job never noticed; `imagetools create`
+          # takes the reference literally and rejects the uppercase owner.
+          # Distinct name from $IMAGE on purpose: shellcheck reads a lowercase
+          # variant of an env name as a likely misspelling.
+          ref=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
           # `latest` follows a merge to main and also a release tag pushed by
           # hand: both are a released state, and without the second case a
           # hand-cut release would leave `latest` pointing at the previous
           # version, which is the one tag nobody expects to be stale.
-          args=(-t "$IMAGE:$NUMBER")
+          args=(-t "$ref:$NUMBER")
           if [ "$GITHUB_REF" = "refs/heads/main" ] || [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then
-            args+=(-t "$IMAGE:latest")
+            args+=(-t "$ref:latest")
           fi
-          docker buildx imagetools create "${args[@]}" "$IMAGE:sha-$GITHUB_SHA"
-          docker buildx imagetools inspect "$IMAGE:$NUMBER" --format '{{json .Manifest.Digest}}'
+          docker buildx imagetools create "${args[@]}" "$ref:sha-$GITHUB_SHA"
+          docker buildx imagetools inspect "$ref:$NUMBER" --format '{{json .Manifest.Digest}}'
 
   # Deploy is a pull, not a build. The host gets a restricted SSH key that can
   # run exactly one command (`/usr/local/bin/gh-actions-artex`), which in turn
