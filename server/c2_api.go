@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/c2client"
@@ -170,7 +171,7 @@ func (s *Server) saveC2Payload(name string, data []byte) string {
 // connection parameters embedded at compile time, deployable straight after download (no longer just a config JSON to compile yourself).
 func (s *Server) c2GenerateAPI(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		ListenerID string `json:"listener_id"`
+		ListenerID any    `json:"listener_id"` // frontend may send a number or string
 		Format     string `json:"format"`
 		Server     string `json:"server"` // optional: callback address override (set a LAN/public address when deploying across segments)
 	}
@@ -186,7 +187,20 @@ func (s *Server) c2GenerateAPI(w http.ResponseWriter, r *http.Request) {
 			b.Server = h
 		}
 	}
-	if strings.TrimSpace(b.ListenerID) == "" {
+	listenerID, ok := b.ListenerID.(string)
+	if !ok {
+		switch v := b.ListenerID.(type) {
+		case float64:
+			listenerID = strconv.FormatFloat(v, 'f', -1, 64)
+		case json.Number:
+			listenerID = v.String()
+		case nil:
+			listenerID = ""
+		default:
+			listenerID = fmt.Sprintf("%v", v)
+		}
+	}
+	if strings.TrimSpace(listenerID) == "" {
 		writeErr(w, 400, "listener_id is required")
 		return
 	}
@@ -195,14 +209,14 @@ func (s *Server) c2GenerateAPI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid format (supported: amd64_exe/x86_exe/amd64_exe_g/amd64_dll/linux_elf/linux_elf_g/linux_arm64/darwin_amd64/darwin_arm64/shellcode)")
 		return
 	}
-	raw, meta, err := c2Client().GeneratePayload(r.Context(), b.ListenerID, b.Format, b.Server)
+	raw, meta, err := c2Client().GeneratePayload(r.Context(), listenerID, b.Format, b.Server)
 	if err != nil {
 		writeErr(w, 502, "goc2 generation failed: "+err.Error())
 		return
 	}
 	name, _ := meta["filename"].(string)
 	if name == "" {
-		short := strings.TrimPrefix(b.ListenerID, "ls_")
+		short := strings.TrimPrefix(listenerID, "ls_")
 		if len(short) > 8 {
 			short = short[:8]
 		}

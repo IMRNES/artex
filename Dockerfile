@@ -168,7 +168,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
       hashcat hydra john ncrack openssh-client ssh-audit sshpass \
     && rm -rf /var/lib/apt/lists/*
-# Node 22 from the official nodejs.org tarball: bookworm's apt nodejs is 18,
+# Go toolchain for runtime evasion-loader compilation (buildEvasionLoader in evasion.go
+# invokes `go mod tidy` + `go build` inside the container; the python:3.12-slim base
+# image has no Go, so install it here at /usr/local/go/bin/go).
+ARG GO_VERSION=1.24.5
+RUN set -eux; \
+    apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) GO_ARCH=amd64 ;; \
+      arm64) GO_ARCH=arm64 ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz" -o /tmp/go.tar.gz; \
+    rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tar.gz && rm -f /tmp/go.tar.gz; \
+    /usr/local/go/bin/go version
+ENV PATH=/usr/local/go/bin:$PATH
 # Playwright requires >=20, and 20 is end-of-life. 22 matches the CI and release
 # workflows. Verified against a digest pinned here rather than against the fetched
 # SHASUMS256.txt, for the reason given at the tools stage.
