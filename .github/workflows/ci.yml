@@ -87,15 +87,18 @@ jobs:
   # The race detector is the single slowest thing in the gate, so it gets a job
   # of its own rather than a second step behind `go test`, and it is sharded.
   #
-  # The shards are grouped by measured duration, not alphabetically: ./db alone
-  # was 109 s of the 271 s serial run (it is the schema/migration suite), so it
-  # gets a leg to itself while the packages that take a few seconds each share
-  # one. Every shard still runs with -p 1 for the reason given in the `go` job:
-  # packages without their own TestMain share one database.
+  # The shards are grouped by measured duration, not alphabetically. On a runner
+  # the three slowest are ./traffic (209 s), ./server (~200 s) and ./db (109 s),
+  # and everything else is under 10 s — so each of those gets a leg and the
+  # remaining thirteen packages share the last one. Grouping alphabetically
+  # would put ./traffic in with ten fast packages and make that leg as long as
+  # the slowest package anyway, which is what the old single job did.
   #
-  # Each shard gets its own postgres service and its own database name, because
-  # the shards run concurrently and the db suite is not idempotent across runs
-  # (duplicate llm_profiles names) — two shards on one database would collide.
+  # Every shard still runs with -p 1 for the reason given in the `go` job:
+  # packages without their own TestMain share one database. Each shard gets its
+  # own postgres service and its own database name, because the shards run
+  # concurrently and the db suite is not idempotent across runs (duplicate
+  # llm_profiles names) — two shards on one database would collide.
   race:
     name: Go (race, ${{ matrix.shard }})
     runs-on: ubuntu-latest
@@ -103,16 +106,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: db
-            packages: ./db
+          - shard: traffic
+            packages: ./traffic
           - shard: server
             packages: ./server
-          - shard: agent
-            packages: ./agent ./intercept ./mcphttp ./guard
+          - shard: db
+            packages: ./db
           - shard: rest
             packages: >-
-              ./archivestore ./cmd/artex ./config ./evidence ./llmpool ./llmrec
-              ./notify ./sidequestion ./traffic ./traffic/rewrite
+              ./agent ./archivestore ./cmd/artex ./config ./evidence ./guard
+              ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./sidequestion
+              ./traffic/rewrite
     services:
       postgres:
         image: postgres:16-alpine
