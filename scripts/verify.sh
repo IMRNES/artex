@@ -139,6 +139,8 @@ if want_web; then
     run_step "npm ci" npm --prefix web ci
   fi
   run_step "tsc --noEmit" bash -c 'cd web && npx tsc --noEmit'
+  run_step "web navigation tests" bash -c 'cd web && npm run test:navigation'
+  run_step "web reducer tests" bash -c 'cd web && npm run test:reducers'
   run_step "web polling tests" bash -c 'cd web && npm run test:polling'
   run_step "web replay tests" bash -c 'cd web && npm run test:replay'
   run_step "web upload tests" bash -c 'cd web && npm run test:upload'
@@ -157,7 +159,8 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
       install.sh update.sh start.sh deploy.sh scripts/backup.sh scripts/verify.sh \
       reset-password.sh scripts/extract-changelog-section.sh \
       scripts/test-extract-changelog-section.sh scripts/next-version.sh \
-      scripts/test-next-version.sh
+      scripts/test-next-version.sh scripts/test-start-sh.sh \
+      scripts/test-docker-sock.sh
   else
     printf 'note: shellcheck is not installed; skipping the shellcheck step\n'
   fi
@@ -165,6 +168,8 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   run_step "benchmark tests" python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
   run_step "changelog section tests" bash scripts/test-extract-changelog-section.sh
   run_step "version tests" bash scripts/test-next-version.sh
+  run_step "start.sh tests" bash scripts/test-start-sh.sh
+  run_step "docker socket tests" bash scripts/test-docker-sock.sh
 fi
 
 printf '\n'

@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/Autumn-27/artex/server/perm"
 	"io"
 	"net/http"
 	"path"
@@ -1157,37 +1158,37 @@ func c2xJSON(v any) json.RawMessage {
 
 // ───────────────────────── route registration ─────────────────────────
 
-func (s *Server) registerC2ClassicRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/tools/c2/classic/page", s.c2classicPage)
-	mux.HandleFunc("GET /api/tools/c2/classic/static/{p...}", s.c2classicStatic)
-	mux.HandleFunc("GET /api/tools/c2/classic/stream", s.c2classicStream)
+func (s *Server) registerC2ClassicRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/tools/c2/classic/page", perm.Authenticated, s.c2classicPage)
+	s.handle(mux, "GET /api/tools/c2/classic/static/{p...}", perm.Authenticated, s.c2classicStatic)
+	s.handle(mux, "GET /api/tools/c2/classic/stream", perm.Authenticated, s.c2classicStream)
 
-	mux.HandleFunc("GET /api/tools/c2/classic/agents", s.c2xAgents)
-	mux.HandleFunc("POST /api/tools/c2/classic/agents/refresh", s.c2xAgents)
-	mux.HandleFunc("GET /api/tools/c2/classic/agents/{id}/note", s.c2xAgentNote)
-	mux.HandleFunc("POST /api/tools/c2/classic/agents/{id}/note", s.c2xAgentNote)
-	mux.HandleFunc("POST /api/tools/c2/classic/command", s.c2xCommand)
-	mux.HandleFunc("GET /api/tools/c2/classic/messages/{id}", s.c2xMessages)
-	mux.HandleFunc("POST /api/tools/c2/classic/history/clear", s.c2xHistoryClear)
-	mux.HandleFunc("GET /api/tools/c2/classic/files/{id}", s.c2xFilesGet)
-	mux.HandleFunc("POST /api/tools/c2/classic/files/upload", s.c2xFilesUpload)
-	mux.HandleFunc("POST /api/tools/c2/classic/files/sendit", s.c2xStubOK)
-	mux.HandleFunc("GET /api/tools/c2/classic/sysinfo/{id}", s.c2xSysinfo)
-	mux.HandleFunc("GET /api/tools/c2/classic/sysinfo/{id}/{sid}", s.c2xSysinfo)
-	mux.HandleFunc("GET /api/tools/c2/classic/sensitive/{id}", s.c2xSensitive)
-	mux.HandleFunc("GET /api/tools/c2/classic/sensitive/{id}/{sid}", s.c2xSensitive)
-	mux.HandleFunc("GET /api/tools/c2/classic/stats", s.c2xStats)
-	mux.HandleFunc("GET /api/tools/c2/classic/audit", s.c2xAudit)
-	mux.HandleFunc("GET /api/tools/c2/classic/version", s.c2xVersion)
-	mux.HandleFunc("GET /api/tools/c2/classic/settings", s.c2xSettings)
-	mux.HandleFunc("POST /api/tools/c2/classic/settings", s.c2xSettings)
-	mux.HandleFunc("POST /api/tools/c2/classic/issues/cleanup", s.c2xStubOK)
-	mux.HandleFunc("GET /api/tools/c2/classic/backup", s.c2xStubOK)
-	mux.HandleFunc("GET /api/tools/c2/classic/proc", s.c2xProcList)
-	mux.HandleFunc("POST /api/tools/c2/classic/proc/kill", s.c2xProcKill)
-	mux.HandleFunc("POST /api/tools/c2/classic/net/scan", s.c2xNetScan)
-	mux.HandleFunc("POST /api/tools/c2/classic/net/netstat", s.c2xNetNetstat)
-	mux.HandleFunc("GET /api/tools/c2/classic/plugins", s.c2xPluginsList)
-	mux.HandleFunc("POST /api/tools/c2/classic/plugins/run", s.c2xPluginsRun)
-	mux.HandleFunc("GET /api/tools/c2/classic/graph", s.c2xGraph)
+	s.handle(mux, "GET /api/tools/c2/classic/agents", perm.Authenticated, s.c2xAgents)
+	s.handle(mux, "POST /api/tools/c2/classic/agents/refresh", perm.Authenticated, s.c2xAgents)
+	s.handle(mux, "GET /api/tools/c2/classic/agents/{id}/note", perm.Authenticated, s.c2xAgentNote)
+	s.handle(mux, "POST /api/tools/c2/classic/agents/{id}/note", perm.Authenticated, s.c2xAgentNote)
+	s.handle(mux, "POST /api/tools/c2/classic/command", perm.Authenticated, s.c2xCommand)
+	s.handle(mux, "GET /api/tools/c2/classic/messages/{id}", perm.Authenticated, s.c2xMessages)
+	s.handle(mux, "POST /api/tools/c2/classic/history/clear", perm.Authenticated, s.c2xHistoryClear)
+	s.handle(mux, "GET /api/tools/c2/classic/files/{id}", perm.Authenticated, s.c2xFilesGet)
+	s.handle(mux, "POST /api/tools/c2/classic/files/upload", perm.Authenticated, s.c2xFilesUpload)
+	s.handle(mux, "POST /api/tools/c2/classic/files/sendit", perm.Authenticated, s.c2xStubOK)
+	s.handle(mux, "GET /api/tools/c2/classic/sysinfo/{id}", perm.Authenticated, s.c2xSysinfo)
+	s.handle(mux, "GET /api/tools/c2/classic/sysinfo/{id}/{sid}", perm.Authenticated, s.c2xSysinfo)
+	s.handle(mux, "GET /api/tools/c2/classic/sensitive/{id}", perm.Authenticated, s.c2xSensitive)
+	s.handle(mux, "GET /api/tools/c2/classic/sensitive/{id}/{sid}", perm.Authenticated, s.c2xSensitive)
+	s.handle(mux, "GET /api/tools/c2/classic/stats", perm.Authenticated, s.c2xStats)
+	s.handle(mux, "GET /api/tools/c2/classic/audit", perm.Authenticated, s.c2xAudit)
+	s.handle(mux, "GET /api/tools/c2/classic/version", perm.Authenticated, s.c2xVersion)
+	s.handle(mux, "GET /api/tools/c2/classic/settings", perm.Authenticated, s.c2xSettings)
+	s.handle(mux, "POST /api/tools/c2/classic/settings", perm.Authenticated, s.c2xSettings)
+	s.handle(mux, "POST /api/tools/c2/classic/issues/cleanup", perm.Authenticated, s.c2xStubOK)
+	s.handle(mux, "GET /api/tools/c2/classic/backup", perm.Authenticated, s.c2xStubOK)
+	s.handle(mux, "GET /api/tools/c2/classic/proc", perm.Authenticated, s.c2xProcList)
+	s.handle(mux, "POST /api/tools/c2/classic/proc/kill", perm.Authenticated, s.c2xProcKill)
+	s.handle(mux, "POST /api/tools/c2/classic/net/scan", perm.Authenticated, s.c2xNetScan)
+	s.handle(mux, "POST /api/tools/c2/classic/net/netstat", perm.Authenticated, s.c2xNetNetstat)
+	s.handle(mux, "GET /api/tools/c2/classic/plugins", perm.Authenticated, s.c2xPluginsList)
+	s.handle(mux, "POST /api/tools/c2/classic/plugins/run", perm.Authenticated, s.c2xPluginsRun)
+	s.handle(mux, "GET /api/tools/c2/classic/graph", perm.Authenticated, s.c2xGraph)
 }

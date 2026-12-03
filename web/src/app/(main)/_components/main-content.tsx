@@ -18,6 +18,7 @@ import { AccountSwitcher } from "./sidebar/account-switcher";
 import { LayoutControls } from "./sidebar/layout-controls";
 import { SearchDialog } from "./sidebar/search-dialog";
 import { ThemeSwitcher } from "./sidebar/theme-switcher";
+import { TargetGatePostureBanner } from "./target-gate-posture-banner";
 
 // Task detail pages stay as-is: they bring their own header/Tabs and padding, so no extra global header or padding is stacked here.
 function isFullBleed(pathname: string) {
@@ -50,7 +51,11 @@ export function MainContent({ children }: { children: ReactNode }) {
     api
       .health()
       .then((h) => {
-        setVersion((h.version ?? "").replace(/^v(?=\d)/, ""));
+        const v = (h.version ?? "").replace(/^v(?=\d)/, "");
+        // A local "dev" build still identifies its source revision when the Go
+        // VCS stamp (or -X main.revision) is present.
+        const commit = h.build?.commit ?? "";
+        setVersion(v === "dev" && commit ? `${v} (${commit.slice(0, 7)})` : v);
         const l = h.latest_version ?? "";
         setLatest(l && getLocalStorageValue(UPDATE_DISMISSED_KEY) !== l ? l : "");
         setDegraded(h.isolation?.mode === "degraded" ? (h.isolation.reason ?? "") : null);
@@ -95,6 +100,7 @@ export function MainContent({ children }: { children: ReactNode }) {
     return (
       <>
         {isolationBanner}
+        <TargetGatePostureBanner />
         {updateBanner}
         {children}
       </>
@@ -104,6 +110,7 @@ export function MainContent({ children }: { children: ReactNode }) {
   return (
     <>
       {isolationBanner}
+      <TargetGatePostureBanner />
       {updateBanner}
       <header
         className={cn(
@@ -122,7 +129,9 @@ export function MainContent({ children }: { children: ReactNode }) {
           </div>
           <div className="flex items-center gap-2">
             {version && (
-              <span className="font-medium text-muted-foreground text-xs tabular-nums">{t("Version · {version}", { version })}</span>
+              <span className="font-medium text-muted-foreground text-xs tabular-nums">
+                {t("Version · {version}", { version })}
+              </span>
             )}
             <LayoutControls />
             <ThemeSwitcher />

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/server/perm"
 )
 
 type doctrine struct {
@@ -68,11 +69,11 @@ func (s *Server) wireDoctrineResolver() {
 	})
 }
 
-func (s *Server) registerDoctrineRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/doctrines", s.doctrinesList)
-	mux.HandleFunc("POST /api/doctrines", s.doctrinesCreate)
-	mux.HandleFunc("PUT /api/doctrines/{id}", s.doctrinesUpdate)
-	mux.HandleFunc("DELETE /api/doctrines/{id}", s.doctrinesDelete)
+func (s *Server) registerDoctrineRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/doctrines", perm.Authenticated, s.doctrinesList)
+	s.handle(mux, "POST /api/doctrines", perm.Authenticated, s.doctrinesCreate)
+	s.handle(mux, "PUT /api/doctrines/{id}", perm.Authenticated, s.doctrinesUpdate)
+	s.handle(mux, "DELETE /api/doctrines/{id}", perm.Authenticated, s.doctrinesDelete)
 }
 
 func (s *Server) doctrinesList(w http.ResponseWriter, r *http.Request) {

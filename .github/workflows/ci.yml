@@ -171,8 +171,10 @@ jobs:
       # shellcheck is preinstalled on the ubuntu runners. -S warning: the scripts
       # currently have only info-level notes (intentional A && B || C chains in
       # update.sh, an unquoted glob in backup.sh's prune), so fail on warnings.
-      - run: shellcheck -S warning install.sh update.sh start.sh deploy.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh scripts/next-version.sh
+      - run: shellcheck -S warning install.sh update.sh start.sh deploy.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh scripts/next-version.sh scripts/test-start-sh.sh
       - run: bash scripts/test-extract-changelog-section.sh
+      # start.sh is the Docker ENTRYPOINT and runs under dash there, as /bin/sh does here.
+      - run: bash scripts/test-start-sh.sh
       # The version a release is named after is computed, so the rules are worth
       # a test: a wrong bump either skips numbers or ships a breaking change as
       # a patch.

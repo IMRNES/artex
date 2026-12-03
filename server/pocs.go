@@ -14,6 +14,7 @@ import (
 	"time"
 
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/server/perm"
 )
 
 // POC closed-loop API: library CRUD / batch matching / precise nuclei verification.
@@ -274,11 +275,11 @@ func ensureNucleiAuthor(tpl string) string {
 	return tpl[:idx+len("info:")+nl+1] + "  author: artex\n" + rest[nl+1:]
 }
 
-func (s *Server) registerPocRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/pocs", s.pocList)
-	mux.HandleFunc("POST /api/pocs", s.pocCreate)
-	mux.HandleFunc("PUT /api/pocs/{id}", s.pocUpdate)
-	mux.HandleFunc("DELETE /api/pocs/{id}", s.pocDelete)
-	mux.HandleFunc("POST /api/pocs/match", s.pocMatch)
-	mux.HandleFunc("POST /api/pocs/{id}/verify", s.pocVerify)
+func (s *Server) registerPocRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/pocs", perm.Authenticated, s.pocList)
+	s.handle(mux, "POST /api/pocs", perm.Authenticated, s.pocCreate)
+	s.handle(mux, "PUT /api/pocs/{id}", perm.Authenticated, s.pocUpdate)
+	s.handle(mux, "DELETE /api/pocs/{id}", perm.Authenticated, s.pocDelete)
+	s.handle(mux, "POST /api/pocs/match", perm.Authenticated, s.pocMatch)
+	s.handle(mux, "POST /api/pocs/{id}/verify", perm.Authenticated, s.pocVerify)
 }

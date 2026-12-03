@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/server/perm"
 )
 
 type notifyChannel struct {
@@ -183,8 +184,8 @@ func sendFeishu(c notifyChannel, title, body string) error {
 	return postJSONRequest(c.Webhook, payload, 10*time.Second)
 }
 
-func (s *Server) registerNotifyRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/notify/config", s.notifyGetConfig)
-	mux.HandleFunc("PUT /api/notify/config", s.notifySetConfig)
-	mux.HandleFunc("POST /api/notify/test", s.notifyTest)
+func (s *Server) registerNotifyRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/notify/config", perm.Authenticated, s.notifyGetConfig)
+	s.handle(mux, "PUT /api/notify/config", perm.Authenticated, s.notifySetConfig)
+	s.handle(mux, "POST /api/notify/test", perm.Authenticated, s.notifyTest)
 }

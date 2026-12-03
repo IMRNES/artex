@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/Autumn-27/artex/server/perm"
 	"net/http"
 	"net/url"
 	"os"
@@ -422,24 +423,24 @@ func (s *Server) c2xReport(w http.ResponseWriter, r *http.Request) {
 
 // ───────────────────────── Routes ─────────────────────────
 
-func (s *Server) registerC2ClassicRoutes2(mux *http.ServeMux) {
+func (s *Server) registerC2ClassicRoutes2(mux *apiMux) {
 	// Reverse shell (PTY)
-	mux.HandleFunc("POST /api/tools/c2/classic/wsshell/attach", s.c2xPtyAttach)
-	mux.HandleFunc("GET /api/tools/c2/classic/wsshell/stream", s.c2xPtyStream)
-	mux.HandleFunc("POST /api/tools/c2/classic/wsshell/input", s.c2xPtyInput)
-	mux.HandleFunc("POST /api/tools/c2/classic/wsshell/resize", s.c2xPtyResize)
-	mux.HandleFunc("POST /api/tools/c2/classic/wsshell/close", s.c2xPtyClose)
+	s.handle(mux, "POST /api/tools/c2/classic/wsshell/attach", perm.Authenticated, s.c2xPtyAttach)
+	s.handle(mux, "GET /api/tools/c2/classic/wsshell/stream", perm.Authenticated, s.c2xPtyStream)
+	s.handle(mux, "POST /api/tools/c2/classic/wsshell/input", perm.Authenticated, s.c2xPtyInput)
+	s.handle(mux, "POST /api/tools/c2/classic/wsshell/resize", perm.Authenticated, s.c2xPtyResize)
+	s.handle(mux, "POST /api/tools/c2/classic/wsshell/close", perm.Authenticated, s.c2xPtyClose)
 	// Library
-	mux.HandleFunc("GET /api/tools/c2/classic/library/{id}", s.c2xLibList)
-	mux.HandleFunc("GET /api/tools/c2/classic/library/{id}/get/{path...}", s.c2xLibGet)
-	mux.HandleFunc("GET /api/tools/c2/classic/library/{id}/read/{path...}", s.c2xLibRead)
-	mux.HandleFunc("POST /api/tools/c2/classic/library/{id}/write/{path...}", s.c2xLibWrite)
-	mux.HandleFunc("DELETE /api/tools/c2/classic/library/{id}/delete/{path...}", s.c2xLibDelete)
-	mux.HandleFunc("POST /api/tools/c2/classic/library/{id}/note", s.c2xLibNote)
+	s.handle(mux, "GET /api/tools/c2/classic/library/{id}", perm.Authenticated, s.c2xLibList)
+	s.handle(mux, "GET /api/tools/c2/classic/library/{id}/get/{path...}", perm.Authenticated, s.c2xLibGet)
+	s.handle(mux, "GET /api/tools/c2/classic/library/{id}/read/{path...}", perm.Authenticated, s.c2xLibRead)
+	s.handle(mux, "POST /api/tools/c2/classic/library/{id}/write/{path...}", perm.Authenticated, s.c2xLibWrite)
+	s.handle(mux, "DELETE /api/tools/c2/classic/library/{id}/delete/{path...}", perm.Authenticated, s.c2xLibDelete)
+	s.handle(mux, "POST /api/tools/c2/classic/library/{id}/note", perm.Authenticated, s.c2xLibNote)
 	// Tunnels
-	mux.HandleFunc("GET /api/tools/c2/classic/tunnel/status", s.c2xTunnelStatus)
-	mux.HandleFunc("POST /api/tools/c2/classic/tunnel/forwarder", s.c2xTunnelFwdCreate)
-	mux.HandleFunc("DELETE /api/tools/c2/classic/tunnel/forwarder/{id}", s.c2xTunnelFwdDelete)
+	s.handle(mux, "GET /api/tools/c2/classic/tunnel/status", perm.Authenticated, s.c2xTunnelStatus)
+	s.handle(mux, "POST /api/tools/c2/classic/tunnel/forwarder", perm.Authenticated, s.c2xTunnelFwdCreate)
+	s.handle(mux, "DELETE /api/tools/c2/classic/tunnel/forwarder/{id}", perm.Authenticated, s.c2xTunnelFwdDelete)
 	// Report
-	mux.HandleFunc("GET /api/tools/c2/classic/report/{id}", s.c2xReport)
+	s.handle(mux, "GET /api/tools/c2/classic/report/{id}", perm.Authenticated, s.c2xReport)
 }

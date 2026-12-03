@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -170,8 +171,7 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 		if len(want) == 0 {
 			continue
 		}
-		msgCtx := fmt.Sprintf("\n\n[This run was triggered by a task finding]\nFinding: [%s/%s] %s",
-			e.VulnClass, e.Severity, e.Summary)
+		msgCtx := findingTriggerContext(e)
 		for _, tr := range want {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Finding trigger · task#%d", e.TaskID), tr.FindingMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
@@ -204,7 +204,7 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 		if len(want) == 0 {
 			continue
 		}
-		msgCtx := fmt.Sprintf("\n\n[This run was triggered by a task goal completion]\nGoal met: %s", e.Summary)
+		msgCtx := goalTriggerContext(e)
 		for _, tr := range want {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Goal trigger · task#%d", e.TaskID), tr.GoalMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
@@ -238,23 +238,25 @@ func (sc *Scheduler) fireTaskTimeouts(triggers []*db.AgentTrigger) {
 }
 
 // newTaskTimeouts returns the timed-out tasks not fired for yet and records
-// them as consumed.
+// them as consumed. A task that is no longer timed out (an operator revived
+// it) leaves the set, so its next timeout fires again.
 func (sc *Scheduler) newTaskTimeouts() []db.TaskEvent {
 	events, err := sc.pg.TimedOutTasks()
-	if err != nil || len(events) == 0 {
+	if err != nil {
 		return nil
 	}
 	fired := sc.firedSet(schedKeyFiredTimeouts)
+	current := make(map[int64]bool, len(events))
 	var out []db.TaskEvent
 	for _, e := range events {
+		current[e.NodeID] = true
 		if fired[e.NodeID] {
 			continue
 		}
-		fired[e.NodeID] = true
 		out = append(out, e)
 	}
-	if len(out) > 0 {
-		sc.saveFiredSet(schedKeyFiredTimeouts, fired)
+	if len(out) > 0 || len(current) != len(fired) {
+		sc.saveFiredSet(schedKeyFiredTimeouts, current)
 	}
 	return out
 }
@@ -319,12 +321,7 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 		if e.ToolIsErr && e.Tool == "report_finding" {
 			continue
 		}
-		errTag := ""
-		if e.ToolIsErr {
-			errTag = "[error] "
-		}
-		msgCtx := fmt.Sprintf("\n\n[This run was triggered by a tool call]\nTool: %s\nInput: %s\nOutput: %s%s",
-			e.Tool, trunc(e.ToolInput, 1500), errTag, trunc(e.ToolOutput, 1500))
+		msgCtx := toolCallTriggerContext(e)
 		for _, tr := range want {
 			if !containsFold(tr.ToolNames, e.Tool) {
 				continue
@@ -333,6 +330,25 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 		}
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
+}
+
+func findingTriggerContext(e db.TaskEvent) string {
+	return "\n\n[This run was triggered by a task finding]" +
+		agent.FrameTriggerData(fmt.Sprintf("Finding: [%s/%s] %s", e.VulnClass, e.Severity, e.Summary))
+}
+
+func goalTriggerContext(e db.TaskEvent) string {
+	return "\n\n[This run was triggered by a task goal completion]" +
+		agent.FrameTriggerData("Goal met: "+e.Summary)
+}
+
+func toolCallTriggerContext(e db.TaskEvent) string {
+	errTag := ""
+	if e.ToolIsErr {
+		errTag = "[error] "
+	}
+	return "\n\n[This run was triggered by a tool call]" + agent.FrameTriggerData(
+		fmt.Sprintf("Tool: %s\nInput: %s\nOutput: %s%s", e.Tool, trunc(e.ToolInput, 1500), errTag, trunc(e.ToolOutput, 1500)))
 }
 
 // containsFold reports whether name is in set (case-insensitive).

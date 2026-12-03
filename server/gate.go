@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"github.com/Autumn-27/artex/server/perm"
 	"log"
 	"math/big"
 	"net"
@@ -166,9 +167,9 @@ func (s *Server) gateMiddleware(next http.Handler) http.Handler {
 
 // ---------- HTTP (these routes sit behind gate: reaching them means gate was passed or is off) ----------
 
-func (s *Server) registerGateRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/gate", s.gateGet)
-	mux.HandleFunc("PUT /api/gate", s.gateSet)
+func (s *Server) registerGateRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/gate", perm.Authenticated, s.gateGet)
+	s.handle(mux, "PUT /api/gate", perm.Authenticated, s.gateSet)
 }
 
 func (s *Server) gateGet(w http.ResponseWriter, r *http.Request) {

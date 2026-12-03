@@ -3,15 +3,16 @@ package server
 // apimodels_api.go — business modelling HTTP API: list/detail/download OpenAPI/delete.
 
 import (
+	"github.com/Autumn-27/artex/server/perm"
 	"net/http"
 	"strconv"
 )
 
-func (s *Server) registerApiModelRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/apimodels", s.apiModelList)
-	mux.HandleFunc("GET /api/apimodels/{id}", s.apiModelGet)
-	mux.HandleFunc("GET /api/apimodels/{id}/openapi", s.apiModelDownload)
-	mux.HandleFunc("DELETE /api/apimodels/{id}", s.apiModelDelete)
+func (s *Server) registerApiModelRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/apimodels", perm.Authenticated, s.apiModelList)
+	s.handle(mux, "GET /api/apimodels/{id}", perm.Authenticated, s.apiModelGet)
+	s.handle(mux, "GET /api/apimodels/{id}/openapi", perm.Authenticated, s.apiModelDownload)
+	s.handle(mux, "DELETE /api/apimodels/{id}", perm.Authenticated, s.apiModelDelete)
 }
 
 func (s *Server) apiModelList(w http.ResponseWriter, r *http.Request) {

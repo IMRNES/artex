@@ -10,6 +10,7 @@ package server
 // deleting it gives up any ability to trace back, so the front end must confirm).
 
 import (
+	"github.com/Autumn-27/artex/server/perm"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -110,7 +111,7 @@ func mustParseRFC3339(v string) time.Time {
 }
 
 // noaRoutes is registered in server.go.
-func (s *Server) registerNoaRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/noa/status", s.noaStatus)
-	mux.HandleFunc("POST /api/noa/cleanup", s.noaCleanup)
+func (s *Server) registerNoaRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/noa/status", perm.Authenticated, s.noaStatus)
+	s.handle(mux, "POST /api/noa/cleanup", perm.Authenticated, s.noaCleanup)
 }

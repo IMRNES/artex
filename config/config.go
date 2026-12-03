@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -80,12 +82,7 @@ func isGoRunDir(dir string) bool {
 			return true
 		}
 	}
-	for _, seg := range strings.Split(filepath.ToSlash(dir), "/") {
-		if seg == "go-build" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "go-build")
 }
 
 // Path returns the config file path. Resolution order:
@@ -230,6 +227,9 @@ func (d Database) buildDSN() string {
 	if host == "" {
 		host = "127.0.0.1"
 	}
+	// A bare IPv6 address needs brackets in a URL authority; JoinHostPort adds
+	// them, so drop any the operator already typed.
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	port := d.Port
 	if port == 0 {
 		port = 5432
@@ -240,7 +240,7 @@ func (d Database) buildDSN() string {
 	}
 	u := url.URL{
 		Scheme: "postgres",
-		Host:   host + ":" + strconv.Itoa(port),
+		Host:   net.JoinHostPort(host, strconv.Itoa(port)),
 		Path:   "/" + d.DBName,
 	}
 	if d.User != "" {
@@ -254,30 +254,105 @@ func (d Database) buildDSN() string {
 	return u.String()
 }
 
-// libpqPassword matches a libpq keyword DSN password field, including quoted
-// values. pgx accepts this form as well as the URL form.
-var libpqPassword = regexp.MustCompile(`(?i)\b(password)\s*=\s*(?:'[^']*'|"[^"]*"|\S*)`)
+// libpqPassword matches the libpq secret keywords: password, and sslpassword
+// (the passphrase of an encrypted client key), in any letter case.
+var libpqPassword = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*`)
+
+// isDSNSecretParam reports whether a URL query parameter carries a secret.
+func isDSNSecretParam(key string) bool {
+	k := strings.ToLower(key)
+	return k == "password" || k == "sslpassword"
+}
+
+// redactKeywordPasswords consumes escaped characters as part of the password,
+// including escaped whitespace and quotes. An unterminated quoted value consumes
+// the rest of the input: malformed configuration must not reveal its secret.
+func redactKeywordPasswords(dsn string) string {
+	var out strings.Builder
+	for {
+		loc := libpqPassword.FindStringSubmatchIndex(dsn)
+		if loc == nil {
+			out.WriteString(dsn)
+			return out.String()
+		}
+		out.WriteString(dsn[:loc[0]])
+		out.WriteString(strings.ToLower(dsn[loc[2]:loc[3]]) + "=****")
+		i := loc[1]
+		var quote byte
+		if i < len(dsn) && (dsn[i] == '\'' || dsn[i] == '"') {
+			quote = dsn[i]
+			i++
+		}
+		for i < len(dsn) {
+			c := dsn[i]
+			if c == '\\' {
+				i++
+				if i < len(dsn) {
+					i++
+				}
+				continue
+			}
+			if quote != 0 {
+				i++
+				if c == quote {
+					break
+				}
+			} else {
+				if strings.ContainsRune(" \t\r\n\v\f", rune(c)) {
+					break
+				}
+				i++
+			}
+		}
+		dsn = dsn[i:]
+	}
+}
 
 // Redact is a log-safe view of a PostgreSQL DSN. It masks URL userinfo
-// passwords, `?password=` query values, and libpq `password=` keywords.
-// Unrecognised input still runs the keyword mask so a parse failure cannot
-// print the secret.
+// passwords, `?password=` and `?sslpassword=` query values, and libpq
+// `password=` and `sslpassword=` keywords, in any letter case.
+// Unrecognised input still runs the userinfo and keyword masks so a parse
+// failure cannot print the secret.
 func Redact(dsn string) string {
 	if dsn == "" {
 		return dsn
 	}
 	if u, err := url.Parse(dsn); err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql") {
+		if u.Opaque != "" {
+			return u.Scheme + ":[redacted]"
+		}
 		if u.User != nil {
 			if _, hasPw := u.User.Password(); hasPw {
 				u.User = url.UserPassword(u.User.Username(), "****")
 			}
 		}
 		q := u.Query()
-		if q.Has("password") {
-			q.Set("password", "****")
+		masked := false
+		for k := range q {
+			if isDSNSecretParam(k) {
+				q[k] = []string{"****"}
+				masked = true
+			}
+		}
+		if masked {
 			u.RawQuery = q.Encode()
 		}
 		return u.String()
 	}
-	return libpqPassword.ReplaceAllString(dsn, `${1}=****`)
+	// A URL whose password has an unencoded # / ? or % does not parse; its
+	// password still runs from the first : after the scheme to the last @.
+	if i := strings.Index(dsn, "://"); i >= 0 {
+		if at := strings.LastIndex(dsn, "@"); at > i {
+			if c := strings.Index(dsn[i+3:at], ":"); c >= 0 {
+				dsn = dsn[:i+3+c+1] + "****" + dsn[at:]
+			}
+		}
+	}
+	lower := strings.ToLower(strings.TrimSpace(dsn))
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
+		// Fail closed: a malformed URL (e.g. raw '%' in password or bad port) may
+		// carry user:pass@ that keyword=value redaction will not match.
+		return "postgres://[redacted]"
+	}
+	return redactKeywordPasswords(dsn)
 }

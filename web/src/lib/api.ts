@@ -4,9 +4,12 @@
 // are passed through and formatted at the call site.
 
 import { t } from "@/i18n";
+import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
+import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
+import { SSEStream } from "@/lib/sse";
 import type {
   ActiveFindingRetest,
   Activity,
@@ -21,6 +24,8 @@ import type {
   BatchCategoryItem,
   BatchControlItem,
   ChatAttachment,
+  ChatBridge,
+  ChatBridgeIdentity,
   CodeUpload,
   CommandRecord,
   Company,
@@ -44,9 +49,9 @@ import type {
   FindingQuery,
   FindingReportState,
   FindingRetest,
-  FindingsPage,
   FindingStats,
   FindingStatus,
+  FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
   IntentAsset,
@@ -83,6 +88,9 @@ import type {
   SessionTokenUsage,
   Settings,
   Severity,
+  SharedBrowserAction,
+  SharedBrowserInput,
+  SharedBrowserStatus,
   SkillCall,
   SkillItem,
   SSProject,
@@ -135,54 +143,47 @@ import type {
 // Combined file data per attachment upload; matches maxChatUpload in server/chatupload.go.
 const MAX_CHAT_UPLOAD_BYTES = 512 * 1024 * 1024;
 
-function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("artex_token");
-}
+export { ApiError, ForbiddenError } from "@/lib/api-fetch";
 
-// ApiError is what http() throws for a non-2xx response: the message is the
-// server's {error} (or "METHOD path: status"), and status lets callers tell
-// failures apart.
-export class ApiError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
+export const TARGET_GATE_POSTURE_REFRESH_EVENT = "artex:target-gate-posture-refresh";
+
+function changesTargetGatePosture(method: string | undefined, path: string): boolean {
+  if (method === "POST" && path === "/tasks") return true;
+  if (method === "PATCH" && /^\/tasks\/[^/]+$/.test(path)) return true;
+  if (method === "DELETE" && /^\/tasks\/[^/]+$/.test(path)) return true;
+  if (method === "PATCH" && /^\/tasks\/[^/]+\/goals\/[^/]+$/.test(path)) return true;
+  if (method === "POST") {
+    return (
+      /^\/tasks\/[^/]+\/(?:control|goals)$/.test(path) ||
+      /^\/tasks\/[^/]+\/intents\/(?:[^/]+\/rerun|rerun-blocked)$/.test(path) ||
+      /^\/exploration\/findings\/[^/]+\/deepen$/.test(path)
+    );
   }
+  return false;
 }
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
-  if (MOCK) return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
-  const token = getToken();
-  const r = await fetch(`/api${path}`, {
+  if (MOCK) {
+    const result = await mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+    if (typeof window !== "undefined" && changesTargetGatePosture(init?.method, path)) {
+      window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
+    }
+    return result;
+  }
+  const r = await apiFetch(path, {
     ...init,
     headers: {
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
-  if (r.status === 401) {
-    if (typeof window !== "undefined") {
-      localStorage.removeItem("artex_token");
-      document.cookie = "artex_token=; path=/; max-age=0";
-      window.location.href = "/login";
-    }
-    throw new Error(t("Unauthorized"));
-  }
   if (!r.ok) {
-    const fallback = `${init?.method ?? "GET"} ${path}: ${r.status}`;
-    let message = fallback;
-    try {
-      const payload = (await r.json()) as { error?: unknown };
-      if (typeof payload.error === "string" && payload.error.trim()) {
-        message = payload.error.trim();
-      }
-    } catch {
-      // Keep the status-based fallback for empty or non-JSON error responses.
-    }
-    throw new ApiError(message, r.status);
+    throw new ApiError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`), r.status);
+  }
+  // The global posture banner reads the committed state immediately after task
+  // changes, including the target-gate switch supplied by the task UI.
+  if (typeof window !== "undefined" && changesTargetGatePosture(init?.method, path)) {
+    window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
   }
   if (r.status === 204) return undefined as T;
   return r.json();
@@ -203,9 +204,8 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 // to the Go backend on :8787, whose CORS is open.
 //
 // Override either default with NEXT_PUBLIC_SSE_BASE (set it to "" to force same-origin).
-// A same-origin stream sends the artex_token cookie. The query token is added only
-// when base is non-empty, which is the dev connection to :8787: that origin cannot
-// send the cookie.
+// openSSE sends Authorization on both same-origin and direct development streams;
+// a reusable session token never becomes part of the URL.
 // mockReport returns a canned Markdown report for the demo.
 function mockReport(_task?: string): string {
   return `# ARTEX Penetration Test Report — Acme Corp
@@ -243,9 +243,11 @@ export function sseUrl(path: string): string {
   if (!base) {
     return path;
   }
-  const token = getToken();
-  const sep = path.includes("?") ? "&" : "?";
-  return token ? `${base}${path}${sep}token=${encodeURIComponent(token)}` : `${base}${path}`;
+  return `${base}${path}`;
+}
+
+export function openSSE(path: string): SSEStream {
+  return new SSEStream(sseUrl(path), getToken, clearSession);
 }
 
 export async function sseConnect(path: string): Promise<EventSource> {
@@ -302,15 +304,30 @@ function interceptPageQuery(page: number, size: number, filter: InterceptApprova
 
 export const api = {
   // Backend application version (injected via ldflags at release, default "dev").
+  // build.commit fills in the source revision for local builds, so the top bar
+  // can show `dev (abc1234)` instead of a version that identifies nothing.
   // isolation: result of the startup agent isolation self-test; "degraded" shows a banner on every page.
   health: () =>
     get<{
       ok: boolean;
       service: string;
       version: string;
+      build?: {
+        version: string;
+        commit?: string;
+        go_version?: string;
+        build_time?: string;
+        modified?: boolean;
+      };
       latest_version?: string;
       isolation?: { mode: "isolated" | "degraded"; reason?: string };
     }>("/health"),
+  targetGatePosture: (signal?: AbortSignal) =>
+    http<{
+      ungated_unfinished_tasks: number;
+      explicit_opt_out_tasks: number;
+      observed_at: string;
+    }>("/target-gate/posture", { signal }),
 
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),
@@ -342,6 +359,7 @@ export const api = {
     coverageEnabled?: boolean;
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
+    targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -358,9 +376,11 @@ export const api = {
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
+      target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
+  setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),
@@ -402,8 +422,22 @@ export const api = {
       llm_rotate: llmRotate,
     }),
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
-  controlTask: (id: string, action: "pause" | "resume") =>
+  controlTask: (id: string, action: "pause" | "resume" | "resume_planning") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
+  extendTask: (id: string, seconds: number) =>
+    post<{
+      id: string;
+      added_seconds: number;
+      timeout_seconds: number;
+      deadline_at: number;
+      remaining_seconds: number;
+    }>(`/tasks/${id}/extend`, { seconds }),
+  // ---- shared browser (Function → Browser) ----
+  browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
+  browserStart: () => post<SharedBrowserStatus>("/browser/start"),
+  browserControl: (action: SharedBrowserAction, target?: string) =>
+    post<SharedBrowserStatus>("/browser/control", { action, target: target ?? "" }),
+  browserInput: (events: SharedBrowserInput[]) => post<void>("/browser/input", { events }),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
   taskArchives: (input?: { page?: number; size?: number; q?: string; state?: string }) => {
@@ -535,10 +569,8 @@ export const api = {
     if (MOCK) return { uploaded: files.length };
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
-    const token = getToken();
-    const r = await fetch(`/api/workspace/upload?path=${encodeURIComponent(dir)}`, {
+    const r = await apiFetch(`/workspace/upload?path=${encodeURIComponent(dir)}`, {
       method: "POST",
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: fd,
     });
     if (!r.ok) throw new Error(t("Upload failed: {error}", { error: r.status }));
@@ -549,10 +581,7 @@ export const api = {
     if (MOCK) {
       blob = new Blob([`(demo) Sample download content of ${path}.`], { type: "text/plain" });
     } else {
-      const token = getToken();
-      const r = await fetch(`/api/workspace/download?path=${encodeURIComponent(path)}`, {
-        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      });
+      const r = await apiFetch(`/workspace/download?path=${encodeURIComponent(path)}`);
       if (!r.ok) throw new Error(t("Download failed: {error}", { error: r.status }));
       blob = await r.blob();
     }
@@ -670,10 +699,7 @@ export const api = {
     } else if (opts.scope === "filtered" && opts.filters) {
       for (const [k, v] of findingFilterParams(opts.filters)) p.set(k, v);
     }
-    const token = getToken();
-    const r = await fetch(`/api/exploration/findings/export?${p.toString()}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
+    const r = await apiFetch(`/exploration/findings/export?${p.toString()}`);
     if (!r.ok) throw new Error(t("Export failed: {error}", { error: r.status }));
     const blob = await r.blob();
     // Prefer the backend's Content-Disposition for the filename; fall back to a default name.
@@ -743,10 +769,8 @@ export const api = {
     side: "request" | "response",
     contextTask?: string,
   ) => {
-    const token = getToken();
-    const response = await fetch(
-      `/api/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&download=1${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
-      { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+    const response = await apiFetch(
+      `/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&download=1${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
     );
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: t("Download failed") }));
@@ -781,7 +805,13 @@ export const api = {
   // Save a vulnerability's name/class/severity in one call (inline edit in the findings list); only present fields are sent.
   updateFinding: (
     id: string,
-    fields: { name?: string; vulnclass?: string; severity?: Severity; status?: FindingStatus; report_state?: FindingReportState },
+    fields: {
+      name?: string;
+      vulnclass?: string;
+      severity?: Severity;
+      status?: FindingStatus;
+      report_state?: FindingReportState;
+    },
   ) => patch<Finding>(`/exploration/findings/${id}`, fields),
   // Delete a vulnerability: removes the findings record + the source exploration node (gone from the findings list, the task findings tab, and the exploration graph together).
   deleteFinding: (id: string) => del<{ deleted: boolean; id: number }>(`/exploration/findings/${id}`),
@@ -930,10 +960,7 @@ export const api = {
   // The JSON-only `get` cannot carry binary, hence the direct fetch.
   trafficBlob: async (hash: string) => {
     if (MOCK) throw new Error(t("Blob download is not available in mock mode"));
-    const token = getToken();
-    const r = await fetch(`/api/traffic/blob?hash=${encodeURIComponent(hash)}`, {
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    });
+    const r = await apiFetch(`/traffic/blob?hash=${encodeURIComponent(hash)}`);
     if (!r.ok) throw new Error(t("Blob download failed: {error}", { error: r.status }));
     return new Uint8Array(await r.arrayBuffer());
   },
@@ -981,18 +1008,7 @@ export const api = {
     if (opts.respMin) qs.set("resp_min", opts.respMin);
     if (opts.respMax) qs.set("resp_max", opts.respMax);
     const suffix = qs.toString();
-    const token = getToken();
-    const r = await fetch(`/api/traffic/export/har${suffix ? `?${suffix}` : ""}`, {
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    });
-    if (r.status === 401) {
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("artex_token");
-        document.cookie = "artex_token=; path=/; max-age=0";
-        window.location.href = "/login";
-      }
-      throw new Error(t("Unauthorized"));
-    }
+    const r = await apiFetch(`/traffic/export/har${suffix ? `?${suffix}` : ""}`);
     if (!r.ok) {
       let msg = String(r.status);
       try {
@@ -1052,8 +1068,7 @@ export const api = {
   // Channels are multi-instance resources (several bots of the same kind, each with its own
   // filter rules), so they form their own group instead of the flat settings key/value store.
   notifyMeta: () => get<NotificationMeta>(`/notify/meta`),
-  notifyChannels: () =>
-    get<{ channels: NotificationChannel[] }>(`/notify/channels`).then((r) => arr(r.channels)),
+  notifyChannels: () => get<{ channels: NotificationChannel[] }>(`/notify/channels`).then((r) => arr(r.channels)),
   notifyCreateChannel: (payload: {
     name: string;
     kind: string;
@@ -1090,12 +1105,29 @@ export const api = {
     ).then((r) => ({ ...r, deliveries: arr(r.deliveries) }));
   },
   notifyRetryDelivery: (id: number) => post<{ ok: boolean }>(`/notify/deliveries/${id}/retry`),
+
+  // ---- Inbound chat bridge ----
+  // One bridge per chat app kind. PUT semantics: omitted fields keep their stored value, and a masked
+  // config value sent back as-is keeps the stored secret.
+  chatBridges: () => get<ChatBridge[]>(`/chat-bridges`).then(arr),
+  chatBridgeSave: (
+    kind: string,
+    payload: {
+      enabled?: boolean;
+      config?: Record<string, unknown>;
+      allowed_chats?: string[];
+      allowed_users?: string[];
+      share_text?: boolean;
+    },
+  ) => put<ChatBridge>(`/chat-bridges/${encodeURIComponent(kind)}`, payload),
+  // Asks the chat app which bot the stored token belongs to; sends no message.
+  chatBridgeTest: (kind: string) =>
+    post<{ ok: boolean; bot: ChatBridgeIdentity; latency_ms: number }>(
+      `/chat-bridges/${encodeURIComponent(kind)}/test`,
+    ),
   report: async (task?: string) => {
     if (MOCK) return mockReport(task);
-    const token = getToken();
-    const r = await fetch(`/api/report${tq(task)}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
+    const r = await apiFetch(`/report${tq(task)}`);
     if (!r.ok) throw new Error(t("Report failed: {error}", { error: r.status }));
     return r.text();
   },
@@ -1124,10 +1156,8 @@ export const api = {
       };
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
-    const token = getToken();
-    const r = await fetch(`/api/chat/upload?scope=${scope}&id=${encodeURIComponent(id)}`, {
+    const r = await apiFetch(`/chat/upload?scope=${scope}&id=${encodeURIComponent(id)}`, {
       method: "POST",
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: fd,
     });
     if (!r.ok) throw new Error(t("Upload failed: {error}", { error: `${r.status} ${await r.text()}` }));
@@ -1174,6 +1204,7 @@ export const api = {
     session_header_key = "", // non-empty = the test request also carries this custom session header (value is a one-off session id)
     user_agent = "", // non-empty = the test overrides the User-Agent header with this value
     custom_headers = "",
+    max_tokens_field?: string, // ""=max_tokens | "max_completion_tokens"; omitted = the stored profile's choice
   ) =>
     // reply = the model's actual reply (truncated); the backend marks a profile that replies with nothing as failed
     post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string }>("/llm/test", {
@@ -1189,6 +1220,7 @@ export const api = {
       session_header_key,
       user_agent,
       custom_headers,
+      max_tokens_field,
     }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
@@ -1202,6 +1234,11 @@ export const api = {
     rate_per_second?: number;
     rate_per_minute?: number;
     context_window_k?: number;
+    // Cost ledger, EUR per 1M tokens; 0 = unset. Sent on every save, which rewrites all four.
+    price_input_per_m?: number;
+    price_output_per_m?: number;
+    price_cache_read_per_m?: number;
+    price_cache_write_per_m?: number;
     thinking_type?: string; // ""(not sent)|"disabled"|"enabled"
     reasoning_effort?: string; // ""(not sent)|"low"|"medium"|"high"|"xhigh"|"max"
     priority?: number; // pool order position; higher is used first
@@ -1335,8 +1372,12 @@ export const api = {
     t: Pick<Tool, "description" | "schema" | "agents" | "enabled" | "kind" | "exec" | "deferred">,
   ) => put<{ ok: boolean }>(`/tools/custom/${key}`, t),
   deleteCustomTool: (key: string) => del<{ deleted: string }>(`/tools/custom/${key}`),
-  testCustomTool: (body: { key?: string; kind: string; exec: Record<string, unknown>; params: Record<string, unknown> }) =>
-    post<{ output: string; is_error: boolean }>("/tools/custom/test", body),
+  testCustomTool: (body: {
+    key?: string;
+    kind: string;
+    exec: Record<string, unknown>;
+    params: Record<string, unknown>;
+  }) => post<{ output: string; is_error: boolean }>("/tools/custom/test", body),
   detectPython: () => post<{ python_interpreter: string }>("/settings/python/detect", {}),
 
   // ---- mcp ----
@@ -1391,11 +1432,9 @@ export const api = {
     if (MOCK) return { name: file.name.replace(/\.zip$/i, ""), files: 1 };
     const fd = new FormData();
     fd.append("file", file);
-    const token = getToken();
-    const r = await fetch(`/api/skills/upload${overwrite ? "?overwrite=true" : ""}`, {
+    const r = await apiFetch(`/skills/upload${overwrite ? "?overwrite=true" : ""}`, {
       method: "POST",
       body: fd,
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body?.error || t("Upload failed ({status})", { status: r.status }));
@@ -1473,6 +1512,13 @@ export const api = {
       items: arr(r.items),
       total: r.total ?? r.items?.length ?? 0,
     })),
+  interceptTaskPendingSummary: (taskId: string, signal?: AbortSignal) =>
+    MOCK
+      ? Promise.resolve<import("@/lib/types").InterceptPendingSummary>({ total: 0, agents: [] })
+      : http<import("@/lib/types").InterceptPendingSummary>(
+          `/intercept/task/${encodeURIComponent(taskId)}/pending-summary`,
+          { signal },
+        ),
   interceptTask: (taskId: string) =>
     get<{ items: InterceptApprovalRow[] }>(`/intercept/task/${taskId}`).then((r) => arr(r.items)),
   interceptTaskPage: (taskId: string, page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
@@ -1486,22 +1532,15 @@ export const api = {
   // ---- intercept tool-config (global tool interception scope) ----
   interceptGetToolConfig: async (): Promise<{ enabled_tools: string[] }> => {
     if (MOCK) return { enabled_tools: ["bash"] };
-    const token = getToken();
-    const r = await fetch("/api/intercept/tool-config", {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
+    const r = await apiFetch("/intercept/tool-config");
     if (!r.ok) throw new Error(await r.text());
     return r.json();
   },
   interceptSetToolConfig: async (enabledTools: string[]): Promise<void> => {
     if (MOCK) return;
-    const token = getToken();
-    const r = await fetch("/api/intercept/tool-config", {
+    const r = await apiFetch("/intercept/tool-config", {
       method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled_tools: enabledTools }),
     });
     if (!r.ok) throw new Error(await r.text());
@@ -1548,9 +1587,15 @@ export const api = {
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
   applyUpdate: () => post<{ ok: boolean; target: string }>(`/update/apply`),
   c2AuditList: (limit?: number) =>
-    get<{ data: { id: number; session_id: string; hostname: string; action: string; detail: string; created_at: string }[] }>(`/tools/c2/audit?limit=${limit || 50}`),
+    get<{
+      data: { id: number; session_id: string; hostname: string; action: string; detail: string; created_at: string }[];
+    }>(`/tools/c2/audit?limit=${limit ?? 50}`),
   c2Clients: () => get<{ data: Record<string, unknown>[] }>("/tools/c2/clients"),
-  c2Generate: async (payload: { listener_id: string; format: string; server?: string }): Promise<{ blob: Blob; filename: string; server: string; downloadUrl: string }> => {
+  c2Generate: async (payload: {
+    listener_id: string;
+    format: string;
+    server?: string;
+  }): Promise<{ blob: Blob; filename: string; server: string; downloadUrl: string }> => {
     const token = getToken();
     const r = await fetch("/api/tools/c2/generate", {
       method: "POST",
@@ -1574,11 +1619,16 @@ export const api = {
   },
   // c2LoaderGenerate AV-evasive loader: donut shellcode → technique template (random key) → cross-compiled exe.,
   c2KillSwitch: (sessionId?: string) =>
-    post<{ data: { session_id: string; status: string }[] }>("/tools/c2/kill", { session_id: sessionId || "" }),
+    post<{ data: { session_id: string; status: string }[] }>("/tools/c2/kill", { session_id: sessionId ?? "" }),
   c2Listeners: () => get<{ data: Record<string, unknown>[] }>("/tools/c2/listeners"),
   // c2Generate one-shot beacon payload build (a real binary with the connection parameters compiled in).
   // Returns a Blob for the frontend to download; meta.server (the embedded callback address) rides back in a response header.,
-  c2LoaderGenerate: async (payload: { listener_id: string; technique: string; ai_poly?: boolean; server?: string }): Promise<{ blob: Blob; filename: string; downloadUrl: string }> => {
+  c2LoaderGenerate: async (payload: {
+    listener_id: string;
+    technique: string;
+    ai_poly?: boolean;
+    server?: string;
+  }): Promise<{ blob: Blob; filename: string; downloadUrl: string }> => {
     const token = getToken();
     const r = await fetch("/api/tools/c2/loader-generate", {
       method: "POST",
@@ -1599,8 +1649,14 @@ export const api = {
     post<{ ok: boolean; id: number }>("/tools/c2/plugins", payload),
   c2PluginDelete: (id: number) => del<{ ok: boolean }>(`/tools/c2/plugins/${id}`),
   c2PluginRun: (sessionId: string, pluginId: number) =>
-    post<{ data: { plugin: string; steps: { cmd: string; output: string; error?: string; ms: number }[] } }>("/tools/c2/plugin/run", { session_id: sessionId, plugin_id: pluginId }),
-  c2Plugins: () => get<{ data: { id: number; name: string; description: string; commands: string[]; builtin: boolean }[] }>("/tools/c2/plugins"),
+    post<{ data: { plugin: string; steps: { cmd: string; output: string; error?: string; ms: number }[] } }>(
+      "/tools/c2/plugin/run",
+      { session_id: sessionId, plugin_id: pluginId },
+    ),
+  c2Plugins: () =>
+    get<{ data: { id: number; name: string; description: string; commands: string[]; builtin: boolean }[] }>(
+      "/tools/c2/plugins",
+    ),
   c2Remove: (id: string) => del<{ ok: boolean }>(`/tools/c2/clients/${id}`),
   // ---- MuMu one-click start ----,
   c2Schedule: (sessionId: string, action: string, opts?: { interval_sec?: number; cmd?: string; job_id?: number }) =>
@@ -1610,18 +1666,23 @@ export const api = {
   c2SettingsSet: (payload: { url?: string; token?: string }) =>
     post<{ ok: boolean; status: string }>("/settings/c2", payload),
   // ---- Vulnerability console report export ----,
-  c2Status: () => get<{ data: { url: string; token_masked: string; reachable: boolean; beacons: number; error: string } }>("/tools/c2/status"),
-  c2Sysinfo: (sessionId: string) =>
-    post<{ data: { report: string } }>("/tools/c2/sysinfo", { session_id: sessionId }, ),
+  c2Status: () =>
+    get<{ data: { url: string; token_masked: string; reachable: boolean; beacons: number; error: string } }>(
+      "/tools/c2/status",
+    ),
+  c2Sysinfo: (sessionId: string) => post<{ data: { report: string } }>("/tools/c2/sysinfo", { session_id: sessionId }),
   c2Task: (sessionId: string, type: string, args: Record<string, unknown>) =>
     post<{ data: { task_id: string } }>("/tools/c2/task", { session_id: sessionId, type, args }),
   c2Tasks: (sessionId: string, taskId?: string) =>
-    get<{ data: Record<string, unknown>[] }>(`/tools/c2/tasks?${new URLSearchParams({ session_id: sessionId, ...(taskId ? { task_id: taskId } : {}) }).toString()}`),
+    get<{ data: Record<string, unknown>[] }>(
+      `/tools/c2/tasks?${new URLSearchParams({ session_id: sessionId, ...(taskId ? { task_id: taskId } : {}) }).toString()}`,
+    ),
   checkUpdate: (force = false) => get<UpdateCheck>(`/update/check${force ? "?force=1" : ""}`),
   // Returns 202 immediately; the download runs in the background and reports progress via /api/update/stream.,
   codeAuditCreateTask: (uploadId: string, focus?: string) =>
     post<{ task_id: string; name: string; source: string }>("/codeaudit/task", {
-      upload_id: uploadId, focus: focus ?? "",
+      upload_id: uploadId,
+      focus: focus ?? "",
     }),
   codeUploadDelete: (id: string) => del<{ deleted: string }>(`/codeaudit/uploads/${id}`),
   codeUploadsList: () => get<{ data: CodeUpload[] }>("/codeaudit/uploads").then((r) => r.data ?? []),
@@ -1639,7 +1700,8 @@ export const api = {
   // ---- Webshell console / C2 command console (the UI talks to them directly) ----,
   kbDicts: (kind?: string, q?: string, source?: string) =>
     get<{ data: DictEntry[]; counts: Record<string, number> }>(
-      `/kb/dicts?${new URLSearchParams({ ...(kind ? { kind } : {}), ...(q ? { q } : {}), ...(source ? { source } : {}) }).toString()}`),
+      `/kb/dicts?${new URLSearchParams({ ...(kind ? { kind } : {}), ...(q ? { q } : {}), ...(source ? { source } : {}) }).toString()}`,
+    ),
   kbOverview: () => get<{ total: number; done: number; failed: number; vulns: number; chunks: number }>("/kb/overview"),
   kbRegenerate: (taskId: number) => post<{ ok: boolean }>(`/kb/summaries/${taskId}/regenerate`, {}),
   kbSummaries: (q?: string) =>
@@ -1649,8 +1711,19 @@ export const api = {
   mumuConfigSet: (payload: { launch_path?: string; agent_url?: string; token?: string }) =>
     post<{ ok: boolean }>("/tools/mumu/config", payload),
   mumuConnect: () => post<{ data: Record<string, unknown> }>("/tools/mumu/connect", {}),
-  mumuLaunch: () => post<{ data: { launch?: Record<string, unknown>; adb?: Record<string, unknown> } }>("/tools/mumu/launch", {}),
-  mumuStatus: () => get<{ data: { agent_online?: boolean; android_started?: boolean; process_started?: boolean; launch_path?: string; manager?: string; error?: string } }>("/tools/mumu/status"),
+  mumuLaunch: () =>
+    post<{ data: { launch?: Record<string, unknown>; adb?: Record<string, unknown> } }>("/tools/mumu/launch", {}),
+  mumuStatus: () =>
+    get<{
+      data: {
+        agent_online?: boolean;
+        android_started?: boolean;
+        process_started?: boolean;
+        launch_path?: string;
+        manager?: string;
+        error?: string;
+      };
+    }>("/tools/mumu/status"),
   netExitCheck: (exitName: string) =>
     post<{ data: { ok: boolean; detail?: string; error?: string; ms?: number } }>("/network/check", {
       exit_name: exitName, // Self-check uses the probe_host/port saved on the exit (independent of the exit address); empty falls back to public DNS
@@ -1664,30 +1737,61 @@ export const api = {
   pocSources: () => get<{ sources: PocSourceRow[]; history: Record<string, PocSyncRow[]> }>(`/pocs/sources`),
   pocSourcesSet: (sources: Partial<PocSourceRow>[], ensureOfficial = false) =>
     put<{ sources: PocSourceRow[] }>(`/pocs/sources`, { sources, ensure_official: ensureOfficial }),
-  pocSync: (id: string) => post<{ ok: boolean; added: number; updated: number; message: string }>(`/pocs/sources/${id}/sync`, {}),
+  pocSync: (id: string) =>
+    post<{ ok: boolean; added: number; updated: number; message: string }>(`/pocs/sources/${id}/sync`, {}),
   // ---- Business modelling ----,
-  pocUpdate: (id: number, payload: unknown) =>
-    put<{ poc: unknown }>(`/pocs/${id}`, payload),
+  pocUpdate: (id: number, payload: unknown) => put<{ poc: unknown }>(`/pocs/${id}`, payload),
   pocVerify: (id: number, target: string) =>
     post<{ matched: boolean; result?: string }>(`/pocs/${id}/verify`, { target }),
   portScanDetail: (id: number) => get<{ data: ScanJob }>(`/tools/portscan/${id}`),
   portScanList: () => get<{ data: ScanJob[] }>("/tools/portscan"),
   portScanStart: (payload: { targets: string; ports?: string; timeout_sec?: number }) =>
     post<{ data: { job_id: number; hosts: number; ports: number } }>("/tools/portscan", payload),
-  repHistoryCreate: (payload: { title: string; raw: string; follow_redirect: boolean; force_https: boolean; max_body_kb: number; timeout_sec: number }) =>
-    post<{ data: { id: number } }>("/tools/repeater/history", payload),
+  repHistoryCreate: (payload: {
+    title: string;
+    raw: string;
+    follow_redirect: boolean;
+    force_https: boolean;
+    max_body_kb: number;
+    timeout_sec: number;
+  }) => post<{ data: { id: number } }>("/tools/repeater/history", payload),
   repHistoryDelete: (id: number) => del<{ ok: boolean }>(`/tools/repeater/history/${id}`),
   repHistoryList: (q?: string, starred?: boolean) =>
-    get<{ data: RepHistoryItem[] }>(`/tools/repeater/history${q || starred ? "?" + new URLSearchParams({ ...(q ? { q } : {}), ...(starred ? { starred: "1" } : {}) }).toString() : ""}`),
+    get<{ data: RepHistoryItem[] }>(
+      `/tools/repeater/history${q || starred ? "?" + new URLSearchParams({ ...(q ? { q } : {}), ...(starred ? { starred: "1" } : {}) }).toString() : ""}`,
+    ),
   repHistoryStar: (id: number, starred: boolean) =>
     post<{ ok: boolean }>(`/tools/repeater/history/${id}/star`, { starred }),
   // ---- Toolbox (port and directory scanning, ported from AI-PENTEST's scan_tools) ----,
-  repHistoryUpdate: (id: number, payload: Partial<{ title: string; raw: string; follow_redirect: boolean; force_https: boolean; max_body_kb: number; timeout_sec: number }>) =>
-    put<{ ok: boolean }>(`/tools/repeater/history/${id}`, payload),
+  repHistoryUpdate: (
+    id: number,
+    payload: Partial<{
+      title: string;
+      raw: string;
+      follow_redirect: boolean;
+      force_https: boolean;
+      max_body_kb: number;
+      timeout_sec: number;
+    }>,
+  ) => put<{ ok: boolean }>(`/tools/repeater/history/${id}`, payload),
   repeaterJob: (id: string) =>
-    get<{ job_id: string; state: string; kind: string; result?: RepeaterResult; png?: string; html?: string; size?: number; error?: string }>(`/tools/repeater/job/${id}`),
-  repeaterSend: (payload: { raw: string; force_https?: boolean; follow_redirect?: boolean; max_body_kb?: number; timeout?: number }) =>
-    post<{ job_id: string }>("/tools/repeater/send", payload),
+    get<{
+      job_id: string;
+      state: string;
+      kind: string;
+      result?: RepeaterResult;
+      png?: string;
+      html?: string;
+      size?: number;
+      error?: string;
+    }>(`/tools/repeater/job/${id}`),
+  repeaterSend: (payload: {
+    raw: string;
+    force_https?: boolean;
+    follow_redirect?: boolean;
+    max_body_kb?: number;
+    timeout?: number;
+  }) => post<{ job_id: string }>("/tools/repeater/send", payload),
   repeaterCapture: (payload: { raw: string; note: string; force_https?: boolean; max_body_kb?: number }) =>
     post<{ job_id: string }>("/tools/repeater/capture", payload),
   repeaterStop: (id: string) => post<{ ok: boolean; state: string }>("/tools/repeater/stop", { job_id: id }),
@@ -1696,27 +1800,108 @@ export const api = {
   surveyConfig: () => get<Record<string, SurveyPlatform>>(`/survey/config`),
   surveySet: (platform: string, input: { enabled: boolean; key?: string; base_url?: string }) =>
     put<SurveyPlatform>(`/survey/config`, { platform, ...input }),
-  surveyTest: (platform: string, key = "", base_url = "") => post<{ ok: boolean; quota: string; error: string }>(`/survey/test`, { platform, key, base_url }),
+  surveyTest: (platform: string, key = "", base_url = "") =>
+    post<{ ok: boolean; quota: string; error: string }>(`/survey/test`, { platform, key, base_url }),
   tavilyPool: () => get<{ keys: TavilyKeyRow[] }>(`/websearch/pool`),
   tavilyPoolSet: (keys: { id: string; label: string; key?: string; enabled: boolean }[]) =>
     put<{ keys: TavilyKeyRow[] }>(`/websearch/pool`, { keys }),
-  webshellExec: (payload: { target_id?: number; url?: string; password?: string; encoder?: string; script_type?: string; carrier?: string; disguise?: string; op: string; cmd?: string; path?: string; content?: string; content_b64?: string; cwd?: string; timeout?: number; headers?: string }) =>
-    post<{ data: { ok: boolean; output: string; cwd: string; error: string; data_len: number; data_b64?: string } }>("/tools/webshell/exec", payload),
-  webshellExt: (payload: { target_id?: number; url?: string; password?: string; encoder?: string; script_type?: string; op: string; headers?: string; timeout?: number; ext: Record<string, unknown> }) =>
-    post<{ data: { ok: boolean; output: string; error: string; data_len: number; data_b64?: string } }>("/tools/webshell/ext", payload),
-  webshellPrivesc: (payload: { target_id?: number; url?: string; password?: string; encoder?: string; script_type?: string; carrier?: string; disguise?: string; headers?: string; timeout?: number }) =>
-    post<{ data: { os: string; user: string; host: string; summary: string; text: string; findings: { id: string; title: string; risk: string; detail: string; evidence?: string }[] } }>("/tools/webshell/privesc", payload),
-  wsGenerate: (payload: { script_type: string; encoder: string; password: string; filename?: string; gate_header?: string; gate_value?: string; carrier?: string; evasive?: boolean; evasive_level?: number }) =>
-    post<{ data: { path: string; filename: string; code: string; size: number; self_check?: { script_type: string; checked: number; leaked: { name: string }[]; passed: boolean } } }>("/tools/webshell/generate", payload),
+  webshellExec: (payload: {
+    target_id?: number;
+    url?: string;
+    password?: string;
+    encoder?: string;
+    script_type?: string;
+    carrier?: string;
+    disguise?: string;
+    op: string;
+    cmd?: string;
+    path?: string;
+    content?: string;
+    content_b64?: string;
+    cwd?: string;
+    timeout?: number;
+    headers?: string;
+  }) =>
+    post<{ data: { ok: boolean; output: string; cwd: string; error: string; data_len: number; data_b64?: string } }>(
+      "/tools/webshell/exec",
+      payload,
+    ),
+  webshellExt: (payload: {
+    target_id?: number;
+    url?: string;
+    password?: string;
+    encoder?: string;
+    script_type?: string;
+    op: string;
+    headers?: string;
+    timeout?: number;
+    ext: Record<string, unknown>;
+  }) =>
+    post<{ data: { ok: boolean; output: string; error: string; data_len: number; data_b64?: string } }>(
+      "/tools/webshell/ext",
+      payload,
+    ),
+  webshellPrivesc: (payload: {
+    target_id?: number;
+    url?: string;
+    password?: string;
+    encoder?: string;
+    script_type?: string;
+    carrier?: string;
+    disguise?: string;
+    headers?: string;
+    timeout?: number;
+  }) =>
+    post<{
+      data: {
+        os: string;
+        user: string;
+        host: string;
+        summary: string;
+        text: string;
+        findings: { id: string; title: string; risk: string; detail: string; evidence?: string }[];
+      };
+    }>("/tools/webshell/privesc", payload),
+  wsGenerate: (payload: {
+    script_type: string;
+    encoder: string;
+    password: string;
+    filename?: string;
+    gate_header?: string;
+    gate_value?: string;
+    carrier?: string;
+    evasive?: boolean;
+    evasive_level?: number;
+  }) =>
+    post<{
+      data: {
+        path: string;
+        filename: string;
+        code: string;
+        size: number;
+        self_check?: { script_type: string; checked: number; leaked: { name: string }[]; passed: boolean };
+      };
+    }>("/tools/webshell/generate", payload),
   wsGenerateAI: (payload: { script_type: string; password: string; features?: string; llm_profile?: number }) =>
-    post<{ data: { path: string; filename: string; code: string; size: number; generator: string; self_check?: { passed: boolean } } }>("/tools/webshell/generate-ai", payload),
+    post<{
+      data: {
+        path: string;
+        filename: string;
+        code: string;
+        size: number;
+        generator: string;
+        self_check?: { passed: boolean };
+      };
+    }>("/tools/webshell/generate-ai", payload),
   wsTargetDelete: (id: number) => del<{ ok: boolean }>(`/tools/webshell/targets/${id}`),
   wsTargetSave: (payload: Partial<WSTarget>) => post<{ ok: boolean; id: number }>("/tools/webshell/targets", payload),
   wsTargets: (q?: string) =>
     get<{ data: WSTarget[] }>(`/tools/webshell/targets${q ? "?" + new URLSearchParams({ q }).toString() : ""}`),
-  wsTargetsCheck: (ids?: number[]) => post<{ data: { id: number; alive: boolean; error: string }[] }>("/tools/webshell/targets/check", { ids: ids || [] })
+  wsTargetsCheck: (ids?: number[]) =>
+    post<{ data: { id: number; alive: boolean; error: string }[] }>("/tools/webshell/targets/check", {
+      ids: ids ?? [],
+    }),
 };
-
 
 export interface DictEntry {
   id: number;
@@ -1787,8 +1972,8 @@ export interface WSTarget {
   script_type: string;
   note: string;
   headers: string;
-  carrier?: string;   // ''/script=script carrier; java=Java dynamic-payload carrier
-  disguise?: string;  // ''/png/pdf/gif response-body disguise chain
+  carrier?: string; // ''/script=script carrier; java=Java dynamic-payload carrier
+  disguise?: string; // ''/png/pdf/gif response-body disguise chain
   alive: boolean;
   last_check: string;
   updated_at: string;

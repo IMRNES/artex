@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/server/perm"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -271,9 +272,9 @@ func (s *Server) taskExists(id int64) bool {
 
 // ---------- HTTP ----------
 
-func (s *Server) registerContainerRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/task-container", s.containerGet)
-	mux.HandleFunc("PUT /api/task-container", s.containerSet)
+func (s *Server) registerContainerRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/task-container", perm.Authenticated, s.containerGet)
+	s.handle(mux, "PUT /api/task-container", perm.Authenticated, s.containerSet)
 }
 
 func (s *Server) containerGet(w http.ResponseWriter, r *http.Request) {

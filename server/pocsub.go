@@ -16,6 +16,7 @@ import (
 
 	"encoding/json"
 	"fmt"
+	"github.com/Autumn-27/artex/server/perm"
 	"io"
 	"log"
 	"net/http"
@@ -302,10 +303,10 @@ func ensureNucleiAuthorLocal(tpl string) string {
 
 // ---------- HTTP ----------
 
-func (s *Server) registerPocSubRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/pocs/sources", s.pocSourcesGet)
-	mux.HandleFunc("PUT /api/pocs/sources", s.pocSourcesSet)
-	mux.HandleFunc("POST /api/pocs/sources/{id}/sync", s.pocSourcesSync)
+func (s *Server) registerPocSubRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/pocs/sources", perm.Authenticated, s.pocSourcesGet)
+	s.handle(mux, "PUT /api/pocs/sources", perm.Authenticated, s.pocSourcesSet)
+	s.handle(mux, "POST /api/pocs/sources/{id}/sync", perm.Authenticated, s.pocSourcesSync)
 }
 
 func (s *Server) pocSourcesGet(w http.ResponseWriter, r *http.Request) {

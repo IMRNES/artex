@@ -7,14 +7,15 @@ package server
 import (
 	"net/http"
 
+	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/survey"
 )
 
-func (s *Server) registerSurveyRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/survey/config", s.surveyGetConfig)
-	mux.HandleFunc("PUT /api/survey/config", s.surveySetConfig)
-	mux.HandleFunc("POST /api/survey/test", s.surveyTest)
-	mux.HandleFunc("GET /api/survey/log", s.surveyLog)
+func (s *Server) registerSurveyRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/survey/config", perm.Authenticated, s.surveyGetConfig)
+	s.handle(mux, "PUT /api/survey/config", perm.Authenticated, s.surveySetConfig)
+	s.handle(mux, "POST /api/survey/test", perm.Authenticated, s.surveyTest)
+	s.handle(mux, "GET /api/survey/log", perm.Authenticated, s.surveyLog)
 }
 
 func (s *Server) surveyGetConfig(w http.ResponseWriter, r *http.Request) {

@@ -8,6 +8,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/Autumn-27/artex/server/perm"
 	"net/http"
 	"sort"
 	"sync"
@@ -142,10 +143,10 @@ func (s *Server) probeTavilyUsage(key string) *tavilyPoolUsage {
 
 // ---------- API ----------
 
-func (s *Server) registerTavilyPoolRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/websearch/pool", s.tavilyPoolGet)
-	mux.HandleFunc("PUT /api/websearch/pool", s.tavilyPoolSet)
-	mux.HandleFunc("POST /api/websearch/pool/test", s.tavilyPoolTest)
+func (s *Server) registerTavilyPoolRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/websearch/pool", perm.Authenticated, s.tavilyPoolGet)
+	s.handle(mux, "PUT /api/websearch/pool", perm.Authenticated, s.tavilyPoolSet)
+	s.handle(mux, "POST /api/websearch/pool/test", perm.Authenticated, s.tavilyPoolTest)
 }
 
 func (s *Server) tavilyPoolGet(w http.ResponseWriter, r *http.Request) {

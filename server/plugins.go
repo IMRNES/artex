@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/server/perm"
 	"io"
 	"net/http"
 	"os"
@@ -66,11 +67,11 @@ func (s *Server) savePlugins(list []pluginEntry) error {
 	return s.m.pg.SetSetting("plugins", string(b))
 }
 
-func (s *Server) registerPluginRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/plugins", s.pluginsList)
-	mux.HandleFunc("POST /api/plugins", s.pluginsUpload)
-	mux.HandleFunc("PUT /api/plugins/{id}", s.pluginsToggle)
-	mux.HandleFunc("DELETE /api/plugins/{id}", s.pluginsDelete)
+func (s *Server) registerPluginRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/plugins", perm.Authenticated, s.pluginsList)
+	s.handle(mux, "POST /api/plugins", perm.Authenticated, s.pluginsUpload)
+	s.handle(mux, "PUT /api/plugins/{id}", perm.Authenticated, s.pluginsToggle)
+	s.handle(mux, "DELETE /api/plugins/{id}", perm.Authenticated, s.pluginsDelete)
 }
 
 func (s *Server) pluginsList(w http.ResponseWriter, r *http.Request) {

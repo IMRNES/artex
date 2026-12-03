@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { LOCALES, type Locale, locale, setLocale, t } from "@/i18n";
 import { type FontKey, fontOptions } from "@/lib/fonts/registry";
 import type { ContentLayout, NavbarStyle, SidebarCollapsible, SidebarVariant } from "@/lib/preferences/layout";
 import {
@@ -21,7 +22,6 @@ import { persistPreference } from "@/lib/preferences/preferences-storage";
 import { THEME_PRESET_OPTIONS, type ThemeMode, type ThemePreset } from "@/lib/preferences/theme";
 import { applyThemePreset } from "@/lib/preferences/theme-utils";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
-import { type Locale, LOCALES, locale, setLocale, t } from "@/i18n";
 
 export function LayoutControls() {
   const themeMode = usePreferencesStore((s) => s.themeMode);
@@ -113,20 +113,20 @@ export function LayoutControls() {
           <div className="space-y-3 **:data-[slot=toggle-group]:w-full **:data-[slot=toggle-group-item]:flex-1 **:data-[slot=toggle-group-item]:text-xs">
             <div className="space-y-1">
               <Label className="font-medium text-xs">{t("Language")}</Label>
-              <ToggleGroup
-                size="sm"
-                spacing={0}
-                variant="outline"
-                type="single"
-                value={locale}
-                onValueChange={(v: string) => v && setLocale(v as Locale)}
-              >
-                {LOCALES.map((l) => (
-                  <ToggleGroupItem key={l.code} value={l.code} aria-label={l.label}>
-                    {l.label}
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
+              <Select value={locale} onValueChange={(v: string) => v && setLocale(v as Locale)}>
+                <SelectTrigger size="sm" className="w-full text-xs" aria-label={t("Language")}>
+                  <SelectValue placeholder={t("Language")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {LOCALES.map((l) => (
+                      <SelectItem key={l.code} className="text-xs" value={l.code}>
+                        {l.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
             </div>
 
             <div className="space-y-1">
