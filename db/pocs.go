@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// PocStore 持久化 POC 库（nuclei 模板 + 指纹匹配关键字 + 验证结论）。
+// PocStore persists the POC library (nuclei templates + fingerprint keywords + validation verdicts).
 type PocStore struct{ db *DB }
 
 // Pocs returns the POC store.
@@ -156,9 +156,10 @@ func (s *PocStore) RecordVerifyResult(id int64, target, result string, matched b
 	return err
 }
 
-// UpsertByTemplate 按模板 id 去重 upsert（订阅同步用）。返回 (added, updated)。
-// template_id 部分唯一索引（idx_pocs_template_id）支撑：O(logN) 取代旧 LIKE 全表扫
-// （旧实现每次同步对全表做 N 次扫描，9387 模板即 O(N²)）。内容未变不重写。
+// UpsertByTemplate upserts deduplicated by template id (used by subscription sync). Returns (added, updated).
+// Backed by the partial unique index on template_id (idx_pocs_template_id): O(logN) replaces the
+// old full-table LIKE scan (the old implementation scanned the whole table N times per sync — O(N²)
+// at 9387 templates). Unchanged content is not rewritten.
 func (s *PocStore) UpsertByTemplate(id, title, component, severity, template, source string) (added, updated int, err error) {
 	ct, err := s.db.Exec(`INSERT INTO pocs (title, component, cve, severity, template, source, template_id)
 VALUES ($1,$2,'',$3,$4,$5,$6)
@@ -174,16 +175,16 @@ DO UPDATE SET title=EXCLUDED.title, severity=EXCLUDED.severity,
 	if n == 1 {
 		return 1, 0, nil
 	}
-	return 0, 1, nil // 冲突路径（含无变化被 WHERE 挡掉，误差 ±1 可接受）
+	return 0, 1, nil // conflict path (includes no-change rows filtered by WHERE; ±1 error is acceptable)
 }
 
-// PocUpsertRow 订阅导入的一行。
+// PocUpsertRow is one row imported from a subscription.
 type PocUpsertRow struct {
 	TemplateID, Title, Component, Severity, Template, Source string
 }
 
-// BulkUpsertTx 整轮导入放进单个事务（此前逐条 autocommit，1.4 万条是同步分钟级主因）。
-// 任一条失败整体回滚——导入是幂等 upsert，重来无副作用。
+// BulkUpsertTx puts a whole import round in one transaction (previously autocommit per row, the main reason 14k rows took minutes).
+// Any failure rolls the whole thing back — the import is an idempotent upsert, so retrying is harmless.
 func (s *PocStore) BulkUpsertTx(rows []PocUpsertRow) (added, updated int, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {

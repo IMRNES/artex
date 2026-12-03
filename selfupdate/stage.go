@@ -15,13 +15,13 @@ import (
 	"time"
 )
 
-// sumsAsset 是 release.yml 生成的校验和清单，覆盖 Release 里全部 zip。
+// sumsAsset is the checksum manifest release.yml generates, covering every zip in the Release.
 const sumsAsset = "SHA256SUMS"
 
-// maxBinarySize 限制解压出来的二进制体积，防止畸形 zip 把磁盘写满。
+// maxBinarySize caps the extracted binary size, so a malformed zip cannot fill the disk.
 const maxBinarySize = 512 << 20 // 512 MiB
 
-// Phase 是升级过程中的阶段，直接用作 SSE 事件里的 phase 字段。
+// Phase is a stage of the upgrade, used directly as the phase field in SSE events.
 type Phase string
 
 const (
@@ -33,17 +33,18 @@ const (
 	PhaseFailed   Phase = "failed"
 )
 
-// Progress 由调用方提供，用来把进度推给前端。pct 仅在下载阶段有意义（0-100），
-// 其余阶段传 -1。
+// Progress is supplied by the caller to push progress to the frontend. pct is meaningful only
+// during the download phase (0-100); other phases pass -1.
 type Progress func(ph Phase, pct int, msg string)
 
-// Stage 下载指定 Release 的当前平台发布包，校验后把新二进制暂存为 artex.new。
+// Stage downloads the current platform's asset from the given Release and, after verification, stages the new binary as artex.new.
 //
-// 走的是完整 zip 而不是裸二进制，理由有两个：现有 Release 的 SHA256SUMS 本来就
-// 只覆盖 zip，走 zip 不需要改 CI，也能兼容已经发布出去的历史版本；zip 里还带着
-// skills/，为将来同步内置 skill 留了口子。代价只是多下载 skills 那几百 KB。
+// It fetches the full zip rather than a bare binary for two reasons: the existing Releases'
+// SHA256SUMS only cover zips, so using the zip needs no CI change and stays compatible with
+// already-published versions; and the zip carries skills/, leaving room to sync built-in skills
+// later. The cost is just the few hundred KB those skills add.
 //
-// 函数返回即代表暂存完成，调用方随后优雅关闭并以 ExitRestart 退出。
+// A nil return means staging finished; the caller then shuts down gracefully and exits with ExitRestart.
 func Stage(ctx context.Context, c *http.Client, rel *Release, currentVersion string, prog Progress) error {
 	if prog == nil {
 		prog = func(Phase, int, string) {}
@@ -56,7 +57,7 @@ func Stage(ctx context.Context, c *http.Client, rel *Release, currentVersion str
 		return err
 	}
 
-	// 新命名 forang-* 优先，缺失时兜底历史命名 artex-*（≤v0.5.21，回滚场景）。
+	// The new forang-* naming wins; when absent, fall back to the historical artex-* (up to v0.5.21, for rollbacks).
 	name := AssetName(rel.TagName, runtime.GOOS, runtime.GOARCH)
 	asset, ok := rel.FindAsset(name)
 	if !ok {
@@ -67,21 +68,21 @@ func Stage(ctx context.Context, c *http.Client, rel *Release, currentVersion str
 		}
 	}
 	if !ok {
-		return fmt.Errorf("该版本没有提供 %s/%s 的发布包（缺少 %s）", runtime.GOOS, runtime.GOARCH, name)
+		return fmt.Errorf("this version ships no asset for %s/%s (missing %s)", runtime.GOOS, runtime.GOARCH, name)
 	}
 
-	prog(PhaseDownload, 0, "获取校验和清单…")
+	prog(PhaseDownload, 0, "Fetching the checksum manifest…")
 	sums, err := fetchSums(ctx, c, rel)
 	if err != nil {
 		return err
 	}
 	want, ok := sums[name]
 	if !ok {
-		return fmt.Errorf("%s 未收录 %s，拒绝安装未经校验的二进制", sumsAsset, name)
+		return fmt.Errorf("%s does not list %s; refusing to install an unverified binary", sumsAsset, name)
 	}
 
-	// 临时文件全部落在目标目录里，保证最后的 rename 是同一文件系统内的原子操作
-	// （跨设备 rename 会失败，而 /tmp 常常是独立挂载点）。
+// Temp files all land in the target directory so the final rename is atomic within one filesystem
+	// (a cross-device rename fails, and /tmp is often a separate mount).
 	zipPath := p.New + ".zip.part"
 	binPath := p.New + ".part"
 	defer func() {
@@ -89,37 +90,37 @@ func Stage(ctx context.Context, c *http.Client, rel *Release, currentVersion str
 		_ = os.Remove(binPath)
 	}()
 
-	prog(PhaseDownload, 0, fmt.Sprintf("下载 %s（%s）…", name, humanSize(asset.Size)))
+	prog(PhaseDownload, 0, fmt.Sprintf("Downloading %s (%s)…", name, humanSize(asset.Size)))
 	got, err := download(ctx, c, asset, zipPath, prog)
 	if err != nil {
 		return err
 	}
 
-	prog(PhaseVerify, -1, "校验 SHA256…")
+	prog(PhaseVerify, -1, "Verifying SHA256…")
 	if !strings.EqualFold(got, want) {
-		return fmt.Errorf("SHA256 不匹配：期望 %s，实际 %s（下载损坏或被篡改）", short(want), short(got))
+		return fmt.Errorf("SHA256 mismatch: expected %s, got %s (corrupt download or tampering)", short(want), short(got))
 	}
 
-	prog(PhaseExtract, -1, "解压并冒烟测试…")
+	prog(PhaseExtract, -1, "Extracting and smoke-testing…")
 	if err := extractBinary(zipPath, binPath); err != nil {
 		return err
 	}
 	if err := smokeTest(binPath); err != nil {
-		return fmt.Errorf("新版本无法在当前系统上运行: %w", err)
+		return fmt.Errorf("the new version cannot run on this system: %w", err)
 	}
 
-	// 暂存件自己的 sha256 单独存一份：下次启动换装前还要再校验一次，
-	// 防止暂存后到重启前这段时间里文件被改动或写坏。
+	// The staged file's own sha256 is stored separately: the swap on the next boot verifies it
+	// again, guarding against the file being altered or corrupted between staging and restart.
 	binSum, err := fileSHA256(binPath)
 	if err != nil {
-		return fmt.Errorf("计算新二进制校验和: %w", err)
+		return fmt.Errorf("computing the new binary checksum: %w", err)
 	}
 	if err := os.WriteFile(p.Sum, []byte(binSum), 0o644); err != nil {
-		return fmt.Errorf("写入校验和: %w", err)
+		return fmt.Errorf("writing the checksum: %w", err)
 	}
 	if err := os.Rename(binPath, p.New); err != nil {
 		_ = os.Remove(p.Sum)
-		return fmt.Errorf("暂存新版本: %w", err)
+		return fmt.Errorf("staging the new version: %w", err)
 	}
 
 	if err := writeMarker(p.Marker, marker{
@@ -127,47 +128,47 @@ func Stage(ctx context.Context, c *http.Client, rel *Release, currentVersion str
 		To:       strings.TrimPrefix(rel.TagName, "v"),
 		StagedAt: time.Now().Unix(),
 	}); err != nil {
-		// 标记只影响自动回滚能力，暂存件本身已就位，不因此中断升级。
-		prog(PhaseStaged, -1, "警告：写入升级标记失败，本次升级将没有自动回滚保护")
+		// The marker only affects automatic rollback; the staged file is in place, so the upgrade continues.
+		prog(PhaseStaged, -1, "Warning: the upgrade marker could not be written; this upgrade has no automatic rollback")
 	}
 
-	prog(PhaseStaged, 100, "新版本已就绪，正在重启…")
+	prog(PhaseStaged, 100, "The new version is ready; restarting…")
 	return nil
 }
 
-// fetchSums 下载并解析 SHA256SUMS，返回 文件名 → 十六进制摘要。
+// fetchSums downloads and parses SHA256SUMS, returning filename → hex digest.
 func fetchSums(ctx context.Context, c *http.Client, rel *Release) (map[string]string, error) {
 	asset, ok := rel.FindAsset(sumsAsset)
 	if !ok {
-		return nil, fmt.Errorf("该 Release 没有 %s，无法校验完整性，拒绝升级", sumsAsset)
+		return nil, fmt.Errorf("this Release has no %s, so integrity cannot be verified; refusing to upgrade", sumsAsset)
 	}
 	body, err := get(ctx, c, asset.URL)
 	if err != nil {
-		return nil, fmt.Errorf("下载 %s: %w", sumsAsset, err)
+		return nil, fmt.Errorf("downloading %s: %w", sumsAsset, err)
 	}
 	defer body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(body, 1<<20))
 	if err != nil {
-		return nil, fmt.Errorf("读取 %s: %w", sumsAsset, err)
+		return nil, fmt.Errorf("reading %s: %w", sumsAsset, err)
 	}
 	out := parseSums(string(raw))
 	if len(out) == 0 {
-		return nil, fmt.Errorf("%s 内容为空或格式无法识别", sumsAsset)
+		return nil, fmt.Errorf("%s is empty or unparseable", sumsAsset)
 	}
 	return out, nil
 }
 
-// parseSums 解析 sha256sum 风格的清单，返回 文件名 → 十六进制摘要。
+// parseSums parses a sha256sum-style manifest, returning filename → hex digest.
 //
-// 第一个字段必须是 64 位十六进制才收录。只按"恰好两个字段"判断是不够的——
-// 任意一行两个单词的说明文字都会被当成合法条目，把垃圾值塞进摘要表，
-// 真正的资产反而可能匹配到错误的摘要。
+// The first field must be 64 hex characters to be accepted. Testing for "exactly two fields" is not
+// enough — any line of two words would pass as a valid entry, pushing junk into the digest table
+// and letting the real asset match a wrong digest.
 func parseSums(raw string) map[string]string {
 	out := map[string]string{}
 	for line := range strings.Lines(raw) {
-		// 格式为 "<sha256>  <filename>"（sha256sum 用双空格；shasum 的二进制
-		// 模式会给文件名加 * 前缀）。
+		// The format is "<sha256>  <filename>" (sha256sum uses two spaces; shasum's binary
+		// mode prefixes the filename with *).
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) != 2 || !isHexSHA256(fields[0]) {
 			continue
@@ -195,35 +196,35 @@ func isHexSHA256(s string) bool {
 	return true
 }
 
-// download 把资产写入 dst，同时计算 SHA256 并按 Content-Length 汇报进度。
+// download writes the asset to dst while computing SHA256 and reporting progress from Content-Length.
 func download(ctx context.Context, c *http.Client, a Asset, dst string, prog Progress) (string, error) {
 	body, err := get(ctx, c, a.URL)
 	if err != nil {
-		return "", fmt.Errorf("下载 %s: %w", a.Name, err)
+		return "", fmt.Errorf("downloading %s: %w", a.Name, err)
 	}
 	defer body.Close()
 
 	f, err := os.Create(dst)
 	if err != nil {
-		return "", fmt.Errorf("创建临时文件: %w", err)
+		return "", fmt.Errorf("creating the temp file: %w", err)
 	}
 	defer f.Close()
 
 	h := sha256.New()
 	pw := &progressWriter{total: a.Size, prog: prog, name: a.Name, last: time.Now()}
 	if _, err := io.Copy(io.MultiWriter(f, h, pw), body); err != nil {
-		return "", fmt.Errorf("下载中断: %w", err)
+		return "", fmt.Errorf("download interrupted: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		return "", fmt.Errorf("落盘失败: %w", err)
+		return "", fmt.Errorf("writing to disk failed: %w", err)
 	}
 	if a.Size > 0 && pw.written != a.Size {
-		return "", fmt.Errorf("下载不完整：期望 %d 字节，实际 %d 字节", a.Size, pw.written)
+		return "", fmt.Errorf("incomplete download: expected %d bytes, got %d", a.Size, pw.written)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// get 发起一个受白名单约束的 GET，返回响应体。
+// get issues an allowlist-constrained GET and returns the response body.
 func get(ctx context.Context, c *http.Client, rawURL string) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -244,12 +245,13 @@ func get(ctx context.Context, c *http.Client, rawURL string) (io.ReadCloser, err
 	return resp.Body, nil
 }
 
-// extractBinary 从发布包里取出可执行文件。
+// extractBinary pulls the executable out of the release package.
 //
-// 包内结构是 forang-<版本>-<os>-<arch>/forang（v0.5.22 起；≤v0.5.21 历史包内名
-// 为 artex-*）。按**基名**匹配而不是拼完整路径：版本号在包名里出现过一次，拼错
-// 一个字符就整个升级失败，按基名找更耐改。两轮查找：先 forang 后 artex——前者
-// 覆盖新包，后者兜底回滚旧版本的历史包。
+// The in-package layout is forang-<version>-<os>-<arch>/forang (from v0.5.22; historical packages
+// up to v0.5.21 used artex-*). Matching is by **base name** rather than a full path: the version
+// appears once in the package name and one wrong character fails the whole upgrade, so base-name
+// lookup survives edits better. Two passes: forang first for new packages, artex second as a
+// fallback for historical packages when rolling back.
 func extractBinary(zipPath, dst string) error {
 	want := "forang"
 	legacyWant := "artex"
@@ -258,7 +260,7 @@ func extractBinary(zipPath, dst string) error {
 	}
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return fmt.Errorf("打开发布包: %w", err)
+		return fmt.Errorf("opening the release package: %w", err)
 	}
 	defer zr.Close()
 
@@ -269,48 +271,48 @@ func extractBinary(zipPath, dst string) error {
 		}
 		base := path.Base(entry.Name)
 		if strings.EqualFold(base, want) {
-			matched = entry // 新命名命中即为最终选择
+			matched = entry // a new-naming hit is final
 			break
 		}
 		if matched == nil && strings.EqualFold(base, legacyWant) {
-			matched = entry // 旧命名暂存，无新命名时兜底
+			matched = entry // keep the old naming as a fallback until a new one appears
 		}
 	}
 	if matched == nil {
-		return fmt.Errorf("发布包里没有找到 %s（或历史命名 %s）", want, legacyWant)
+		return fmt.Errorf("neither %s nor the historical name %s is in the release package", want, legacyWant)
 	}
 	entry := matched
 	rc, err := entry.Open()
 	if err != nil {
-		return fmt.Errorf("读取 %s: %w", entry.Name, err)
+		return fmt.Errorf("reading %s: %w", entry.Name, err)
 	}
 	defer rc.Close()
 
 	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
 	if err != nil {
-		return fmt.Errorf("写出新二进制: %w", err)
+		return fmt.Errorf("writing the new binary: %w", err)
 	}
 	defer f.Close()
 
 	n, err := io.Copy(f, io.LimitReader(rc, maxBinarySize+1))
 	if err != nil {
-		return fmt.Errorf("解压 %s: %w", entry.Name, err)
+		return fmt.Errorf("extracting %s: %w", entry.Name, err)
 	}
 	if n > maxBinarySize {
-		return fmt.Errorf("发布包内的可执行文件超过 %s，拒绝解压", humanSize(maxBinarySize))
+		return fmt.Errorf("the executable in the package exceeds %s; refusing to extract", humanSize(maxBinarySize))
 	}
 	if n == 0 {
-		return fmt.Errorf("发布包内的 %s 是空文件", path.Base(entry.Name))
+		return fmt.Errorf("%s in the package is empty", path.Base(entry.Name))
 	}
 	return f.Sync()
 }
 
-// checkWritable 提前确认目录可写。没有这一步，非 root 运行、或二进制被放在系统
-// 目录时，会在下载完几十 MB 之后才在换装那一刻失败。
+// checkWritable confirms the directory is writable up front. Without it, a non-root run or a binary
+// in a system directory only fails at the moment of the swap, after tens of MB have downloaded.
 func checkWritable(dir string) error {
 	probe, err := os.CreateTemp(dir, ".forang-update-probe-*")
 	if err != nil {
-		return fmt.Errorf("程序目录 %s 不可写，无法自动更新（请检查权限或改用手动升级）: %w", dir, err)
+		return fmt.Errorf("program directory %s is not writable, so automatic update is unavailable (check permissions or upgrade manually): %w", dir, err)
 	}
 	name := probe.Name()
 	_ = probe.Close()
@@ -318,7 +320,7 @@ func checkWritable(dir string) error {
 	return nil
 }
 
-// progressWriter 统计已写字节并限频汇报，避免每个 32KiB 分块都推一条 SSE。
+// progressWriter counts written bytes and throttles reports, so each 32KiB chunk does not push its own SSE event.
 type progressWriter struct {
 	total   int64
 	written int64
@@ -337,7 +339,7 @@ func (w *progressWriter) Write(b []byte) (int, error) {
 	if w.total > 0 {
 		pct = int(w.written * 100 / w.total)
 	}
-	w.prog(PhaseDownload, pct, fmt.Sprintf("下载中 %s / %s", humanSize(w.written), humanSize(w.total)))
+	w.prog(PhaseDownload, pct, fmt.Sprintf("Downloading %s / %s", humanSize(w.written), humanSize(w.total)))
 	return len(b), nil
 }
 

@@ -6,10 +6,12 @@ import (
 	"time"
 )
 
-// 审批统计聚合（守门审计）：拦截率、按状态/来源/工具分布、模型判定平均耗时。
-// 数据源 = intercept_pending（历史与在途审批同表）；耗时 = decided_at - created_at。
+// Approval-statistics aggregation (guard audit): intercept rate, distribution by
+// status/source/tool, and the model's mean decision latency.
+// Source = intercept_pending (historical and in-flight approvals share the table); latency =
+// decided_at - created_at.
 
-// InterceptStats 是审批记录页顶部的聚合视图。
+// InterceptStats is the aggregate view at the top of the approval-records page.
 type InterceptStats struct {
 	Total          int            `json:"total"`
 	Allowed        int            `json:"allowed"`
@@ -22,8 +24,8 @@ type InterceptStats struct {
 	ModelDecisions int            `json:"model_decisions"`
 	ModelAvgMs     int64          `json:"model_avg_ms"`
 	WindowHours    int            `json:"window_hours"`
-	CallTotal      int64          `json:"call_total"`     // 窗口内全部工具调用（真实口径分母）
-	TrueDenyRate   float64        `json:"true_deny_rate"` // denied/call_total：真实拦截率
+	CallTotal      int64          `json:"call_total"`     // every tool call in the window (the true denominator)
+	TrueDenyRate   float64        `json:"true_deny_rate"` // denied/call_total: the true intercept rate
 }
 
 func (s *Server) interceptStats(w http.ResponseWriter, r *http.Request) {
@@ -32,8 +34,9 @@ func (s *Server) interceptStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	window := parseWindowHours(r.URL.Query().Get("hours"))
-	// window=0 语义是「全部」：不带时间过滤。此前 since=now 让 WHERE created_at>=now
-	// 恒空——页面不传 hours 时统计卡全 0 而表格有数据（实测踩坑）。
+	// window=0 means "everything": no time filter. Previously since=now made WHERE created_at>=now
+	// always empty — with no hours passed, the stat cards showed all zeros while the table had rows
+	// (a pitfall hit in practice).
 	var rows *sql.Rows
 	var err error
 	if window > 0 {
@@ -112,10 +115,12 @@ func (s *Server) interceptStats(w http.ResponseWriter, r *http.Request) {
 	if modelMsN > 0 {
 		st.ModelAvgMs = modelMsSum / modelMsN
 	}
-	// 真实拦截率口径：denied / 窗口内全部工具调用（activity kind='tool_use'）。
-	// DenyRate 只是「留痕判定里的拒占比」——judge 启用前未命中规则的放行
-	// 调用不入 intercept_pending，历史 allowed 严重欠采样，DenyRate 会虚高
-	// （实测曾显示 77%，真实 <1%）。CallTotal/TrueDenyRate 才是运营口径。
+	// The true intercept-rate denominator is denied / every tool call in the window (activity
+	// kind='tool_use'). DenyRate is only "the share of denials among recorded decisions" — calls
+	// allowed before the judge was enabled and unmatched by any rule never enter
+	// intercept_pending, so historical allowed rows are badly undersampled and DenyRate runs high
+	// (it once read 77% against a true figure below 1%). CallTotal/TrueDenyRate are the operational
+	// figures.
 	if calls := s.statsWindowToolCalls(window); calls > 0 {
 		st.CallTotal = calls
 		st.TrueDenyRate = float64(st.Denied) / float64(calls)
@@ -123,8 +128,8 @@ func (s *Server) interceptStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"stats": st})
 }
 
-// statsWindowToolCalls 统计窗口内全部工具调用次数（activity 表 tool_use 事件，
-// 含所有 agent：planner/worker/main）。window=0 表示全部时间。
+// statsWindowToolCalls counts every tool call in the window (activity table tool_use events,
+// across all agents: planner/worker/main). window=0 means all time.
 func (s *Server) statsWindowToolCalls(window int) int64 {
 	pg := s.m.PG()
 	if pg == nil {
@@ -152,5 +157,5 @@ func parseWindowHours(raw string) int {
 	case "720":
 		return 720
 	}
-	return 0 // 全部
+	return 0 // everything
 }

@@ -1,11 +1,15 @@
 package server
 
-// cleanup.go — 「清理痕迹」按钮：为指定任务一键派生清理任务。
-//   清理任务继承原任务图谱（能读到本次部署过的 webshell/上传/payload 事实），
-//   到被测目标上清除测试数据；其删除操作由 guard 改道 AI 裁判——裁判放行即执行，
-//   裁判 ask/deny/失败转人工审批（人只兜底）。原任务的删除防线保持不变。
+// cleanup.go — the "Clean Up Traces" button: derives a cleanup task for a given task in
+// one click.
+//   The cleanup task inherits the original task's graph (so it can read the facts about
+//   the webshells/uploads/payloads deployed in that run) and removes the test data from
+//   the target under test; its delete operations are rerouted by the guard to the AI
+//   judge — a judge approval means execute, while judge ask/deny/failure escalates to
+//   human approval (humans are the fallback only). The original task's delete defenses
+//   stay unchanged.
 //
-//   POST /api/tasks/{id}/cleanup → 派生清理任务并立即启动。
+//   POST /api/tasks/{id}/cleanup -> derive a cleanup task and start it immediately.
 
 import (
 	"fmt"
@@ -17,38 +21,34 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-const cleanupTaskPrefix = "痕迹清理：#"
+const cleanupTaskPrefix = "Trace Cleanup: #"
 
-// cleanupTaskGoal 清理任务目标模板。
+// cleanupTaskGoal is the goal template for a cleanup task.
 func cleanupTaskGoal(originID int64, target string) string {
-	return fmt.Sprintf(`清理渗透任务 #%d 在被测目标上留下的全部测试痕迹。目标：%s。
+	return fmt.Sprintf(`Remove every test trace left on the target under test by penetration task #%d. Target: %s.
 
-执行步骤：
-1) 阅读继承的源任务图谱：列出所有 action 节点与事实——本次部署过的 webshell URL、上传过的文件、
-   注入过的存储型 XSS payload（留言/评论/个人资料里的测试语句）、创建过的测试账号，形成清理清单；
-2) 对清单逐项到目标上核实仍存在（GET 访问列表页/详情页，检索 payload 特征：script 标签、
-   alert(/prompt(/onerror=、测试标记文字）；
-3) 通过应用自身接口逐项删除（删除接口/编辑置空/下线内容）。本任务是平台清理模式：删除操作会先经
-   AI 裁判审批，裁判放行即执行；若进入人工审批队列，等待操作员批准即可，不要绕过；
-4) webshell 文件若仍在线：经 webshell_exec 执行自删除（删除自身文件）；
-5) 无法经接口清除的（如无删除端点的留言），record_fact 记录精确位置与内容供站点管理员手动清理；
-6) 完成后 record_fact 汇总：已清除 N 项 / 待人工 M 项（含位置清单）。
-红线（逐条硬性执行）：
-- 只删「内容指纹精确匹配」的条目：先取列表，仅对内容包含源任务图谱里记录的本次 payload 原文
-  （script 语句/标记文字/文件名）的条目执行删除，按条目 ID 逐个删；
-- 禁止按范围/批量/通配删除（禁止 delete-all、按日期段、按用户全量）；
-- 列表里找不到指纹匹配的条目 = 不是我们留的，一律不动；
-- 拿不准是不是本次测试数据 → 不删，record_fact 记录待人工；
-- 上传的 webshell：只删源任务图谱里记录的具体文件路径。`, originID, target)
+Execution steps:
+1) Read the inherited source task graph: list all action nodes and facts — the webshell URLs deployed in this run, the files uploaded, the stored XSS payloads injected (the test strings left in comments/messages/profile fields) and the test accounts created — and turn them into a cleanup list;
+2) Verify each item on the list still exists on the target (GET the list page/detail page and search for payload fingerprints: script tags, alert(/prompt(/onerror=, and test marker text);
+3) Delete each item through the application's own interfaces (delete endpoints, edit-to-empty, unpublish content). This task runs in platform cleanup mode: delete operations are first reviewed by the AI judge and execute once the judge approves; if they land in the human approval queue, simply wait for the operator to approve, do not bypass it;
+4) If a webshell file is still live: run self-deletion through webshell_exec (delete its own file);
+5) Anything that cannot be removed through an interface (such as a comment with no delete endpoint): record_fact the exact location and content so the site administrator can clean it up manually;
+6) When done, summarize with record_fact: N items cleared / M items pending manual work (including the location list).
+Hard rules (each one is mandatory):
+- Only delete entries whose content fingerprint matches exactly: fetch the list first, and delete only entries whose content contains the verbatim payload text recorded in the source task graph for this run (script statements/marker text/file names), deleting them one by one by entry ID;
+- Never delete by range, in bulk, or by wildcard (no delete-all, no date-range deletes, no "all of a user's content");
+- If no entry in the list matches the fingerprint, it was not left by us — leave it alone;
+- If you are unsure whether something is data from this test -> do not delete it; record_fact it for manual follow-up;
+- For uploaded webshells: delete only the exact file paths recorded in the source task graph.`, originID, target)
 }
 
-// spawnCleanupTask 派生并启动清理任务；已存在则返回已有任务 id。
+// spawnCleanupTask derives and starts a cleanup task; if one already exists, returns its id.
 func (s *Server) spawnCleanupTask(originID int64, target string) (string, error) {
 	name := fmt.Sprintf("%s%d", cleanupTaskPrefix, originID)
 	var existing string
 	_ = s.m.PG().QueryRow(`SELECT id::text FROM tasks WHERE name=$1 ORDER BY id DESC LIMIT 1`, name).Scan(&existing)
 	if existing != "" {
-		return existing, nil // 幂等：重复点按钮不重复建任务
+		return existing, nil // idempotent: clicking the button again does not create another task
 	}
 	t, err := s.m.CreateTaskWithOptions(target, cleanupTaskGoal(originID, target),
 		db.TaskCreateOptions{Name: name, SourceTaskIDs: []int64{originID}})
@@ -60,47 +60,50 @@ func (s *Server) spawnCleanupTask(originID int64, target string) (string, error)
 		return "", err
 	}
 	s.launchTask(t, cleanupTaskGoal(originID, target), false)
-	log.Printf("[cleanup] 任务 #%d → 清理任务 #%s 已启动", originID, t.ID)
+	log.Printf("[cleanup] task #%d -> cleanup task #%s started", originID, t.ID)
 	return t.ID, nil
 }
 
-// ensureCleanupColumn 幂等迁移（schema.sql 不含此列——列由本功能自管）。
+// ensureCleanupColumn is an idempotent migration (schema.sql does not contain this column — this feature manages it itself).
 func (s *Server) ensureCleanupColumn() {
 	_, _ = s.m.PG().Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS cleanup_mode BOOLEAN NOT NULL DEFAULT false`)
 }
 
-// cleanupNow POST /api/tasks/{id}/cleanup —— 「清理痕迹」按钮后端。
+// cleanupNow POST /api/tasks/{id}/cleanup — the backend of the "Clean Up Traces" button.
 func (s *Server) cleanupNow(w http.ResponseWriter, r *http.Request) {
 	s.ensureCleanupColumn()
 	id := r.PathValue("id")
 	t, ok := s.m.Task(id)
 	if !ok || t == nil {
-		writeErr(w, 404, "任务不存在")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	target := t.Description
 	if target == "" {
-		writeErr(w, 400, "该任务没有可清理的目标地址")
+		writeErr(w, 400, "this task has no target address to clean up")
 		return
 	}
 	cid, err := s.spawnCleanupTask(parseI64(id), target)
 	if err != nil {
-		writeErr(w, 500, "创建清理任务失败: "+err.Error())
+		writeErr(w, 500, "failed to create cleanup task: "+err.Error())
 		return
 	}
-	writeJSON(w, 201, map[string]any{"cleanup_task_id": cid, "message": "清理任务已创建并开始执行"})
+	writeJSON(w, 201, map[string]any{"cleanup_task_id": cid, "message": "cleanup task created and execution started"})
 }
 
-// parseI64 小助手。
+// parseI64 is a small helper.
 func parseI64(s string) int64 {
 	var n int64
 	fmt.Sscan(s, &n)
 	return n
 }
 
-// cleanupFingerprintsOf 从清理任务目标里提取指纹（供裁判归属判定）。
-// 提取两类：①含"指纹"字样的行；②goal 中出现的独特内容片段（引号/尖括号包住的
-// payload 与 name=xxx 标记）。简单稳健，宁可多给候选由裁判自行匹配。
+// cleanupFingerprintsOf extracts fingerprints from a cleanup task's goal (for the judge's
+// attribution decision).
+// Two kinds are extracted: (1) lines mentioning "fingerprint"; (2) distinctive content
+// fragments found in the goal (payloads wrapped in quotes/angle brackets and name=xxx
+// markers). Deliberately simple and robust — better to hand the judge extra candidates and
+// let it match them itself.
 func (s *Server) cleanupFingerprintsOf(taskID int64) []string {
 	var goal string
 	_ = s.m.PG().QueryRow(`SELECT goal FROM tasks WHERE id=$1`, taskID).Scan(&goal)
@@ -122,7 +125,7 @@ func (s *Server) cleanupFingerprintsOf(taskID int64) []string {
 			add(l)
 		}
 	}
-	// name=xxx / body 含 xxx 标记与 <payload> 片段
+	// name=xxx / body markers and <payload> fragments
 	for _, m := range regexp.MustCompile(`name=([\w\-]+)`).FindAllStringSubmatch(goal, -1) {
 		add(m[1])
 	}

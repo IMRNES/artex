@@ -1,8 +1,9 @@
 package db
 
-// vulns.go — 漏洞中枢存储（移植自全链哨兵 vuln hub 的三表结构）。
-// 状态机：pending（代理提交，待操作员复核）→ confirmed / false_positive / fixed；
-// 每次状态变更写一条 vuln_notes 时间线；LLM 评审结果落在 review JSONB。
+// vulns.go — vulnerability hub storage (ported from the full-chain sentinel's vuln hub, three-table
+// layout). State machine: pending (submitted by the agent, awaiting operator review) → confirmed /
+// false_positive / fixed; every state change writes a vuln_notes timeline row; LLM review verdicts
+// land in the review JSONB.
 
 import (
 	"database/sql"
@@ -11,7 +12,7 @@ import (
 	"time"
 )
 
-// VulnStore 持久化漏洞中枢。
+// VulnStore persists the vulnerability hub.
 type VulnStore struct{ db *DB }
 
 // Vulns returns the vuln-hub store.
@@ -20,7 +21,7 @@ func (d *DB) Vulns() *VulnStore { return &VulnStore{db: d} }
 // Vulns returns the vuln-hub store bound to this asset store's DB.
 func (s *AssetStore) Vulns() *VulnStore { return &VulnStore{db: s.db} }
 
-// VulnEvidence 一条证据：命令+输出，或工作目录内文件。
+// VulnEvidence is one piece of evidence: a command plus output, or a file in the working directory.
 type VulnEvidence struct {
 	Kind    string `json:"kind"` // command / file
 	Command string `json:"command,omitempty"`
@@ -29,7 +30,7 @@ type VulnEvidence struct {
 	Note    string `json:"note,omitempty"`
 }
 
-// VulnNote 处理时间线一行。
+// VulnNote is one row of the handling timeline.
 type VulnNote struct {
 	At         time.Time `json:"at"`
 	Author     string    `json:"author"`
@@ -38,7 +39,7 @@ type VulnNote struct {
 	StatusTo   string    `json:"status_to,omitempty"`
 }
 
-// VulnReview LLM 评审员结论。State: queued/running/done/failed。
+// VulnReview is the LLM reviewer's verdict. State: queued/running/done/failed.
 type VulnReview struct {
 	State        string            `json:"state"`
 	Metrics      map[string]string `json:"metrics,omitempty"`      // av/ac/pr/ui/s/c/i/a
@@ -50,7 +51,7 @@ type VulnReview struct {
 	At           time.Time         `json:"at,omitempty"`
 }
 
-// Vuln 一条漏洞记录。
+// Vuln is one vulnerability record.
 type Vuln struct {
 	ID         int64          `json:"id"`
 	Label      string         `json:"label"`
@@ -79,7 +80,7 @@ type Vuln struct {
 	UpdatedAt  time.Time      `json:"updated_at"`
 }
 
-// VulnCreate 提交入参。
+// VulnCreate is the submission payload.
 type VulnCreate struct {
 	TaskID      int64
 	Source      string
@@ -94,19 +95,19 @@ type VulnCreate struct {
 	Evidence    []VulnEvidence
 }
 
-// VulnFilters 列表过滤。
+// VulnFilters filters the listing.
 type VulnFilters struct {
 	TaskID   int64
 	Status   string
 	Severity string
-	Target   string // 子串
-	Search   string // id/label/title/category/description 子串
+	Target   string // substring
+	Search   string // substring across id/label/title/category/description
 }
 
 const vulnCols = `id, label, number, task_id, source, title, severity, cvss, cvss_vector, status, target,
 category, platform, app_package, app_version, description, packet, repro, remediation, refs, review, created_at, updated_at`
 
-// VulnSeverityRank 排序用：数值越大越严重。
+// VulnSeverityRank is for sorting: a larger value is more severe.
 func VulnSeverityRank(s string) int {
 	switch s {
 	case "critical":
@@ -123,7 +124,7 @@ func VulnSeverityRank(s string) int {
 	return 0
 }
 
-// CreateVuln 落一条记录（review 初始 queued），证据随行写入。
+// CreateVuln inserts a record (review starts queued) with its evidence written alongside.
 func (s *VulnStore) CreateVuln(v VulnCreate) (*Vuln, error) {
 	var number int
 	if err := s.db.QueryRow(`SELECT COALESCE(MAX(number),0)+1 FROM vulns WHERE task_id=$1`, v.TaskID).Scan(&number); err != nil {
@@ -167,7 +168,7 @@ func pad4(n int) string {
 	return s[len(s)-4:]
 }
 
-// GetVuln 取完整记录（含证据与时间线）。
+// GetVuln fetches the full record (evidence and timeline included).
 func (s *VulnStore) GetVuln(id int64) (*Vuln, error) {
 	row := s.db.QueryRow(`SELECT `+vulnCols+` FROM vulns WHERE id=$1`, id)
 	v, err := scanVuln(row)
@@ -217,7 +218,7 @@ func scanVuln(row interface{ Scan(...any) error }) (*Vuln, error) {
 	return &v, nil
 }
 
-// ListVulns 按过滤条件列记录（不带 packet/证据/时间线，报告页再取详情）。
+// ListVulns lists records by filter (without packet/evidence/timeline; the report page fetches details).
 func (s *VulnStore) ListVulns(f VulnFilters) ([]*Vuln, error) {
 	q := `SELECT ` + strings.Replace(vulnCols, "packet, ", "'' AS packet, ", 1) + `
 FROM vulns WHERE 1=1`
@@ -260,7 +261,7 @@ FROM vulns WHERE 1=1`
 	return out, nil
 }
 
-// PickQueuedReviews 取待评审记录 id（评审循环轮询用）。
+// PickQueuedReviews returns ids awaiting review (polled by the review loop).
 func (s *VulnStore) PickQueuedReviews(limit int) ([]int64, error) {
 	rows, err := s.db.Query(`SELECT id FROM vulns WHERE review->>'state'='queued' ORDER BY id LIMIT $1`, limit)
 	if err != nil {
@@ -277,7 +278,7 @@ func (s *VulnStore) PickQueuedReviews(limit int) ([]int64, error) {
 	return out, nil
 }
 
-// SetVulnReview 写回评审结论（分数/向量/等级由调用方算好传入）。
+// SetVulnReview writes back a verdict (score/vector/severity computed by the caller).
 func (s *VulnStore) SetVulnReview(id int64, rev VulnReview, severity string, cvss float64, vector string) error {
 	b, _ := json.Marshal(rev)
 	_, err := s.db.Exec(`UPDATE vulns SET review=$2, severity=$3, cvss=$4, cvss_vector=$5 WHERE id=$1`,
@@ -285,7 +286,7 @@ func (s *VulnStore) SetVulnReview(id int64, rev VulnReview, severity string, cvs
 	return err
 }
 
-// MarkReviewRunning 抢占 queued→running（多实例防重复评审）。
+// MarkReviewRunning claims queued→running (prevents duplicate review across instances).
 func (s *VulnStore) MarkReviewRunning(id int64) bool {
 	tag, _ := json.Marshal(map[string]string{"state": "running"})
 	ct, err := s.db.Exec("UPDATE vulns SET review=$2 WHERE id=$1 AND review->>'state'='queued'", id, string(tag))
@@ -296,14 +297,14 @@ func (s *VulnStore) MarkReviewRunning(id int64) bool {
 	return n == 1
 }
 
-// RequeueReview 置回 queued（手动重评/失败重试）。
+// RequeueReview puts a record back to queued (manual re-review or retry after failure).
 func (s *VulnStore) RequeueReview(id int64) error {
 	tag, _ := json.Marshal(map[string]string{"state": "queued"})
 	_, err := s.db.Exec(`UPDATE vulns SET review=$2 WHERE id=$1`, id, string(tag))
 	return err
 }
 
-// PatchVulnStatus 状态迁移 + 时间线。
+// PatchVulnStatus transitions the state and writes the timeline.
 func (s *VulnStore) PatchVulnStatus(id int64, status, author, text string) error {
 	var from string
 	if err := s.db.QueryRow(`SELECT status FROM vulns WHERE id=$1`, id).Scan(&from); err != nil {
@@ -321,7 +322,7 @@ SELECT $1, COALESCE(MAX(seq),0)+1, $2, $3, $4, $5 FROM vuln_notes WHERE vuln_id=
 	return err
 }
 
-// AddVulnNote 追加时间线（不改状态）。
+// AddVulnNote appends a timeline row without changing state.
 func (s *VulnStore) AddVulnNote(id int64, author, text string) error {
 	_, err := s.db.Exec(`INSERT INTO vuln_notes (vuln_id, seq, author, text)
 SELECT $1, COALESCE(MAX(seq),0)+1, $2, $3 FROM vuln_notes WHERE vuln_id=$1`, id, author, text)

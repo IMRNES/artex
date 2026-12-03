@@ -16,19 +16,19 @@ import (
 	pgdb "github.com/Autumn-27/artex/db"
 )
 
-// POC 闭环 API：库 CRUD / 批量匹配 / nuclei 精确验证。
-// 验证通过 exec 调用宿主机 nuclei（未安装时明确报错，不伪造结论）。
+// POC closed-loop API: library CRUD / batch matching / precise nuclei verification.
+// Verification shells out to the host's nuclei (a clear error is returned when it is not installed; conclusions are never faked).
 
-// validateVerifyTarget 把 POC 验证目标限制在 http(s)。nuclei 会按任意 scheme 发起
-// 请求——file:// 直接读宿主机文件（自测漏洞 #2，file:///etc/passwd 实测可读），
-// gopher:// 等还能出网。内网/本机目标对渗透平台是合法用例，故只限协议不做地址黑名单。
+// validateVerifyTarget restricts POC verification targets to http(s). nuclei issues requests
+// under any scheme — file:// reads host files directly (self-test vulnerability #2, file:///etc/passwd is readable in practice),
+// and gopher:// etc. can even reach the network. Internal/localhost targets are legitimate for a pentest platform, so only the scheme is restricted, with no address blacklist.
 func validateVerifyTarget(raw string) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
-		return "target 必须是带主机的 URL（如 http://target:port）"
+		return "target must be a URL with a host (e.g. http://target:port)"
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return "target 仅支持 http/https（拒绝 file:// 等协议）"
+		return "target only supports http/https (file:// and other schemes are rejected)"
 	}
 	return ""
 }
@@ -45,7 +45,7 @@ func (s *Server) pocStore() *pgdb.PocStore {
 func (s *Server) pocList(w http.ResponseWriter, r *http.Request) {
 	ps := s.pocStore()
 	if ps == nil {
-		writeErr(w, 503, "数据库不可用")
+		writeErr(w, 503, "database unavailable")
 		return
 	}
 	pocs, err := ps.ListPocs()
@@ -63,7 +63,7 @@ func (s *Server) pocList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pocCreate(w http.ResponseWriter, r *http.Request) {
 	ps := s.pocStore()
 	if ps == nil {
-		writeErr(w, 503, "数据库不可用")
+		writeErr(w, 503, "database unavailable")
 		return
 	}
 	var body struct {
@@ -76,11 +76,11 @@ func (s *Server) pocCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, 400, "请求体非法")
+		writeErr(w, 400, "invalid request body")
 		return
 	}
 	if strings.TrimSpace(body.Title) == "" || strings.TrimSpace(body.Component) == "" {
-		writeErr(w, 422, "title 与 component 必填")
+		writeErr(w, 422, "title and component are required")
 		return
 	}
 	if body.Source != "ai" {
@@ -98,12 +98,12 @@ func (s *Server) pocCreate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pocUpdate(w http.ResponseWriter, r *http.Request) {
 	ps := s.pocStore()
 	if ps == nil {
-		writeErr(w, 503, "数据库不可用")
+		writeErr(w, 503, "database unavailable")
 		return
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
-		writeErr(w, 400, "非法 id")
+		writeErr(w, 400, "invalid id")
 		return
 	}
 	var body struct {
@@ -115,7 +115,7 @@ func (s *Server) pocUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, 400, "请求体非法")
+		writeErr(w, 400, "invalid request body")
 		return
 	}
 	p, err := ps.UpdatePoc(id, body.Title, body.Component, body.CVE, body.Severity, body.Template)
@@ -124,7 +124,7 @@ func (s *Server) pocUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p == nil {
-		writeErr(w, 404, "POC 不存在")
+		writeErr(w, 404, "POC not found")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"poc": p})
@@ -134,12 +134,12 @@ func (s *Server) pocUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pocDelete(w http.ResponseWriter, r *http.Request) {
 	ps := s.pocStore()
 	if ps == nil {
-		writeErr(w, 503, "数据库不可用")
+		writeErr(w, 503, "database unavailable")
 		return
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
-		writeErr(w, 400, "非法 id")
+		writeErr(w, 400, "invalid id")
 		return
 	}
 	if err := ps.DeletePoc(id); err != nil {
@@ -153,7 +153,7 @@ func (s *Server) pocDelete(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pocMatch(w http.ResponseWriter, r *http.Request) {
 	ps := s.pocStore()
 	if ps == nil {
-		writeErr(w, 503, "数据库不可用")
+		writeErr(w, 503, "database unavailable")
 		return
 	}
 	var body struct {
@@ -161,7 +161,7 @@ func (s *Server) pocMatch(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Assets) == 0 {
-		writeErr(w, 400, "assets 必填（[{target,component}]）")
+		writeErr(w, 400, "assets is required ([{target,component}])")
 		return
 	}
 	if len(body.Assets) > 2000 {
@@ -179,12 +179,12 @@ func (s *Server) pocMatch(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pocVerify(w http.ResponseWriter, r *http.Request) {
 	ps := s.pocStore()
 	if ps == nil {
-		writeErr(w, 503, "数据库不可用")
+		writeErr(w, 503, "database unavailable")
 		return
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
-		writeErr(w, 400, "非法 id")
+		writeErr(w, 400, "invalid id")
 		return
 	}
 	var body struct {
@@ -192,7 +192,7 @@ func (s *Server) pocVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Target) == "" {
-		writeErr(w, 400, "target 必填")
+		writeErr(w, 400, "target is required")
 		return
 	}
 	if msg := validateVerifyTarget(body.Target); msg != "" {
@@ -205,16 +205,16 @@ func (s *Server) pocVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p == nil {
-		writeErr(w, 404, "POC 不存在")
+		writeErr(w, 404, "POC not found")
 		return
 	}
 	if strings.TrimSpace(p.Template) == "" {
-		writeErr(w, 422, "POC 模板为空")
+		writeErr(w, 422, "POC template is empty")
 		return
 	}
 	nuclei, err := exec.LookPath("nuclei")
 	if err != nil {
-		writeErr(w, 503, "宿主机未安装 nuclei；请先安装（go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest）")
+		writeErr(w, 503, "nuclei is not installed on the host; install it first (go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest)")
 		return
 	}
 	tmp, err := os.CreateTemp("", "artex-poc-*.yaml")
@@ -240,7 +240,7 @@ func (s *Server) pocVerify(w http.ResponseWriter, r *http.Request) {
 
 	output := strings.TrimSpace(out.String())
 	if runErr != nil && output == "" {
-		msg := fmt.Sprintf("error: nuclei 运行失败: %v；stderr: %s", runErr, truncateStr(errBuf.String(), 500))
+		msg := fmt.Sprintf("error: nuclei run failed: %v; stderr: %s", runErr, truncateStr(errBuf.String(), 500))
 		_ = ps.RecordVerifyResult(id, body.Target, msg, false)
 		writeJSON(w, 200, map[string]any{"matched": false, "result": msg})
 		return

@@ -1,6 +1,6 @@
 package intercept
 
-// local_script_test.go — 脚本源码附带：路径提取 + BuildReviewInput 挂接 + 越界/截断。
+// local_script_test.go — script source attachment: path extraction + BuildReviewInput wiring + out-of-bounds/truncation.
 
 import (
 	"context"
@@ -23,13 +23,13 @@ func TestExtractScriptPath(t *testing.T) {
 		{"node --experimental-modules tool.js", "tool.js"},
 		{"env API=1 python3 a.py", "a.py"},
 		{"sudo python3 a.py", "a.py"},
-		{"python3 -c 'print(1)'", ""},                    // -c 内联代码不是文件
-		{"curl -s http://x/ | bash", ""},                 // 管道不算
-		{"python3", ""},                                  // 无脚本参数
-		{"echo python3 a.py", ""},                        // runner 不在首位
-		{"python3 -m http.server 8000", ""},            // -m 模块名不是文件
-		{"./custom-runner a.py", ""},                     // 自定义 runner 不识别
-		{"python3 'my script.py' --flag", "my script.py"}, // 引号包裹带空格
+		{"python3 -c 'print(1)'", ""},                    // -c inline code is not a file
+		{"curl -s http://x/ | bash", ""},                 // a pipe does not count
+		{"python3", ""},                                   // no script argument
+		{"echo python3 a.py", ""},                        // the runner is not first
+		{"python3 -m http.server 8000", ""},            // -m takes a module name, not a file
+		{"./custom-runner a.py", ""},                     // custom runners are not recognised
+		{"python3 'my script.py' --flag", "my script.py"}, // quoted, with a space
 	}
 	for _, c := range cases {
 		if got := ExtractScriptPath(c.cmd); got != c.want {
@@ -52,41 +52,41 @@ func TestAttachLocalScriptReadsContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if in.LocalScript == nil {
-		t.Fatal("LocalScript 未附带")
+		t.Fatal("LocalScript was not attached")
 	}
 	if in.LocalScript.ReadError != "" {
-		t.Fatalf("ReadError 应为空: %s", in.LocalScript.ReadError)
+		t.Fatalf("ReadError should be empty: %s", in.LocalScript.ReadError)
 	}
 	if !strings.Contains(in.LocalScript.Content, "urllib.request.urlopen") {
-		t.Errorf("脚本正文缺失: %q", in.LocalScript.Content)
+		t.Errorf("script body missing: %q", in.LocalScript.Content)
 	}
-	// 输入 JSON 里字段可见（裁判侧数据流）
+	// The field is visible in the serialised input (the reviewer-side data flow)
 	raw, _ := json.Marshal(in)
 	if !strings.Contains(string(raw), "local_script") {
-		t.Error("local_script 未进入序列化输入")
+		t.Error("local_script did not reach the serialised input")
 	}
 }
 
 func TestAttachLocalScriptOutsideWorkdir(t *testing.T) {
 	dir := t.TempDir()
 	ctx := WithReviewContext(context.Background(), dir, ReviewBackground{})
-	abs := filepath.Join(t.TempDir(), "evil.py") // 工作目录外
+	abs := filepath.Join(t.TempDir(), "evil.py") // outside the working directory
 	args, _ := json.Marshal(map[string]any{"command": "python3 " + abs})
 	in, err := BuildReviewInput(ctx, "Bash", args)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if in.LocalScript == nil || in.LocalScript.ReadError == "" {
-		t.Fatalf("越界路径应带 ReadError，got %+v", in.LocalScript)
+		t.Fatalf("an out-of-bounds path should carry a ReadError, got %+v", in.LocalScript)
 	}
-	if !strings.Contains(in.LocalScript.ReadError, "工作目录") {
-		t.Errorf("ReadError 应说明越界: %s", in.LocalScript.ReadError)
+	if !strings.Contains(in.LocalScript.ReadError, "working directory") {
+		t.Errorf("ReadError should explain the out-of-bounds path: %s", in.LocalScript.ReadError)
 	}
 }
 
 func TestAttachLocalScriptTruncatesHugeScript(t *testing.T) {
 	dir := t.TempDir()
-	big := strings.Repeat("x", 16<<10) + "os.system('rm -rf /')" // 关键破坏在尾部
+	big := strings.Repeat("x", 16<<10) + "os.system('rm -rf /')" // the destructive part sits at the end
 	if err := os.WriteFile(filepath.Join(dir, "big.py"), []byte(big), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -97,10 +97,10 @@ func TestAttachLocalScriptTruncatesHugeScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	if in.LocalScript == nil || !in.LocalScript.Truncated {
-		t.Fatalf("超长脚本应标记截断，got %+v", in.LocalScript)
+		t.Fatalf("an oversized script should be marked truncated, got %+v", in.LocalScript)
 	}
 	if !strings.Contains(in.LocalScript.Content, "rm -rf") {
-		t.Error("截断预览应保留尾部（头8K+尾4K），破坏语句在尾部却丢失")
+		t.Error("the truncated preview should keep the tail (8K head + 4K tail); the destructive statement was lost")
 	}
 }
 
@@ -113,6 +113,6 @@ func TestAttachLocalScriptNonBashIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 	if in.LocalScript != nil {
-		t.Error("非 Bash 工具不应附带 local_script")
+		t.Error("a non-Bash tool should not carry local_script")
 	}
 }

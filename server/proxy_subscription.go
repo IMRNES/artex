@@ -1,9 +1,9 @@
 package server
 
-// proxy_subscription.go — 出口代理订阅链接（移植思路自全链哨兵 subscription.ts）：
-// 订阅 URL 拉取（多为 base64 节点列表）→ 解析出 socks5/http/https 可用代理 →
-// 健康检查 → 轮换设置到全局出口代理。ss/vmess 等需本地转换的协议暂不直用，跳过。
-// 配置存 settings 键 global_proxy_subscription；未设置即整组功能静默。
+// proxy_subscription.go — egress proxy subscription links (approach ported from the full-chain Sentinel subscription.ts):
+// fetch the subscription URL (usually a base64 node list) → parse out usable socks5/http/https proxies → health check →
+// rotate the settings of the global egress proxy. Protocols needing local conversion such as ss/vmess are not used directly and are skipped.
+// The config lives in the settings key global_proxy_subscription; when unset the whole feature stays silent.
 
 import (
 	"context"
@@ -43,7 +43,7 @@ func (s *Server) proxySubSet(w http.ResponseWriter, r *http.Request) {
 	v := strings.TrimSpace(body.URL)
 	if v != "" {
 		if _, err := url.Parse(v); err != nil {
-			writeErr(w, 400, "订阅地址无效: "+err.Error())
+			writeErr(w, 400, "invalid subscription URL: "+err.Error())
 			return
 		}
 	}
@@ -51,12 +51,12 @@ func (s *Server) proxySubSet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	// 立即尝试刷新一次（异步，不阻塞配置保存）
+	// Try one refresh immediately (async, does not block saving the config)
 	go s.refreshProxySubscription()
 	writeJSON(w, 200, map[string]any{"ok": true, "url": v})
 }
 
-// GET /api/settings/proxy-subscription/check?url=... — 手动触发解析并返回可用节点（调试用）。
+// GET /api/settings/proxy-subscription/check?url=... — manually trigger parsing and return usable nodes (for debugging).
 func (s *Server) proxySubCheck(w http.ResponseWriter, r *http.Request) {
 	u := r.URL.Query().Get("url")
 	if u == "" {
@@ -65,22 +65,22 @@ func (s *Server) proxySubCheck(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if u == "" {
-		writeErr(w, 400, "未设置订阅地址")
+		writeErr(w, 400, "no subscription URL configured")
 		return
 	}
 	proxies, err := fetchProxySubscription(u)
 	if err != nil {
-		// 1952：错误原文（dial tcp 172.25.x.x:port: connection refused/i/o timeout
-		// 差异）构成内网端口探测预言机。API 只回分类信息，原文进服务端日志。
+		// 1952: the raw error text (differences like dial tcp 172.25.x.x:port: connection refused/i/o timeout) forms an internal
+		// port-scanning oracle. The API returns only a category; the raw text goes to the server log.
 		msg := err.Error()
 		if isNetworkDialError(err) {
-			log.Printf("[proxy-sub] check 拉取失败(%s): %v", u, err)
-			msg = "无法访问订阅地址（连接失败或超时）"
+			log.Printf("[proxy-sub] check fetch failed (%s): %v", u, err)
+			msg = "cannot reach the subscription URL (connection failed or timed out)"
 		}
 		writeJSON(w, 200, map[string]any{"error": msg})
 		return
 	}
-	// 并发健康检查（全部节点，最多 20 个避免刷爆）
+	// Concurrent health checks (all nodes, at most 20 to avoid flooding)
 	type checked struct {
 		Proxy string `json:"proxy"`
 		OK    bool   `json:"ok"`
@@ -106,8 +106,8 @@ var (
 	proxySubFetching bool
 )
 
-// refreshProxySubscription 拉取订阅 → 解析节点 → 健康检查 → 把最快的健康节点
-// 写入全局出口代理。由后台轮询与手动触发共同使用。
+// refreshProxySubscription fetches the subscription → parses nodes → health checks → writes the fastest healthy node
+// to the global egress proxy. Used by both the background poller and manual triggers.
 func (s *Server) refreshProxySubscription() {
 	u, ok, _ := s.m.PG().GetSetting(settingProxySubscription)
 	if !ok || strings.TrimSpace(u) == "" {
@@ -123,20 +123,20 @@ func (s *Server) refreshProxySubscription() {
 
 	proxies, err := fetchProxySubscription(u)
 	if err != nil {
-		log.Printf("[proxy-sub] 拉取订阅失败: %v", err)
+		log.Printf("[proxy-sub] failed to fetch subscription: %v", err)
 		proxySubMu.Lock()
 		proxySubFetching = false
 		proxySubMu.Unlock()
 		return
 	}
 	if len(proxies) == 0 {
-		log.Printf("[proxy-sub] 订阅无可用 socks5/http 节点")
+		log.Printf("[proxy-sub] subscription has no usable socks5/http nodes")
 		proxySubMu.Lock()
 		proxySubFetching = false
 		proxySubMu.Unlock()
 		return
 	}
-	// 顺序健康检查（前 8 个），选第一个健康节点
+	// Sequential health check (first 8), pick the first healthy node
 	picked := ""
 	for i, px := range proxies {
 		if i >= 8 {
@@ -151,17 +151,17 @@ func (s *Server) refreshProxySubscription() {
 	proxySubFetching = false
 	proxySubMu.Unlock()
 	if picked == "" {
-		log.Printf("[proxy-sub] 订阅节点均不健康，保持当前出口不变")
+		log.Printf("[proxy-sub] no healthy subscription nodes, keeping the current egress unchanged")
 		return
 	}
 	if err := s.m.SetGlobalProxy(picked); err != nil {
-		log.Printf("[proxy-sub] 写入全局代理失败: %v", err)
+		log.Printf("[proxy-sub] failed to write the global proxy: %v", err)
 		return
 	}
-	log.Printf("[proxy-sub] 全局出口代理已更新: %s", picked)
+	log.Printf("[proxy-sub] global egress proxy updated: %s", picked)
 }
 
-// StartProxySubscriptionLoop 订阅轮询：每 10 分钟刷新一次（幂等，进程内一份）。
+// StartProxySubscriptionLoop polls the subscription: refreshed every 10 minutes (idempotent, one per process).
 func (s *Server) StartProxySubscriptionLoop() {
 	go func() {
 		t := time.NewTicker(proxySubInterval)
@@ -177,13 +177,13 @@ func (s *Server) StartProxySubscriptionLoop() {
 	}()
 }
 
-// isNetworkDialError 判断错误是否携带网络层细节（dial/连接类）——这类原文不再回显。
+// isNetworkDialError reports whether the error carries network-layer detail (dial/connect kinds) — such raw text is no longer echoed.
 func isNetworkDialError(err error) bool {
 	if err == nil {
 		return false
 	}
 	if ue, ok := err.(interface{ Unwrap() error }); ok && ue.Unwrap() != nil {
-		return true // url.Error 包装的传输错误
+		return true // transport error wrapped by url.Error
 	}
 	s := err.Error()
 	return strings.Contains(s, "dial") || strings.Contains(s, "connect") ||
@@ -191,8 +191,8 @@ func isNetworkDialError(err error) bool {
 		strings.Contains(s, "lookup ") || strings.Contains(s, "no such host")
 }
 
-// fetchProxySubscription 拉取订阅链接并解析出 socks5/http/https 代理列表。
-// 兼容两种格式：纯文本节点列表 与 base64 编码节点列表。
+// fetchProxySubscription fetches the subscription link and parses out the socks5/http/https proxy list.
+// Two formats are supported: a plain-text node list and a base64-encoded node list.
 func fetchProxySubscription(subURL string) ([]string, error) {
 	client := &http.Client{Timeout: proxySubCheckTimeout}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, subURL, nil)
@@ -211,9 +211,9 @@ func fetchProxySubscription(subURL string) ([]string, error) {
 	}
 	text := strings.TrimSpace(string(body))
 	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") {
-		return nil, fmt.Errorf("订阅返回 JSON（可能是 clash 配置），暂只支持 base64/明文节点列表")
+		return nil, fmt.Errorf("subscription returned JSON (probably a clash config); only base64/plaintext node lists are supported for now")
 	}
-	// 先按 base64 尝试解码（机场订阅常见形态）
+	// First try decoding as base64 (the common form for airport subscriptions)
 	if !strings.Contains(text, "://") {
 		if dec, err := base64.StdEncoding.DecodeString(text); err == nil && strings.Contains(string(dec), "://") {
 			text = strings.TrimSpace(string(dec))
@@ -232,9 +232,9 @@ func fetchProxySubscription(subURL string) ([]string, error) {
 		if strings.HasPrefix(lower, "socks5://") || strings.HasPrefix(lower, "socks://") {
 			line = "socks5://" + strings.TrimPrefix(strings.TrimPrefix(line, "socks5://"), "socks://")
 		} else if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-			// 保留
+			// keep
 		} else {
-			continue // ss://、vmess://、trojan:// 等需本地转换的协议暂不支持
+			continue // ss://, vmess://, trojan:// and other protocols needing local conversion are not supported yet
 		}
 		if !seen[line] {
 			seen[line] = true
@@ -242,12 +242,12 @@ func fetchProxySubscription(subURL string) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("订阅中没有 socks5/http 代理节点")
+		return nil, fmt.Errorf("the subscription contains no socks5/http proxy nodes")
 	}
 	return out, nil
 }
 
-// proxyHealthCheck 通过代理访问一次 HTTP 端点，判断代理是否可用。
+// proxyHealthCheck requests an HTTP endpoint through the proxy once to decide whether the proxy is usable.
 func proxyHealthCheck(proxyURL string) (bool, int64) {
 	start := time.Now()
 	pu, err := url.Parse(proxyURL)

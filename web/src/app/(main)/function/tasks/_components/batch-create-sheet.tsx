@@ -1,6 +1,6 @@
 "use client";
 
-// batch-create-sheet.tsx — 批量创建任务（纯 HTML 覆盖层，零 Radix 依赖）
+// batch-create-sheet.tsx — batch task creation (plain HTML overlay, zero Radix dependencies)
 import React from "react";
 import Link from "next/link";
 import { LayersIcon, Loader2Icon, XIcon } from "lucide-react";
@@ -13,7 +13,7 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
   const [goalTemplate, setGoalTemplate] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState("");
-  // 创建成功后的任务 id 列表：结果面板直接给出可点链接（此前只显示条数且 1.5s 自动关）。
+  // Task ids from a successful create: the result panel renders clickable links (it used to show only a count and close after 1.5s).
   const [createdIds, setCreatedIds] = React.useState<number[]>([]);
 
   const urlCount = urls.split("\n").filter((u) => u.trim().startsWith("http")).length;
@@ -37,7 +37,7 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
           .filter((id: number | undefined): id is number => typeof id === "number");
         setCreatedIds(ids);
         setUrls("");
-        onCreated(); // 父级刷新任务列表；面板保持打开展示可点任务链接
+        onCreated(); // Parent refreshes the task list; the panel stays open to show clickable task links
       }
     } finally {
       setBusy(false);
@@ -52,7 +52,7 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
         className="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors hover:bg-muted/50"
       >
         <LayersIcon className="h-4 w-4" />
-        批量创建
+        Batch create
       </button>
     );
   }
@@ -62,8 +62,8 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
       <div className="w-full max-w-2xl rounded-lg border bg-background p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <div>
-            <h2 className="text-lg font-semibold">批量创建任务</h2>
-            <p className="text-sm text-muted-foreground">输入多个目标 URL，系统自动识别指纹并为每个目标创建独立任务。</p>
+            <h2 className="text-lg font-semibold">Batch create tasks</h2>
+            <p className="text-sm text-muted-foreground">Enter several target URLs; the system fingerprints each one and creates an independent task per target.</p>
           </div>
           <button type="button" onClick={() => setOpen(false)} className="rounded p-1 hover:bg-muted">
             <XIcon className="h-4 w-4" />
@@ -72,18 +72,18 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
 
         <div className="space-y-4">
           <div>
-            <label className="mb-1 block text-sm font-medium">批量名称</label>
+            <label className="mb-1 block text-sm font-medium">Batch name</label>
             <input
               type="text"
               className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm"
-              placeholder={"批量渗透（" + (urlCount || "N") + " 目标）"}
+              placeholder={"Batch pentest (" + (urlCount || "N") + " targets)"}
               value={batchName}
               onChange={(e) => setBatchName(e.target.value)}
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium">目标 URL（每行一个，最多 100 个）</label>
+            <label className="mb-1 block text-sm font-medium">Target URLs (one per line, up to 100)</label>
             <textarea
               className="min-h-32 w-full rounded-md border border-input bg-transparent p-2 font-mono text-xs"
               placeholder="http://target1.example.com&#10;http://target2.example.com:8080"
@@ -91,21 +91,21 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
               onChange={(e) => setUrls(e.target.value)}
             />
             <p className="mt-1 text-xs text-muted-foreground">
-              {urlCount > 0 ? urlCount + " 个有效 URL" : "输入以 http 开头的 URL"}
+              {urlCount > 0 ? urlCount + (urlCount === 1 ? " valid URL" : " valid URLs") : "Enter URLs starting with http"}
             </p>
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium">目标模板（可选）</label>
+            <label className="mb-1 block text-sm font-medium">Target template (optional)</label>
             <textarea
               className="min-h-24 w-full rounded-md border border-input bg-transparent p-2 font-mono text-xs"
-              placeholder="对目标 {URL} 进行渗透测试。指纹：{FINGERPRINT}"
+              placeholder="Penetration-test the target {URL}. Fingerprint: {FINGERPRINT}"
               value={goalTemplate}
               onChange={(e) => setGoalTemplate(e.target.value)}
             />
             <p className="mt-1 text-xs text-muted-foreground">
-              <code className="rounded bg-muted px-1">{"{URL}"}</code> 替换为目标地址，
-              <code className="rounded bg-muted px-1">{"{FINGERPRINT}"}</code> 替换为指纹结果
+              <code className="rounded bg-muted px-1">{"{URL}"}</code> is replaced with the target address,
+              <code className="rounded bg-muted px-1">{"{FINGERPRINT}"}</code> is replaced with the fingerprint result
             </p>
           </div>
 
@@ -128,7 +128,7 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
                     </Link>
                   ))}
                   <Button size="sm" variant="outline" className="ml-auto h-7" onClick={() => { setOpen(false); setCreatedIds([]); setResult(""); }}>
-                    关闭
+                    Close
                   </Button>
                 </div>
               )}
@@ -144,12 +144,12 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
             {busy ? (
               <>
                 <Loader2Icon className="h-4 w-4 animate-spin" />
-                创建中…（指纹识别 + 任务生成）
+                Creating… (fingerprinting + task generation)
               </>
             ) : (
               <>
                 <LayersIcon className="h-4 w-4" />
-                批量创建 {urlCount} 个任务
+                Batch create {urlCount} tasks
               </>
             )}
           </button>

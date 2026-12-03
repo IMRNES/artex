@@ -1,9 +1,10 @@
 package server
 
-// docx.go — 极简 OOXML .docx 生成器（专业渗透测试报告版）。
-// 无外部依赖：archive/zip + 手写 WordprocessingML。
-// 参照行业交付模板（绿盟/长亭类）：表格式封面、目录域、页眉密级、页脚页码、
-// 品牌色标题体系、等级配色漏洞小节、等比截图、代码框、汇总表。
+// docx.go — minimal OOXML .docx generator (professional penetration test report edition).
+// No external dependencies: archive/zip + hand-written WordprocessingML.
+// Follows industry delivery templates: tabular cover, TOC field, classification in the
+// header, page numbers in the footer, brand-colored heading system, severity-colored
+// vulnerability sections, proportional screenshots, code boxes, summary tables.
 
 import (
 	"archive/zip"
@@ -15,21 +16,23 @@ import (
 	"strings"
 )
 
-// 品牌色（报告体系）：主色墨绿 + 中性灰阶；等级色沿用行业惯例。
+// Brand colors (report system): primary dark green + neutral grays; severity colors follow industry convention.
 const (
-	docxBrandColor  = "006B54" // 主色：墨绿（标题/表头/横线）
-	docxInkColor    = "1A1A1A" // 正文近黑
-	docxGrayColor   = "595959" // 辅助灰（图注/页脚）
-	docxLineGray    = "C9D2D8" // 表格线
-	docxCodeBg      = "F6F8FA" // 代码框底
-	docxCodeBorder  = "D0D7DE" // 代码框边
-	docxMetaLabelBg = "EEF3F1" // 封面信息栏标签底
+	docxBrandColor  = "006B54" // primary: dark green (headings/table headers/rules)
+	docxInkColor    = "1A1A1A" // near-black body text
+	docxGrayColor   = "595959" // auxiliary gray (captions/footer)
+	docxLineGray    = "C9D2D8" // table rules
+	docxCodeBg      = "F6F8FA" // code box background
+	docxCodeBorder  = "D0D7DE" // code box border
+	docxMetaLabelBg = "EEF3F1" // cover info table label background
 )
 
-// 等级色（漏洞标题【】、汇总表等级列）。
+// Severity colors (bracketed vulnerability heading labels, severity column of summary tables).
 var sevColor = map[string]string{
-	"严重": "B30000", "高": "E02E2E", "中": "E8890C", "低": "2E7CD6", "信息": "808080",
 	"critical": "B30000", "high": "E02E2E", "medium": "E8890C", "low": "2E7CD6", "info": "808080",
+	// Legacy aliases: reports generated before the UI moved to English stored severity labels
+	// in the source language, and re-rendering those records must still colour them.
+	"严重": "B30000", "高": "E02E2E", "中": "E8890C", "低": "2E7CD6", "信息": "808080",
 }
 
 func sevColorOf(label string) string {
@@ -39,14 +42,14 @@ func sevColorOf(label string) string {
 	return docxInkColor
 }
 
-// Docx 是一个正在构建的 Word 文档。
+// Docx is a Word document under construction.
 type Docx struct {
 	body   strings.Builder
-	images []docxImage // 待嵌入的图片
-	header string      // 每页页眉右侧文字（密级标识等）；空=默认内部资料
+	images []docxImage // images pending embedding
+	header string      // right-side text of each page header (classification marking etc.); empty = default classification
 }
 
-// SetHeader 设置每页页眉右侧文字（密级标识）。左侧固定为报告名。
+// SetHeader sets the right-side text of each page header (classification marking). The left side is fixed to the report name.
 func (d *Docx) SetHeader(text string) *Docx {
 	d.header = strings.TrimSpace(text)
 	return d
@@ -58,10 +61,10 @@ type docxImage struct {
 	bytes []byte
 }
 
-// NewDocx 创建空文档（A4 纵向）。
+// NewDocx creates an empty document (A4 portrait).
 func NewDocx() *Docx { return &Docx{} }
 
-// ---------- 低层 run 工具 ----------
+// ---------- low-level run helpers ----------
 
 func runText(text, color string, bold bool, szHalf int, fontEast string) string {
 	rPr := `<w:rPr>`
@@ -81,18 +84,18 @@ func runText(text, color string, bold bool, szHalf int, fontEast string) string 
 	return fmt.Sprintf(`<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>`, rPr, xmlEscape(text))
 }
 
-// ---------- 结构元素 ----------
+// ---------- structural elements ----------
 
-// CoverPage 专业封面：系统名 + 报告类型大标题 + 信息栏 + 底部版权。
+// CoverPage professional cover: system name + large report-type title + info table + bottom copyright.
 func (d *Docx) CoverPage(sysName, docType string, meta [][2]string, copyright string) *Docx {
 	for i := 0; i < 5; i++ {
 		d.body.WriteString(`<w:p/>`)
 	}
 	d.body.WriteString(`<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="240"/></w:pPr>`)
-	d.body.WriteString(runText(sysName, "333333", false, 52, "黑体"))
+	d.body.WriteString(runText(sysName, "333333", false, 52, "SimHei"))
 	d.body.WriteString(`</w:p>`)
 	d.body.WriteString(`<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="120"/></w:pPr>`)
-	d.body.WriteString(runText(docType, docxBrandColor, true, 88, "黑体"))
+	d.body.WriteString(runText(docType, docxBrandColor, true, 88, "SimHei"))
 	d.body.WriteString(`</w:p>`)
 	d.body.WriteString(`<w:p><w:pPr><w:jc w:val="center"/></w:pPr>`)
 	d.body.WriteString(runText("Penetration Test Report", docxGrayColor, false, 21, ""))
@@ -109,9 +112,9 @@ func (d *Docx) CoverPage(sysName, docType string, meta [][2]string, copyright st
 		for _, kv := range meta {
 			d.body.WriteString(`<w:tr><w:trPr><w:cantSplit/></w:trPr>`)
 			d.body.WriteString(fmt.Sprintf(`<w:tc><w:tcPr><w:tcW w:w="2200" w:type="dxa"/><w:shd w:val="clear" w:fill="%s"/></w:tcPr><w:p><w:pPr><w:spacing w:before="60" w:after="60"/></w:pPr>%s</w:p></w:tc>`,
-				docxMetaLabelBg, runText("■ "+kv[0], docxInkColor, true, 21, "宋体")))
+				docxMetaLabelBg, runText("■ "+kv[0], docxInkColor, true, 21, "SimSun")))
 			d.body.WriteString(fmt.Sprintf(`<w:tc><w:tcPr><w:tcW w:w="3680" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:before="60" w:after="60"/></w:pPr>%s</w:p></w:tc>`,
-				runText(kv[1], docxInkColor, false, 21, "宋体")))
+				runText(kv[1], docxInkColor, false, 21, "SimSun")))
 			d.body.WriteString(`</w:tr>`)
 		}
 		d.body.WriteString(`</w:tbl>`)
@@ -121,28 +124,28 @@ func (d *Docx) CoverPage(sysName, docType string, meta [][2]string, copyright st
 	}
 	if copyright != "" {
 		d.body.WriteString(`<w:p><w:pPr><w:jc w:val="center"/></w:pPr>`)
-		d.body.WriteString(runText(copyright, docxGrayColor, false, 18, "宋体"))
+		d.body.WriteString(runText(copyright, docxGrayColor, false, 18, "SimSun"))
 		d.body.WriteString(`</w:p>`)
 	}
 	d.PageBreak()
 	return d
 }
 
-// TOCPage 目录页：目录域（打开文档后 Word 提示更新域生成页码）。
+// TOCPage table of contents page: TOC field (Word prompts to update fields and generate page numbers after opening).
 func (d *Docx) TOCPage() *Docx {
 	d.body.WriteString(`<w:p><w:pPr><w:spacing w:before="120" w:after="240"/></w:pPr>`)
-	d.body.WriteString(runText("目  录", docxBrandColor, true, 32, "黑体"))
+	d.body.WriteString(runText("Table of Contents", docxBrandColor, true, 32, "SimHei"))
 	d.body.WriteString(`</w:p>`)
 	d.body.WriteString(`<w:p><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>`)
 	d.body.WriteString(`<w:r><w:instrText xml:space="preserve"> TOC \o "1-2" \h \z \u </w:instrText></w:r>`)
 	d.body.WriteString(`<w:r><w:fldChar w:fldCharType="separate"/></w:r>`)
-	d.body.WriteString(runText("（目录为域：打开文档后按提示更新域，或全选后按 F9，即可生成带页码的目录）", docxGrayColor, false, 18, "宋体"))
+	d.body.WriteString(runText("(The TOC is a field: update fields when prompted after opening, or select all and press F9, to generate a TOC with page numbers.)", docxGrayColor, false, 18, "SimSun"))
 	d.body.WriteString(`<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>`)
 	d.PageBreak()
 	return d
 }
 
-// Heading 添加标题（level 1-4，品牌色样式；进目录大纲）。
+// Heading adds a heading (level 1-4, brand-color style; enters the TOC outline).
 func (d *Docx) Heading(level int, text string) *Docx {
 	style := fmt.Sprintf("Heading%d", level)
 	d.body.WriteString(fmt.Sprintf(
@@ -151,17 +154,17 @@ func (d *Docx) Heading(level int, text string) *Docx {
 	return d
 }
 
-// VulnHeading 漏洞小节标题：编号 + 等级色【】+ 名称（Heading2 样式，进目录）。
+// VulnHeading vulnerability section heading: number + severity-colored brackets + name (Heading2 style, enters the TOC).
 func (d *Docx) VulnHeading(numIdx int, sev, title string) *Docx {
 	d.body.WriteString(`<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr>`)
 	d.body.WriteString(runText(fmt.Sprintf("3.%d ", numIdx), "", true, 0, ""))
-	d.body.WriteString(runText(fmt.Sprintf("【%s】", sev), sevColorOf(sev), true, 0, ""))
+	d.body.WriteString(runText(fmt.Sprintf("[%s]", sev), sevColorOf(sev), true, 0, ""))
 	d.body.WriteString(runText(title, "", true, 0, ""))
 	d.body.WriteString(`</w:p>`)
 	return d
 }
 
-// Paragraph 添加正文段落（支持 **加粗** 内联标记；两端对齐 1.3 倍行距）。
+// Paragraph adds a body paragraph (supports inline **bold** markup; justified, 1.3 line spacing).
 func (d *Docx) Paragraph(text string) *Docx {
 	d.body.WriteString(`<w:p><w:pPr><w:jc w:val="both"/><w:spacing w:line="312" w:lineRule="auto"/></w:pPr>`)
 	d.body.WriteString(runsFromMarkdown(text))
@@ -169,14 +172,14 @@ func (d *Docx) Paragraph(text string) *Docx {
 	return d
 }
 
-// GoalLine 目标/范围文本行：编号行（1) 2)…、①、-、•）加左缩进；长 token 场景
-// 用左对齐（jc both 会把无空格断行的长串撑得字距极大）。
+// GoalLine goal/scope text line: numbered lines (1) 2)…, ①, -, •) get a left indent; for
+// long-token cases use left alignment (jc both stretches long unbroken strings to huge tracking).
 func (d *Docx) GoalLine(text string) *Docx {
 	indent := ""
 	if r := []rune(text); len(r) > 1 {
 		c, c2 := r[0], r[1]
 		numbered := (c >= '0' && c <= '9' && (c2 == ')' || c2 == '.' || c2 == '、'))
-		bullet := c == '-' || c == '•' || c == '①' || c == '·' // -、•、①、· 类要点符
+		bullet := c == '-' || c == '•' || c == '①' || c == '·' // bullet markers such as -, •, ①, ·
 		if numbered || bullet {
 			indent = `<w:ind w:left="360"/>`
 		}
@@ -187,25 +190,25 @@ func (d *Docx) GoalLine(text string) *Docx {
 	return d
 }
 
-// FieldLine 字段行：加粗深色标签 + 常规内容（「漏洞描述： xxx」）。
+// FieldLine field line: bold dark label + regular content ("Vulnerability description: xxx").
 func (d *Docx) FieldLine(label, text string) *Docx {
 	d.body.WriteString(`<w:p><w:pPr><w:spacing w:before="160" w:after="80" w:line="312" w:lineRule="auto"/><w:keepNext/></w:pPr>`)
-	d.body.WriteString(runText(label, "262626", true, 24, "宋体"))
+	d.body.WriteString(runText(label, "262626", true, 24, "SimSun"))
 	if text != "" {
-		d.body.WriteString(runText(text, docxInkColor, false, 24, "宋体"))
+		d.body.WriteString(runText(text, docxInkColor, false, 24, "SimSun"))
 	}
 	d.body.WriteString(`</w:p>`)
 	return d
 }
 
-// CodeBlock 报文/代码框：单元格表格，灰底细边框，Consolas 8.5pt。
+// CodeBlock message/code box: single-cell table, gray background with thin border, Consolas 8.5pt.
 func (d *Docx) CodeBlock(text string) *Docx {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if len(lines) == 0 {
 		return d
 	}
 	if len(lines) > 400 {
-		lines = append(lines[:400], "…（内容过长已截断）")
+		lines = append(lines[:400], "…(content too long, truncated)")
 	}
 	d.body.WriteString(`<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>`)
 	for _, edge := range []string{"top", "left", "bottom", "right"} {
@@ -218,21 +221,21 @@ func (d *Docx) CodeBlock(text string) *Docx {
 			ln = " "
 		}
 		d.body.WriteString(fmt.Sprintf(
-			`<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="宋体"/><w:sz w:val="17"/></w:rPr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="宋体"/><w:sz w:val="17"/></w:rPr><w:t xml:space="preserve">%s</w:t></w:r></w:p>`,
+			`<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="SimSun"/><w:sz w:val="17"/></w:rPr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="SimSun"/><w:sz w:val="17"/></w:rPr><w:t xml:space="preserve">%s</w:t></w:r></w:p>`,
 			xmlEscape(ln)))
 	}
 	d.body.WriteString(`</w:tc></w:tr></w:tbl><w:p><w:pPr><w:spacing w:after="0"/></w:pPr></w:p>`)
 	return d
 }
 
-// CellSpec 富单元格（汇总表用：等级配色等）。
+// CellSpec rich cell (for summary tables: severity coloring etc.).
 type CellSpec struct {
 	Text  string
 	Color string
 	Bold  bool
 }
 
-// Table 标准表格：品牌色表头（白字）+ 细灰线。
+// Table standard table: brand-colored header row (white text) + thin gray rules.
 func (d *Docx) Table(headers []string, rows [][]string) *Docx {
 	rich := make([][]CellSpec, 0, len(rows))
 	for _, r := range rows {
@@ -245,7 +248,7 @@ func (d *Docx) Table(headers []string, rows [][]string) *Docx {
 	return d.TableRich(headers, rich)
 }
 
-// TableRich 富单元格表格（支持单元格配色/加粗）。
+// TableRich rich-cell table (supports per-cell color/bold).
 func (d *Docx) TableRich(headers []string, rows [][]CellSpec) *Docx {
 	d.body.WriteString(`<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>`)
 	for _, edge := range []string{"top", "left", "bottom", "right", "insideH", "insideV"} {
@@ -266,7 +269,7 @@ func (d *Docx) TableRich(headers []string, rows [][]CellSpec) *Docx {
 	for _, h := range headers {
 		d.body.WriteString(fmt.Sprintf(
 			`<w:tc><w:tcPr><w:shd w:val="clear" w:fill="%s"/></w:tcPr><w:p><w:pPr><w:spacing w:before="20" w:after="20"/></w:pPr>%s</w:p></w:tc>`,
-			docxBrandColor, runText(h, "FFFFFF", true, 21, "黑体")))
+			docxBrandColor, runText(h, "FFFFFF", true, 21, "SimHei")))
 	}
 	d.body.WriteString(`</w:tr>`)
 	for _, row := range rows {
@@ -274,7 +277,7 @@ func (d *Docx) TableRich(headers []string, rows [][]CellSpec) *Docx {
 		for _, cell := range row {
 			d.body.WriteString(fmt.Sprintf(
 				`<w:tc><w:p><w:pPr><w:spacing w:before="20" w:after="20"/></w:pPr>%s</w:p></w:tc>`,
-				runText(cell.Text, cell.Color, cell.Bold, 21, "宋体")))
+				runText(cell.Text, cell.Color, cell.Bold, 21, "SimSun")))
 		}
 		d.body.WriteString(`</w:tr>`)
 	}
@@ -282,13 +285,13 @@ func (d *Docx) TableRich(headers []string, rows [][]CellSpec) *Docx {
 	return d
 }
 
-// HRule 品牌色粗分隔线（Heading1 样式已自带底线，此方法供额外分隔用）。
+// HRule thick brand-colored separator rule (the Heading1 style already has a bottom rule; this is for extra separators).
 func (d *Docx) HRule() *Docx {
 	d.body.WriteString(fmt.Sprintf(`<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="12" w:space="2" w:color="%s"/></w:pBdr><w:spacing w:after="120"/></w:pPr></w:p>`, docxBrandColor))
 	return d
 }
 
-// pngSize 解析 PNG IHDR 真实宽高（等比缩放用）。
+// pngSize reads the real width/height from the PNG IHDR (used for proportional scaling).
 func pngSize(b []byte) (int, int) {
 	if len(b) < 24 || string(b[1:4]) != "PNG" {
 		return 0, 0
@@ -296,7 +299,7 @@ func pngSize(b []byte) (int, int) {
 	return int(binary.BigEndian.Uint32(b[16:20])), int(binary.BigEndian.Uint32(b[20:24]))
 }
 
-// Image 嵌入 PNG 截图（按 IHDR 等比缩放至页宽内，居中 + 图注）。
+// Image embeds a PNG screenshot (scaled proportionally to fit page width per IHDR, centered + caption).
 func (d *Docx) Image(path string, caption string) *Docx {
 	b, err := os.ReadFile(path)
 	if err != nil || len(b) < 100 {
@@ -327,21 +330,21 @@ func (d *Docx) Image(path string, caption string) *Docx {
 		wEMU, hEMU, idx, idx, idx, idx, img.rID, wEMU, hEMU))
 	if caption != "" {
 		d.body.WriteString(`<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="120"/></w:pPr>`)
-		d.body.WriteString(runText("▲ "+caption, docxGrayColor, false, 18, "宋体"))
+		d.body.WriteString(runText("▲ "+caption, docxGrayColor, false, 18, "SimSun"))
 		d.body.WriteString(`</w:p>`)
 	}
 	return d
 }
 
-// PageBreak 插入分页符。
+// PageBreak inserts a page break.
 func (d *Docx) PageBreak() *Docx {
 	d.body.WriteString(`<w:p><w:r><w:br w:type="page"/></w:r></w:p>`)
 	return d
 }
 
-// ---------- 打包 ----------
+// ---------- packaging ----------
 
-// Build 生成 .docx 字节流。
+// Build produces the .docx byte stream.
 func (d *Docx) Build() ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -393,37 +396,37 @@ func (d *Docx) Build() ([]byte, error) {
 		}
 	}
 
-	// styles.xml — 行业交付样式：正文 宋体/TNR 12pt 1.3 倍行距；标题黑体品牌色（H1 带色底线）。
+	// styles.xml — industry delivery styles: body 12pt 1.3 line spacing; headings in brand color (H1 with a colored bottom rule).
 	styles := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:docDefaults>
-    <w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="宋体" w:cs="Times New Roman"/><w:color w:val="%s"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:rPrDefault>
+    <w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun" w:cs="Times New Roman"/><w:color w:val="%s"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:rPrDefault>
     <w:pPrDefault><w:pPr><w:spacing w:line="312" w:lineRule="auto"/></w:pPr></w:pPrDefault>
   </w:docDefaults>
-  <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:pPr><w:jc w:val="center"/><w:spacing w:before="240" w:after="240"/></w:pPr><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="黑体"/><w:b/><w:sz w:val="52"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:keepNext/><w:outlineLvl w:val="0"/><w:pBdr><w:bottom w:val="single" w:sz="12" w:space="2" w:color="%s"/></w:pBdr><w:spacing w:before="360" w:after="200"/></w:pPr><w:rPr><w:rFonts w:eastAsia="黑体" w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:b/><w:color w:val="%s"/><w:sz w:val="32"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:pPr><w:keepNext/><w:outlineLvl w:val="1"/><w:spacing w:before="300" w:after="140"/></w:pPr><w:rPr><w:rFonts w:eastAsia="黑体" w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:b/><w:color w:val="%s"/><w:sz w:val="28"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:pPr><w:keepNext/><w:outlineLvl w:val="2"/><w:spacing w:before="220" w:after="100"/></w:pPr><w:rPr><w:rFonts w:eastAsia="黑体" w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:b/><w:sz w:val="24"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading4"><w:name w:val="heading 4"/><w:pPr><w:outlineLvl w:val="3"/></w:pPr><w:rPr><w:rFonts w:eastAsia="宋体"/><w:b/><w:sz w:val="24"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:pPr><w:jc w:val="center"/><w:spacing w:before="240" w:after="240"/></w:pPr><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimHei"/><w:b/><w:sz w:val="52"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:keepNext/><w:outlineLvl w:val="0"/><w:pBdr><w:bottom w:val="single" w:sz="12" w:space="2" w:color="%s"/></w:pBdr><w:spacing w:before="360" w:after="200"/></w:pPr><w:rPr><w:rFonts w:eastAsia="SimHei" w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:b/><w:color w:val="%s"/><w:sz w:val="32"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:pPr><w:keepNext/><w:outlineLvl w:val="1"/><w:spacing w:before="300" w:after="140"/></w:pPr><w:rPr><w:rFonts w:eastAsia="SimHei" w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:b/><w:color w:val="%s"/><w:sz w:val="28"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:pPr><w:keepNext/><w:outlineLvl w:val="2"/><w:spacing w:before="220" w:after="100"/></w:pPr><w:rPr><w:rFonts w:eastAsia="SimHei" w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:b/><w:sz w:val="24"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading4"><w:name w:val="heading 4"/><w:pPr><w:outlineLvl w:val="3"/></w:pPr><w:rPr><w:rFonts w:eastAsia="SimSun"/><w:b/><w:sz w:val="24"/></w:rPr></w:style>
   <w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/></w:style>
 </w:styles>`, docxInkColor, docxBrandColor, docxBrandColor, docxBrandColor)
 	if err := writeZipEntry(zw, "word/styles.xml", styles); err != nil {
 		return nil, err
 	}
 
-	// header1.xml — 左：报告名；右：密级；底部品牌色细线。
+	// header1.xml — left: report name; right: classification; brand-colored thin rule at the bottom.
 	hdrRight := d.header
 	if hdrRight == "" {
-		hdrRight = "内部资料"
+		hdrRight = "Internal"
 	}
-	if strings.Contains(hdrRight, "★") == false && hdrRight != "内部资料" && hdrRight != "公开" {
+	if strings.Contains(hdrRight, "★") == false && hdrRight != "Internal" && hdrRight != "Public" {
 		hdrRight += " ★"
 	}
 	hdr := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="2" w:color="%s"/></w:pBdr><w:tabs><w:tab w:val="right" w:pos="9062"/></w:tabs></w:pPr>
-    <w:r><w:rPr><w:sz w:val="18"/><w:color w:val="%s"/><w:rFonts w:eastAsia="宋体"/></w:rPr><w:t xml:space="preserve">FORANG 渗透测试报告</w:t></w:r>
-    <w:r><w:rPr><w:sz w:val="18"/><w:color w:val="%s"/><w:rFonts w:eastAsia="宋体"/></w:rPr><w:tab/><w:t xml:space="preserve">%s</w:t></w:r>
+    <w:r><w:rPr><w:sz w:val="18"/><w:color w:val="%s"/><w:rFonts w:eastAsia="SimSun"/></w:rPr><w:t xml:space="preserve">FORANG Penetration Test Report</w:t></w:r>
+    <w:r><w:rPr><w:sz w:val="18"/><w:color w:val="%s"/><w:rFonts w:eastAsia="SimSun"/></w:rPr><w:tab/><w:t xml:space="preserve">%s</w:t></w:r>
   </w:p>
 </w:hdr>`, docxBrandColor, docxGrayColor, docxGrayColor, xmlEscape(hdrRight))
 	if err := writeZipEntry(zw, "word/header1.xml", hdr); err != nil {
@@ -439,11 +442,11 @@ func (d *Docx) Build() ([]byte, error) {
 	ftr := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:p><w:pPr><w:jc w:val="center"/><w:pBdr><w:top w:val="single" w:sz="4" w:space="2" w:color="C9D2D8"/></w:pBdr></w:pPr>
-    <w:r><w:rPr><w:sz w:val="18"/><w:color w:val="595959"/><w:rFonts w:eastAsia="宋体"/></w:rPr><w:t xml:space="preserve">第 </w:t></w:r>
+    <w:r><w:rPr><w:sz w:val="18"/><w:color w:val="595959"/><w:rFonts w:eastAsia="SimSun"/></w:rPr><w:t xml:space="preserve">Page </w:t></w:r>
     <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>
-    <w:r><w:rPr><w:sz w:val="18"/><w:color w:val="595959"/><w:rFonts w:eastAsia="宋体"/></w:rPr><w:t xml:space="preserve"> 页 / 共 </w:t></w:r>
+    <w:r><w:rPr><w:sz w:val="18"/><w:color w:val="595959"/><w:rFonts w:eastAsia="SimSun"/></w:rPr><w:t xml:space="preserve"> of </w:t></w:r>
     <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>
-    <w:r><w:rPr><w:sz w:val="18"/><w:color w:val="595959"/><w:rFonts w:eastAsia="宋体"/></w:rPr><w:t xml:space="preserve"> 页</w:t></w:r>
+    <w:r><w:rPr><w:sz w:val="18"/><w:color w:val="595959"/><w:rFonts w:eastAsia="SimSun"/></w:rPr><w:t xml:space="preserve"> pages</w:t></w:r>
   </w:p>
 </w:ftr>`
 	if err := writeZipEntry(zw, "word/footer1.xml", ftr); err != nil {
@@ -490,7 +493,7 @@ func xmlEscape(s string) string {
 	return r.Replace(s)
 }
 
-// runsFromMarkdown 把 **bold** 标记转成 OOXML run 序列（继承默认字体）。
+// runsFromMarkdown converts **bold** markup into an OOXML run sequence (inheriting the default font).
 func runsFromMarkdown(text string) string {
 	parts := strings.Split(text, "**")
 	var sb strings.Builder

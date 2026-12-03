@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-// C2 Command（Classic）— Embedded github-C2-style console (powered by the goc2 adapter).
+// C2 Command (Classic) — embedded github-C2-style console, powered by the goc2 adapter.
 // The top bar includes the React Payload Generator (with callback address override, 9 platform formats, and an evasion loader)—
 // Classic its own builder panel is a reference-project shell (backend stub); the usable generator is the React version.
 import { TerminalIcon, PackageIcon, XIcon } from "lucide-react";

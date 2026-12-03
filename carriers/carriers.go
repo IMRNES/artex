@@ -1,9 +1,10 @@
 // Package carriers implements pure-Go analysis of multi-carrier artifacts
 // (WeChat mini-program wxapkg / Android APK / iOS IPA / HAR traffic).
 //
-// 移植自 AI-PENTEST 平台的 carrier_parsers.py：载体只是入口，真正要打的
-// 是它背后的后端。解析不执行任何上传内容、不发起网络请求；产物是
-// 结构化的域名 / API 端点 / 硬编码凭据 / 风险提示，供资产图与 agent 探索复用。
+// Ported from AI-PENTEST's carrier_parsers.py: the carrier is only the entry point; the real
+// target is the backend behind it. Parsing executes nothing and makes no network requests; the
+// output is structured domains / API endpoints / hardcoded credentials / risk hints, reused by
+// the asset graph and agent exploration.
 package carriers
 
 import (
@@ -260,20 +261,20 @@ func ParseWxapkg(path string) (*Analysis, error) {
 		return nil, err
 	}
 	if len(data) > MaxArtifactBytes {
-		return nil, fmt.Errorf("小程序包超过 %dMB 上限", MaxArtifactBytes>>20)
+		return nil, fmt.Errorf("mini-program bundle exceeds the %dMB limit", MaxArtifactBytes>>20)
 	}
 	if len(data) < 18 {
-		return nil, fmt.Errorf("文件过小，不是有效 wxapkg")
+		return nil, fmt.Errorf("file too small to be a valid wxapkg")
 	}
 	if bytes.HasPrefix(data, []byte("V1MMWX")) || bytes.HasPrefix(data, []byte("v1mmwx")) {
-		return nil, fmt.Errorf("检测到加密的 wxapkg（V1MMWX），需运行时抓包(HAR)或先解密")
+		return nil, fmt.Errorf("encrypted wxapkg detected (V1MMWX); capture at runtime (HAR) or decrypt it first")
 	}
 	if data[0] != 0xBE {
-		return nil, fmt.Errorf("wxapkg 头标记错误: 0x%02x", data[0])
+		return nil, fmt.Errorf("bad wxapkg header magic: 0x%02x", data[0])
 	}
 	count := int(binary.BigEndian.Uint32(data[14:18]))
 	if count <= 0 || count > 200000 {
-		return nil, fmt.Errorf("wxapkg 文件数异常: %d", count)
+		return nil, fmt.Errorf("implausible wxapkg file count: %d", count)
 	}
 	a := &Analysis{Carrier: "miniprogram", Format: "wxapkg",
 		Domains: []string{}, Endpoints: []Endpoint{}, Secrets: []Secret{}, RiskHints: []string{}}
@@ -307,13 +308,13 @@ func ParseWxapkg(path string) (*Analysis, error) {
 	return a, nil
 }
 
-// ParseMiniSourceZip 分析反编译后的小程序源码包（unveilr / wxappUnpacker 等工具
-// 的产物，zip 内是 app.json/pages/*.js/.wxml 等明文源码）。逐文件走与 wxapkg
-// 相同的文本分析管线（domains/endpoints/secrets/app.json 页面）。
+// ParseMiniSourceZip analyses a decompiled mini-program source bundle (output of tools such as
+// unveilr / wxappUnpacker; the zip holds plaintext app.json/pages/*.js/.wxml). Each file runs
+// through the same text-analysis pipeline as wxapkg (domains/endpoints/secrets/app.json pages).
 func ParseMiniSourceZip(path string) (*Analysis, error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
-		return nil, fmt.Errorf("不是合法的 zip 包: %w", err)
+		return nil, fmt.Errorf("not a valid zip: %w", err)
 	}
 	defer zr.Close()
 	a := &Analysis{Carrier: "miniprogram", Format: "minisrc-zip",
@@ -347,7 +348,7 @@ func ParseMiniSourceZip(path string) (*Analysis, error) {
 		a.Stats.TextFiles++
 	}
 	if a.Stats.TextFiles == 0 {
-		return nil, fmt.Errorf("zip 里没有可分析的小程序源码文本文件（需要 .js/.json/.wxml 等）")
+		return nil, fmt.Errorf("the zip holds no analysable mini-program source text (.js/.json/.wxml and similar are needed)")
 	}
 	a.analyzeMiniText(text.String())
 	a.finish(int(total))
@@ -431,7 +432,7 @@ func (a *Analysis) analyzeMiniText(text string) {
 	a.Domains = append(a.Domains, domains...)
 	a.Endpoints = append(a.Endpoints, eps...)
 	a.Secrets = append(a.Secrets, secrets...)
-	a.RiskHints = append(a.RiskHints, "已识别 appid，可进一步核对 appsecret 泄露")
+	a.RiskHints = append(a.RiskHints, "appid identified; check further for an appsecret leak")
 }
 
 // ---- APK ----
@@ -504,7 +505,7 @@ func ParseAPK(path string) (*Analysis, error) {
 	a.Endpoints = append(a.Endpoints, eps...)
 	a.Secrets = append(a.Secrets, secrets...)
 	if a.Package != "" {
-		a.RiskHints = append(a.RiskHints, "包名 "+a.Package)
+		a.RiskHints = append(a.RiskHints, "package name "+a.Package)
 	}
 	for _, p := range a.Permissions {
 		if strings.HasPrefix(p, "android.permission.") {
@@ -513,7 +514,7 @@ func ParseAPK(path string) (*Analysis, error) {
 				"android.permission.READ_CONTACTS", "android.permission.RECORD_AUDIO",
 				"android.permission.CAMERA", "android.permission.ACCESS_FINE_LOCATION",
 				"android.permission.READ_PHONE_STATE", "android.permission.WRITE_EXTERNAL_STORAGE":
-				a.RiskHints = append(a.RiskHints, "敏感权限: "+strings.TrimPrefix(p, "android.permission."))
+				a.RiskHints = append(a.RiskHints, "sensitive permission: "+strings.TrimPrefix(p, "android.permission."))
 			}
 		}
 	}
@@ -630,7 +631,7 @@ func ParseIPA(path string) (*Analysis, error) {
 	if a.BundleID != "" {
 		a.RiskHints = append(a.RiskHints, "Bundle ID "+a.BundleID)
 	}
-	a.RiskHints = append(a.RiskHints, "IPA 未检查 ATS/URL Scheme（需进一步逆向）")
+	a.RiskHints = append(a.RiskHints, "IPA not checked for ATS/URL schemes (needs deeper reversing)")
 	a.finish(fileSizeOf(path))
 	return a, nil
 }
@@ -695,11 +696,11 @@ func ParseHAR(path string) (*Analysis, error) {
 		return nil, err
 	}
 	if len(raw) > MaxArtifactBytes {
-		return nil, fmt.Errorf("HAR 超过 %dMB 上限", MaxArtifactBytes>>20)
+		return nil, fmt.Errorf("HAR exceeds the %dMB limit", MaxArtifactBytes>>20)
 	}
 	var h harFile
 	if err := json.Unmarshal(raw, &h); err != nil {
-		return nil, fmt.Errorf("HAR 解析失败: %w", err)
+		return nil, fmt.Errorf("HAR parse failed: %w", err)
 	}
 	a := &Analysis{Carrier: "web", Format: "har",
 		Domains: []string{}, Endpoints: []Endpoint{}, Secrets: []Secret{}, RiskHints: []string{}}
@@ -810,7 +811,7 @@ func DetectKind(filename string) string {
 	return "other"
 }
 
-// KindFromForm 校验上传表单显式选择的产物类型；空串=按扩展名识别。
+// KindFromForm validates the artifact type explicitly chosen in the upload form; an empty string means detect by extension.
 func KindFromForm(v string) string {
 	switch v {
 	case "wxapkg", "minisrc", "apk", "ipa", "har", "jsbundle", "text":
@@ -840,7 +841,7 @@ func Analyze(path, kind string) (*Analysis, error) {
 	case "jsbundle":
 		return parseTextDump(path)
 	}
-	return nil, fmt.Errorf("不支持的产物类型: %s", kind)
+	return nil, fmt.Errorf("unsupported artifact type: %s", kind)
 }
 
 // parseTextDump scans an arbitrary text/JSON dump the same way as jsbundle.

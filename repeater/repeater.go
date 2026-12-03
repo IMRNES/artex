@@ -1,7 +1,9 @@
-// Package repeater — 手工重放内核：原始报文忠实重放（TCP 直写）、取证页渲染、
-// Chromium 截图。服务端 API（工具箱 Repeater 页）与 agent 工具共用。
-// 截图汲取 replayd 的带时间取证能力（北京时间面板 + 响应头 Date + 抓取时间），
-// 但不再依赖独立 replayd 服务：取证页由本包渲染成 HTML，平台自带 Chromium 截图。
+// Package repeater — the manual replay kernel: faithful raw-request replay (written straight to
+// TCP), evidence page rendering and Chromium screenshots. Shared by the server API (the toolbox
+// Repeater page) and the agent tools. The screenshot borrows replayd's timestamped-evidence idea
+// (Beijing-time panel + response Date header + capture time) without depending on a separate
+// replayd service: this package renders the evidence page as HTML and the platform's own Chromium
+// captures it.
 package repeater
 
 import (
@@ -24,20 +26,20 @@ import (
 	"time"
 )
 
-// maxBodyBytes 解压后正文上限（8MB）。
+// maxBodyBytes caps the decompressed body (8MB).
 const maxBodyBytes = 8 << 20
 
-// Options 一次重放的选项。
+// Options holds the options for one replay.
 type Options struct {
-	ForceHTTPS     bool // 把请求行/Host 之外的目标 scheme 强制为 https
-	FollowRedirect bool // 3xx 自动跟随（最多 5 跳，方法降为 GET）
-	MaxBodyKB      int  // 响应体截断上限（KB）
-	TimeoutSec     int  // 连接+读取总超时
+	ForceHTTPS     bool // force the target scheme to https, except in the request line and Host
+	FollowRedirect bool // follow 3xx automatically (at most 5 hops, method downgraded to GET)
+	MaxBodyKB      int  // response body truncation cap (KB)
+	TimeoutSec     int  // overall connect + read timeout
 }
 
-// Hop 一次跳变的请求/响应记录（跟随重定向时 >1 条）。
+// Hop records one request/response pair (more than one when redirects are followed).
 type Hop struct {
-	RequestSent string `json:"request_sent"` // 实际发出的原始报文（补 Connection: close 后）
+	RequestSent string `json:"request_sent"` // the raw request actually sent (after Connection: close was added)
 	StatusLine  string `json:"status_line"`
 	Headers     string `json:"headers"`
 	Body        string `json:"body"`
@@ -45,22 +47,22 @@ type Hop struct {
 	Err         string `json:"err,omitempty"`
 }
 
-// Result 一次重放的完整结果。
+// Result is the complete outcome of one replay.
 type Result struct {
 	Scheme  string `json:"scheme"`
 	Host    string `json:"host"`
 	Port    int    `json:"port"`
 	Hops    []Hop  `json:"hops"`
-	Final   Hop    `json:"final"` // 最后一跳（等价 hops[len-1]）
+	Final   Hop    `json:"final"` // the final hop (equivalent to hops[len-1])
 	TotalMS int64  `json:"total_ms"`
 }
 
-// DefaultOptions 返回与 UI 默认控件一致的选项。
+// DefaultOptions returns options matching the UI defaults.
 func DefaultOptions() Options {
 	return Options{FollowRedirect: true, MaxBodyKB: 1024, TimeoutSec: 30}
 }
 
-// NormalizeRaw 规整原始报文：LF→CRLF、去掉开头多余空行；返回规整文本。
+// NormalizeRaw tidies a raw request: LF→CRLF, drop leading blank lines; returns the tidied text.
 func NormalizeRaw(raw string) string {
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	raw = strings.ReplaceAll(raw, "\r", "\n")
@@ -68,14 +70,14 @@ func NormalizeRaw(raw string) string {
 	return strings.ReplaceAll(raw, "\n", "\r\n")
 }
 
-// Target 从原始报文解析目标（Host 头优先，缺省补 Host: —报文本身必须可发）。
+// Target parses the destination from the raw request (Host header first, adding Host: when absent — the request must be sendable as-is).
 func Target(raw string, forceHTTPS bool) (scheme, host string, port int, err error) {
 	scheme = "http"
 	port = 80
 	head, _, _ := strings.Cut(raw, "\r\n\r\n")
 	headLines := strings.Split(head, "\r\n")
 	if len(headLines) == 0 || !strings.Contains(headLines[0], " ") {
-		return "", "", 0, fmt.Errorf("请求行不合法（应为 METHOD PATH HTTP/x.x）")
+		return "", "", 0, fmt.Errorf("invalid request line (expected METHOD PATH HTTP/x.x)")
 	}
 	reqLine := strings.Fields(headLines[0])
 	if len(reqLine) >= 2 {
@@ -99,7 +101,7 @@ func Target(raw string, forceHTTPS bool) (scheme, host string, port int, err err
 		}
 	}
 	if host == "" {
-		return "", "", 0, fmt.Errorf("报文缺少 Host 头")
+		return "", "", 0, fmt.Errorf("the request has no Host header")
 	}
 	if forceHTTPS {
 		scheme = "https"
@@ -110,15 +112,15 @@ func Target(raw string, forceHTTPS bool) (scheme, host string, port int, err err
 	return scheme, host, port, nil
 }
 
-// sendOnce 连接目标并写入原始字节，读取响应（Content-Length/chunked/EOF 自适应，
-// 总字节受 maxBodyKB 限制）。
+// sendOnce connects to the target, writes the raw bytes and reads the response (adapting to
+// Content-Length/chunked/EOF, with total bytes capped by maxBodyKB).
 func sendOnce(ctx context.Context, scheme, host string, port int, raw []byte, timeout time.Duration, maxBody int) (status, headers, body string, elapsed int64, err error) {
 	start := time.Now()
 	var conn net.Conn
 	dialer := &net.Dialer{Timeout: timeout}
 	if scheme == "https" {
 		conn, err = tls.DialWithDialer(dialer, "tcp", net.JoinHostPort(host, strconv.Itoa(port)),
-			&tls.Config{InsecureSkipVerify: true, ServerName: host}) // 渗透重放场景：不校验证书链
+			&tls.Config{InsecureSkipVerify: true, ServerName: host}) // pentest replay: certificate chain is not verified
 	} else {
 		conn, err = dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	}
@@ -127,7 +129,7 @@ func sendOnce(ctx context.Context, scheme, host string, port int, raw []byte, ti
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
-	// 停止观察者：ctx 取消立即断连接（读阻塞也能退出）
+	// Stop watcher: a ctx cancellation drops the connection at once (so a blocked read exits too)
 	stopClose := make(chan struct{})
 	defer close(stopClose)
 	go func() {
@@ -153,7 +155,7 @@ func sendOnce(ctx context.Context, scheme, host string, port int, raw []byte, ti
 			}
 		}
 		if e != nil {
-			break // EOF 或超时：响应已取到能取到的部分
+			break // EOF or timeout: the response holds everything that was available
 		}
 	}
 	elapsed = time.Since(start).Milliseconds()
@@ -169,7 +171,7 @@ func sendOnce(ctx context.Context, scheme, host string, port int, raw []byte, ti
 	if len(lines) > 1 {
 		headers = lines[1]
 	}
-	// chunked 简易还原：解码后更可读
+	// simple chunked restore: more readable once decoded
 	if strings.Contains(strings.ToLower(headers), "transfer-encoding: chunked") {
 		rest = dechunk(rest)
 	}
@@ -178,7 +180,7 @@ func sendOnce(ctx context.Context, scheme, host string, port int, raw []byte, ti
 	return status, headers, body, elapsed, nil
 }
 
-// decompress 按响应头 Content-Encoding 还原 gzip/deflate 正文（显示用；失败原样返回）。
+// decompress restores a gzip/deflate body per the Content-Encoding header (for display; returned as-is on failure).
 func decompress(headers string, body []byte) []byte {
 	enc := ""
 	for _, l := range strings.Split(headers, "\r\n") {
@@ -217,7 +219,7 @@ func decompress(headers string, body []byte) []byte {
 	}
 }
 
-// dechunk 按 RFC2616 还原 chunked 响应体（尽力而为，容忍截断）。
+// dechunk restores a chunked body per RFC2616 (best effort, tolerates truncation).
 func dechunk(b []byte) []byte {
 	var out bytes.Buffer
 	for len(b) > 0 {
@@ -232,7 +234,7 @@ func dechunk(b []byte) []byte {
 		}
 		size, err := strconv.ParseInt(sizeHex, 16, 64)
 		if err != nil || size < 0 {
-			out.Write(b) // 不是 chunked 结构，原样返回
+			out.Write(b) // not chunked, return as-is
 			break
 		}
 		b = b[nl+2:]
@@ -252,13 +254,13 @@ func dechunk(b []byte) []byte {
 	return out.Bytes()
 }
 
-// Send 忠实重放原始报文（自动补 Connection: close 保证能读到响应尾），
-// 可选跟随重定向。返回全部跳与末跳详情。
+// Send replays the raw request faithfully (adding Connection: close so the response tail can be
+// read), optionally following redirects. Returns every hop plus the final-hop detail.
 func Send(raw string, opt Options) (*Result, error) {
 	return SendCtx(context.Background(), raw, opt)
 }
 
-// SendCtx 同 Send，但可被 ctx 取消（停止按钮）：取消时立即断开底层连接。
+// SendCtx is Send but cancellable via ctx (the stop button): cancellation drops the underlying connection immediately.
 func SendCtx(ctx context.Context, raw string, opt Options) (*Result, error) {
 	if opt.MaxBodyKB <= 0 {
 		opt.MaxBodyKB = 1024
@@ -285,7 +287,7 @@ func SendCtx(ctx context.Context, raw string, opt Options) (*Result, error) {
 			scheme, host, port = curScheme, curHost, curPort
 		}
 		res.Scheme, res.Host, res.Port = scheme, host, port
-		// 未显式声明 Connection 时补 close，保证按 EOF 读完整响应
+		// add close when Connection is not explicit, so the full response can be read to EOF
 		b := []byte(current)
 		if !strings.Contains(strings.ToLower(current), "connection:") {
 			if i := bytes.Index(b, []byte("\r\n\r\n")); i >= 0 {
@@ -309,7 +311,7 @@ func SendCtx(ctx context.Context, raw string, opt Options) (*Result, error) {
 			break
 		}
 		if !strings.HasPrefix(h.StatusLine, "HTTP/1.") || !strings.ContainsAny(h.StatusLine[:13], "3") {
-			break // 非 3xx
+			break // not 3xx
 		}
 		loc := headerValue(h.Headers, "Location")
 		if loc == "" {
@@ -334,7 +336,7 @@ func headerValue(headers, name string) string {
 	return ""
 }
 
-// redirectRaw 基于 Location 构造下一跳报文（跨域改 Host，方法降 GET）。
+// redirectRaw builds the next hop from Location (cross-origin rewrites Host, method downgraded to GET).
 func redirectRaw(prev string, prevScheme, prevHost string, prevPort int, location string) (string, string, string, int, error) {
 	u, err := url.Parse(location)
 	if err != nil {
@@ -356,11 +358,11 @@ func redirectRaw(prev string, prevScheme, prevHost string, prevPort int, locatio
 	if path == "" {
 		path = "/"
 	}
-	// 请求行替换为绝对路径；删 body（30x 跟随按规范降 GET）
+	// the request line becomes the absolute path; the body is dropped (30x following downgrades to GET per spec)
 	lines := strings.Split(prev, "\r\n")
 	req := strings.Fields(lines[0])
 	if len(req) == 0 {
-		return "", "", "", 0, fmt.Errorf("原报文请求行不合法")
+		return "", "", "", 0, fmt.Errorf("the original request line is invalid")
 	}
 	method := "GET"
 	if req[0] == "HEAD" {
@@ -385,7 +387,7 @@ func redirectRaw(prev string, prevScheme, prevHost string, prevPort int, locatio
 			continue
 		}
 		if strings.HasPrefix(ll, "content-length:") || strings.HasPrefix(ll, "transfer-encoding:") {
-			continue // body 已随 30x 丢弃
+			continue // the body was dropped with the 30x
 		}
 		sb.WriteString(l + "\r\n")
 	}
@@ -397,19 +399,19 @@ func redirectRaw(prev string, prevScheme, prevHost string, prevPort int, locatio
 	return sb.String(), scheme, host, port, nil
 }
 
-// --- 取证页渲染 + 截图 ---
+// --- Evidence page rendering + screenshot ---
 
-// EvidenceInput 生成带时间取证页所需的材料。
+// EvidenceInput carries what the timestamped evidence page needs.
 type EvidenceInput struct {
-	RawSent  string // 实际发送的请求
-	Response string // 状态行+头+体（已截断）
+	RawSent  string // the request actually sent
+	Response string // status line + headers + body (already truncated)
 	Target   string
-	Note     string // 留证目的/备注
+	Note     string // purpose of the record / note
 	Capture  time.Time
 }
 
-// RenderEvidenceHTML 渲染三栏取证页（请求|响应|时间面板），返回 HTML。
-// 时间面板汲取 replayd：北京时间 + 服务器响应头 Date + 本机抓取时间 + 目标与备注。
+// RenderEvidenceHTML renders the three-column evidence page (request | response | time panel) and returns HTML.
+// The time panel borrows replayd: Beijing time + the server Date header + local capture time + target and note.
 func RenderEvidenceHTML(in EvidenceInput) string {
 	loc := time.FixedZone("CST", 8*3600)
 	now := in.Capture.In(loc)
@@ -431,17 +433,17 @@ func RenderEvidenceHTML(in EvidenceInput) string {
  .big{font-size:26px;color:#fbbf24;margin:8px 0}
  .watermark{margin-top:18px;padding-top:10px;border-top:1px dashed #1f2a37;color:#6b7280;font-size:11px}
 </style></head><body>
-<header><div class="t">FORANG · Repeater 留证</div><div>%s</div></header>
+<header><div class="t">FORANG · Repeater evidence</div><div>%s</div></header>
 <main>
- <div class="col"><h2>请求（实际发送）</h2><pre>%s</pre></div>
- <div class="col"><h2>响应</h2><pre>%s</pre></div>
- <div class="col"><h2>取证 · 实时校验</h2><div class="panel">
-   <div class="kv"><span>目标</span><b>%s</b></div>
-   <div class="kv"><span>北京时间</span><div class="big">%s</div></div>
-   <div class="kv"><span>服务器响应头 Date</span>%s</div>
-   <div class="kv"><span>本机抓取时间</span>%s</div>
-   <div class="kv"><span>备注</span>%s</div>
-   <div class="watermark">FORANG 取证快照 · 截图即证据 · 北京时间取自抓取主机时钟（UTC+8）</div>
+ <div class="col"><h2>Request (as sent)</h2><pre>%s</pre></div>
+ <div class="col"><h2>Response</h2><pre>%s</pre></div>
+ <div class="col"><h2>Evidence · live verification</h2><div class="panel">
+   <div class="kv"><span>Target</span><b>%s</b></div>
+   <div class="kv"><span>Beijing time</span><div class="big">%s</div></div>
+   <div class="kv"><span>Server Date header</span>%s</div>
+   <div class="kv"><span>Local capture time</span>%s</div>
+   <div class="kv"><span>Note</span>%s</div>
+   <div class="watermark">FORANG evidence snapshot · the screenshot is the evidence · Beijing time taken from the capturing host clock (UTC+8)</div>
  </div></div>
 </main></body></html>`,
 		now.Format("2006-01-02 15:04:05 MST"),
@@ -462,7 +464,7 @@ func headerValueAll(response, name string) string {
 			return strings.TrimSpace(strings.SplitN(l, ":", 2)[1])
 		}
 	}
-	return "（响应无该头）"
+	return "(no such header in the response)"
 }
 
 func splitResponse(resp string) (head, body string) {
@@ -470,12 +472,12 @@ func splitResponse(resp string) (head, body string) {
 	return h, b
 }
 
-// CaptureScreenshot 用 Chromium headless 截取取证页，返回 PNG 字节数。
+// CaptureScreenshot captures the evidence page with headless Chromium and returns the PNG byte count.
 func CaptureScreenshot(htmlPath, pngPath string, width, height int) (int, error) {
 	return CaptureScreenshotCtx(context.Background(), htmlPath, pngPath, width, height)
 }
 
-// CaptureScreenshotCtx 同 CaptureScreenshot，可被 ctx 取消。
+// CaptureScreenshotCtx is CaptureScreenshot, cancellable via ctx.
 func CaptureScreenshotCtx(ctx context.Context, htmlPath, pngPath string, width, height int) (int, error) {
 	if width <= 0 {
 		width = 1600
@@ -495,7 +497,7 @@ func CaptureScreenshotCtx(ctx context.Context, htmlPath, pngPath string, width, 
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
-		return 0, fmt.Errorf("chromium 截图失败: %v；%s", err, strings.TrimSpace(out.String()))
+		return 0, fmt.Errorf("chromium screenshot failed: %v; %s", err, strings.TrimSpace(out.String()))
 	}
 	st, err := os.Stat(pngPath)
 	if err != nil {

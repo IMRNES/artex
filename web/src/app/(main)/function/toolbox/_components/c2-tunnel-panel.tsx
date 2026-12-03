@@ -1,8 +1,8 @@
 "use client";
 
-// c2-tunnel-panel.tsx — C2 Internal Network Tunneling面板(SOCKS5 + 多层Chain可视化 )：
-//   单层：beacon → socat → 平台 SOCKS5 → 浏览器进Internal Network
-//   多层：beacon A(DMZ) → beacon B(Internal Network1) → beacon C(Internal Network2) → 链式隧道
+// c2-tunnel-panel.tsx — C2 internal-network tunnelling panel (SOCKS5 + multi-hop chain visualisation):
+//   single hop: beacon → socat → platform SOCKS5 → browser into the internal network
+//   multi hop: beacon A (DMZ) → beacon B (internal net 1) → beacon C (internal net 2) → chained tunnel
 import React from "react";
 import { api } from "@/lib/api";
 import { GlobeIcon, LayersIcon, PlayIcon, SquareIcon, RefreshCw, ArrowRightIcon, ZapIcon } from "lucide-react";
@@ -92,12 +92,12 @@ export default function C2TunnelPanel({ beaconId, hostname, internalIP }: { beac
     } finally { setBusy(false); }
   };
 
-  // 最大Chain深度
+  // Maximum chain depth
   const maxDepth = Math.max(...(state?.tunnels || []).map((t) => t.chain.length), 0);
 
   return (
     <div className="flex h-full flex-col text-[11px]">
-      {/* 工具栏 */}
+      {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-1 border-b border-zinc-800 px-2 py-1">
         <GlobeIcon className="size-3.5 text-blue-400" />
         <span className="font-semibold text-zinc-300">Internal Network Tunneling</span>
@@ -138,7 +138,7 @@ export default function C2TunnelPanel({ beaconId, hostname, internalIP }: { beac
         </button>
       </div>
 
-      {/* 消息 */}
+      {/* Messages */}
       {msg && (
         <div className="border-b border-zinc-800 bg-blue-950/30 px-2 py-1 text-[10px] text-blue-300">{msg}</div>
       )}
@@ -155,11 +155,11 @@ export default function C2TunnelPanel({ beaconId, hostname, internalIP }: { beac
         </div>
       )}
 
-      {/* Chain可视化 */}
+      {/* Chain visualisation */}
       <div className="min-h-0 flex-1 overflow-auto p-3">
         {state?.tunnels?.length ? (
           <div className="space-y-3">
-            {/* Chain Topology图 */}
+            {/* Chain topology graph */}
             <div className="rounded border border-zinc-700 bg-black/30 p-3">
               <div className="mb-2 flex items-center gap-1 text-[10px] font-semibold text-zinc-400">
                 <LayersIcon className="size-3" /> Chain Topology
@@ -191,7 +191,7 @@ export default function C2TunnelPanel({ beaconId, hostname, internalIP }: { beac
               )}
             </div>
 
-            {/* 隧道Details表 */}
+            {/* Tunnel details table */}
             <table className="w-full">
               <thead className="text-zinc-500">
                 <tr className="text-left border-b border-zinc-800">

@@ -255,7 +255,7 @@ export async function sseConnect(path: string): Promise<EventSource> {
     const r = await post<{ ticket: string }>("/auth/sse-ticket");
     q += encodeURIComponent(r.ticket ?? "");
   } catch {
-    q += ""; // 换票失败：不带票据开流 → 401 → onerror（调用方已有降级路径）
+    q += ""; // Ticket exchange failed: open the stream without a ticket → 401 → onerror (callers already have a fallback path)
   }
   const sep = path.includes("?") ? "&" : "?";
   return new EventSource(`${base}${path}${sep}${q}`);
@@ -1569,15 +1569,15 @@ export const api = {
       blob,
       filename: m?.[1] || "agent.bin",
       server: r.headers.get("X-Agent-Server") || "",
-      downloadUrl: r.headers.get("X-Download-Url") || "", // 服务端直链（企业管理浏览器 blob download 失效的兜底）
+      downloadUrl: r.headers.get("X-Download-Url") || "", // Server-side direct link (fallback for managed browsers where blob download fails)
     };
   },
-  // c2LoaderGenerate 免杀加载器：donut shellcode → 技术模板（随机密钥）→ 交叉编译 exe。,
+  // c2LoaderGenerate AV-evasive loader: donut shellcode → technique template (random key) → cross-compiled exe.,
   c2KillSwitch: (sessionId?: string) =>
     post<{ data: { session_id: string; status: string }[] }>("/tools/c2/kill", { session_id: sessionId || "" }),
   c2Listeners: () => get<{ data: Record<string, unknown>[] }>("/tools/c2/listeners"),
-  // c2Generate 一键生成 beacon 载荷（真实二进制，连接参数编译时内嵌）。
-  // 返回 Blob 供前端下载；meta.server（内嵌回连地址）经响应头带回。,
+  // c2Generate one-shot beacon payload build (a real binary with the connection parameters compiled in).
+  // Returns a Blob for the frontend to download; meta.server (the embedded callback address) rides back in a response header.,
   c2LoaderGenerate: async (payload: { listener_id: string; technique: string; ai_poly?: boolean; server?: string }): Promise<{ blob: Blob; filename: string; downloadUrl: string }> => {
     const token = getToken();
     const r = await fetch("/api/tools/c2/loader-generate", {
@@ -1602,14 +1602,14 @@ export const api = {
     post<{ data: { plugin: string; steps: { cmd: string; output: string; error?: string; ms: number }[] } }>("/tools/c2/plugin/run", { session_id: sessionId, plugin_id: pluginId }),
   c2Plugins: () => get<{ data: { id: number; name: string; description: string; commands: string[]; builtin: boolean }[] }>("/tools/c2/plugins"),
   c2Remove: (id: string) => del<{ ok: boolean }>(`/tools/c2/clients/${id}`),
-  // ---- MuMu 一键启动 ----,
+  // ---- MuMu one-click start ----,
   c2Schedule: (sessionId: string, action: string, opts?: { interval_sec?: number; cmd?: string; job_id?: number }) =>
     post<{ data: { output: string } }>("/tools/c2/schedule", { session_id: sessionId, action, ...opts }),
   c2Sensitive: (sessionId: string) =>
     post<{ data: { report: string } }>("/tools/c2/sensitive", { session_id: sessionId }),
   c2SettingsSet: (payload: { url?: string; token?: string }) =>
     post<{ ok: boolean; status: string }>("/settings/c2", payload),
-  // ---- 漏洞中台报告导出 ----,
+  // ---- Vulnerability console report export ----,
   c2Status: () => get<{ data: { url: string; token_masked: string; reachable: boolean; beacons: number; error: string } }>("/tools/c2/status"),
   c2Sysinfo: (sessionId: string) =>
     post<{ data: { report: string } }>("/tools/c2/sysinfo", { session_id: sessionId }, ),
@@ -1618,7 +1618,7 @@ export const api = {
   c2Tasks: (sessionId: string, taskId?: string) =>
     get<{ data: Record<string, unknown>[] }>(`/tools/c2/tasks?${new URLSearchParams({ session_id: sessionId, ...(taskId ? { task_id: taskId } : {}) }).toString()}`),
   checkUpdate: (force = false) => get<UpdateCheck>(`/update/check${force ? "?force=1" : ""}`),
-  // 202 即返回，实际下载在后台跑，进度走 /api/update/stream。,
+  // Returns 202 immediately; the download runs in the background and reports progress via /api/update/stream.,
   codeAuditCreateTask: (uploadId: string, focus?: string) =>
     post<{ task_id: string; name: string; source: string }>("/codeaudit/task", {
       upload_id: uploadId, focus: focus ?? "",
@@ -1626,7 +1626,7 @@ export const api = {
   codeUploadDelete: (id: string) => del<{ deleted: string }>(`/codeaudit/uploads/${id}`),
   codeUploadsList: () => get<{ data: CodeUpload[] }>("/codeaudit/uploads").then((r) => r.data ?? []),
   dirScanDetail: (id: number) => get<{ data: ScanJob }>(`/tools/dirscan/${id}`),
-  // ---- 知识库（移植自 AI-PENTEST knowledge 模块）----,
+  // ---- Knowledge base (ported from AI-PENTEST's knowledge module) ----,
   dirScanList: () => get<{ data: ScanJob[] }>("/tools/dirscan"),
   dirScanStart: (payload: { base_url: string; wordlist?: string; extensions?: string; timeout_sec?: number }) =>
     post<{ data: { job_id: number; paths: number } }>("/tools/dirscan", payload),
@@ -1636,7 +1636,7 @@ export const api = {
     post<{ ok: boolean; added: number }>("/kb/dicts", payload),
   kbDictDelete: (id: number) => del<{ ok: boolean }>(`/kb/dicts/${id}`),
   kbDictExportUrl: (kind: string) => `/api/kb/dicts/export?kind=${kind}`,
-  // ---- Webshell 控制台 / C2 指挥台（UI 直连）----,
+  // ---- Webshell console / C2 command console (the UI talks to them directly) ----,
   kbDicts: (kind?: string, q?: string, source?: string) =>
     get<{ data: DictEntry[]; counts: Record<string, number> }>(
       `/kb/dicts?${new URLSearchParams({ ...(kind ? { kind } : {}), ...(q ? { q } : {}), ...(source ? { source } : {}) }).toString()}`),
@@ -1653,9 +1653,9 @@ export const api = {
   mumuStatus: () => get<{ data: { agent_online?: boolean; android_started?: boolean; process_started?: boolean; launch_path?: string; manager?: string; error?: string } }>("/tools/mumu/status"),
   netExitCheck: (exitName: string) =>
     post<{ data: { ok: boolean; detail?: string; error?: string; ms?: number } }>("/network/check", {
-      exit_name: exitName, // 自检目标用出口保存的 probe_host/port（独立），空则兜底公网 DNS
+      exit_name: exitName, // Self-check uses the probe_host/port saved on the exit (independent of the exit address); empty falls back to public DNS
     }).then((r) => r.data),
-  // ---- 漏洞查重/合并 ----,
+  // ---- Vulnerability dedupe/merge ----,
   netExitsGet: () => get<{ data: NetExitConfig }>("/network/exits").then((r) => r.data),
   netExitsSet: (cfg: NetExitConfig) => put<{ data: NetExitConfig }>("/network/exits", cfg).then((r) => r.data),
   pocCreate: (payload: unknown) => post<{ poc: unknown }>("/pocs", payload),
@@ -1665,7 +1665,7 @@ export const api = {
   pocSourcesSet: (sources: Partial<PocSourceRow>[], ensureOfficial = false) =>
     put<{ sources: PocSourceRow[] }>(`/pocs/sources`, { sources, ensure_official: ensureOfficial }),
   pocSync: (id: string) => post<{ ok: boolean; added: number; updated: number; message: string }>(`/pocs/sources/${id}/sync`, {}),
-  // ---- 业务建模 ----,
+  // ---- Business modelling ----,
   pocUpdate: (id: number, payload: unknown) =>
     put<{ poc: unknown }>(`/pocs/${id}`, payload),
   pocVerify: (id: number, target: string) =>
@@ -1681,7 +1681,7 @@ export const api = {
     get<{ data: RepHistoryItem[] }>(`/tools/repeater/history${q || starred ? "?" + new URLSearchParams({ ...(q ? { q } : {}), ...(starred ? { starred: "1" } : {}) }).toString() : ""}`),
   repHistoryStar: (id: number, starred: boolean) =>
     post<{ ok: boolean }>(`/tools/repeater/history/${id}/star`, { starred }),
-  // ---- 工具箱（端口/目录扫描，移植自 AI-PENTEST scan_tools）----,
+  // ---- Toolbox (port and directory scanning, ported from AI-PENTEST's scan_tools) ----,
   repHistoryUpdate: (id: number, payload: Partial<{ title: string; raw: string; follow_redirect: boolean; force_https: boolean; max_body_kb: number; timeout_sec: number }>) =>
     put<{ ok: boolean }>(`/tools/repeater/history/${id}`, payload),
   repeaterJob: (id: string) =>
@@ -1691,7 +1691,7 @@ export const api = {
   repeaterCapture: (payload: { raw: string; note: string; force_https?: boolean; max_body_kb?: number }) =>
     post<{ job_id: string }>("/tools/repeater/capture", payload),
   repeaterStop: (id: string) => post<{ ok: boolean; state: string }>("/tools/repeater/stop", { job_id: id }),
-  // ---- 工具箱（Repeater 历史，移植自 AI-PENTEST）----,
+  // ---- Toolbox (Repeater history, ported from AI-PENTEST) ----,
   rollbackUpdate: () => post<{ ok: boolean }>(`/update/rollback`),
   surveyConfig: () => get<Record<string, SurveyPlatform>>(`/survey/config`),
   surveySet: (platform: string, input: { enabled: boolean; key?: string; base_url?: string }) =>
@@ -1781,14 +1781,14 @@ export interface WSTarget {
   group: string;
   name: string;
   url: string;
-  password: string; // 仅编辑时上行；列表接口不再回显（has_password 替代）
+  password: string; // Sent only on edit; the list endpoint no longer echoes it (has_password replaces it)
   has_password?: boolean;
   encoder: string;
   script_type: string;
   note: string;
   headers: string;
-  carrier?: string;   // ''/script=脚本载体；java=Java 动态载荷载体
-  disguise?: string;  // ''/png/pdf/gif 响应体伪装链
+  carrier?: string;   // ''/script=script carrier; java=Java dynamic-payload carrier
+  disguise?: string;  // ''/png/pdf/gif response-body disguise chain
   alive: boolean;
   last_check: string;
   updated_at: string;

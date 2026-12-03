@@ -9,11 +9,13 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -115,6 +117,10 @@ func run() int {
 	server.BuildVersion = version
 
 	printBanner(*addr)
+	// Platform API loopback base: the agent's port_scan / dir_scan / fingerprint
+	// reach the toolbox over loopback HTTP. Derive it from -addr — the address was
+	// hardcoded to 8787 before, so changing the port broke the whole toolbox.
+	os.Setenv("FORANG_API_BASE", apiBaseFromAddr(*addr))
 
 	// capture backend logs into the in-memory sink (still to stderr) so the /logs
 	// page can show a live log stream. Do this first, to catch startup logs too.
@@ -272,4 +278,37 @@ func shutdownContext(signalCtx context.Context) (context.Context, context.Cancel
 		}
 	}()
 	return ctx, shutdown
+}
+
+// apiBaseFromAddr turns the listen address into a loopback API base.
+// ":8787"/"8787" → http://127.0.0.1:8787; "127.0.0.1:9000" → unchanged;
+// "0.0.0.0:p"/"[::]:p" → fall back to loopback; an explicit IP/hostname is kept.
+func apiBaseFromAddr(a string) string {
+	a = strings.TrimSpace(a)
+	if a == "" {
+		a = ":8787"
+	}
+	var host, port string
+	if strings.HasPrefix(a, "[") {
+		if i := strings.LastIndex(a, "]"); i > 0 {
+			host = a[1:i]
+			if rest := strings.TrimPrefix(a[i+1:], ":"); rest != "" {
+				port = rest
+			}
+		}
+	} else if i := strings.LastIndex(a, ":"); i >= 0 {
+		host, port = a[:i], a[i+1:]
+	} else {
+		port = a
+	}
+	if port == "" {
+		port = "8787"
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::", "[::]":
+		host = "::1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }

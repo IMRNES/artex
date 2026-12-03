@@ -1,11 +1,11 @@
 package server
 
-// dict.go — 字典中心（知识库二期，移植思路来自 AI-PENTEST 知识库 + 工具模块联动）：
-// Web 路径（目录与 API 统一为 path）、用户名、密码、参数名、子域五类字典的沉淀与复用。
-//   沉淀：①内置种子（seedDictBuiltins，幂等）②任务蒸馏时从 findings/facts 自动提取
-//        （dictExtractTexts）③dirscan 命中回灌（dirscan.go 调 dictRecordHit）
-//   复用：①dirscan 默认联用（dictWordlistForScan）②agent dict_query 工具
-//        ③UI 浏览/搜索/导出 txt（hydra/dirsearch/Intruder 直接吃）
+// dict.go — dictionary center (knowledge base phase 2; the approach is ported from the AI-PENTEST knowledge base + tool module integration):
+// Accumulation and reuse of five dictionary kinds: Web paths (directories and APIs unified as path), usernames, passwords, parameter names, subdomains.
+//   Accumulate: (1) built-in seeds (seedDictBuiltins, idempotent) (2) automatic extraction from findings/facts during task distillation
+//        (dictExtractTexts) (3) dirscan hit feedback (dirscan.go calls dictRecordHit)
+//   Reuse: (1) used by default in dirscan (dictWordlistForScan) (2) the agent dict_query tool
+//        (3) UI browse/search/export txt (consumed directly by hydra/dirsearch/Intruder)
 
 import (
 	"database/sql"
@@ -18,7 +18,7 @@ import (
 
 const dictValueMax = 512
 
-// 内置用户名/密码/参数/子域种子（目录种子复用 dirscan.go 的 dirWordlist）。
+// Built-in username/password/parameter/subdomain seeds (directory seeds reuse dirWordlist from dirscan.go).
 var (
 	builtinUsers = []string{
 		"admin", "administrator", "root", "test", "guest", "demo", "user", "system",
@@ -50,11 +50,11 @@ var (
 	}
 )
 
-// seedDictBuiltins 幂等种子：只补 (kind,value) 缺失的行，不动已沉淀数据。
+// seedDictBuiltins idempotent seeding: only fills in missing (kind,value) rows and leaves accumulated data untouched.
 func (s *Server) seedDictBuiltins() {
-	// 旧库迁移：早期建表时 kind CHECK 不含 fingerprint，schema.sql 更新后已存在的表
-	// 不会跟着变（实测线上库约束仍是旧版，INSERT kind=fingerprint 被 CHECK 拒绝）。
-	// 幂等重建约束到与 schema.sql 一致。
+	// Legacy DB migration: the early table definition's kind CHECK did not include fingerprint, and
+	// existing tables do not follow updates to schema.sql (the production constraint was still the old one, so
+	// INSERT kind=fingerprint was rejected by CHECK). Rebuild the constraint idempotently to match schema.sql.
 	_, _ = s.m.PG().Exec(`ALTER TABLE dict_entries DROP CONSTRAINT IF EXISTS dict_entries_kind_check`)
 	_, _ = s.m.PG().Exec(`ALTER TABLE dict_entries ADD CONSTRAINT dict_entries_kind_check
 		CHECK (kind IN ('path','user','pass','param','subdomain','fingerprint'))`)
@@ -68,20 +68,20 @@ func (s *Server) seedDictBuiltins() {
 				ON CONFLICT (kind, value) DO NOTHING`, kind, v)
 		}
 	}
-	// 路径种子：dirscan.go 的内置字典整体入 path 类（目录与 API 路径统一）
+	// Path seeds: the whole built-in wordlist from dirscan.go goes into the path kind (directories and API paths unified)
 	for _, v := range dirWordlist {
 		_, _ = s.m.PG().Exec(`INSERT INTO dict_entries (kind, value, source) VALUES ('path',$1,'builtin')
 			ON CONFLICT (kind, value) DO NOTHING`, v)
 	}
 }
 
-// dictAdd 添加/更新一条字典（dedup on kind+value，命中即 hit_count+1 更新上下文）。
+// dictAdd adds/updates one dictionary entry (dedup on kind+value; on a hit hit_count+1 and the context is updated).
 func (s *Server) dictAdd(kind, value, note, context, source string, taskID int64, lastStatus int) {
 	value = strings.TrimSpace(value)
 	if value == "" || len(value) > dictValueMax || !validDictKind(kind) {
 		return
 	}
-	value = strings.TrimLeft(value, "/") // 统一去前导斜杠（dir/api 类）
+	value = strings.TrimLeft(value, "/") // Strip the leading slash uniformly (dir/api kinds)
 	_, _ = s.m.PG().Exec(`INSERT INTO dict_entries (kind, value, note, context, source, task_id, hit_count, last_status)
 		VALUES ($1,$2,$3,$4,$5,$6,1,$7)
 		ON CONFLICT (kind, value) DO UPDATE SET hit_count = dict_entries.hit_count + 1,
@@ -108,13 +108,13 @@ func validDictKind(k string) bool {
 	return false
 }
 
-// ---- 自动提取（蒸馏时从 findings 证据 / facts 文本里挖路径与凭据） ----
+// ---- Automatic extraction (mine paths and credentials from findings evidence / facts text during distillation) ----
 
 var (
-	// 路径只从两种可信上下文提取：完整 URL 的 path 部分 / HTTP 请求行的 path。
-	// 裸 /xxx 匹配会把 Content-Type 片段、base64 串、数字、字段名全误提进来。
-	reFullURL = regexp.MustCompile(`(?i)https?://[A-Za-z0-9.\-]+(?::\d+)?(/[A-Za-z0-9_\-./%]{1,120})?`)
-	reReqLine = regexp.MustCompile(`(?im)^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)[ 	]+(/[A-Za-z0-9_\-./%]{2,120})[ 	]+HTTP`)
+	// Paths are extracted only from two trustworthy contexts: the path part of a full URL / the path of an HTTP request line.
+	// Bare /xxx matching would wrongly pull in Content-Type fragments, base64 strings, numbers and field names.
+	reFullURL   = regexp.MustCompile(`(?i)https?://[A-Za-z0-9.\-]+(?::\d+)?(/[A-Za-z0-9_\-./%]{1,120})?`)
+	reReqLine   = regexp.MustCompile(`(?im)^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)[ 	]+(/[A-Za-z0-9_\-./%]{2,120})[ 	]+HTTP`)
 	reQueryUser = regexp.MustCompile(`[?&](?:username|user|uname|user_name|login|account|email|phone)=([A-Za-z0-9_.@\-]{2,32})`)
 	reQueryPass = regexp.MustCompile(`[?&](?:password|passwd|pwd|pass)=([^&\s"']{4,64})`)
 	reJSONUser  = regexp.MustCompile(`"(?:username|userName|user|login|account)"\s*:\s*"([A-Za-z0-9_.@\-]{2,32})"`)
@@ -123,8 +123,8 @@ var (
 	staticExtRe = regexp.MustCompile(`(?i)\.(js|css|png|jpe?g|gif|svg|ico|woff2?|ttf|map|mp4|mp3|webp|min\.(js|css))$`)
 )
 
-// dictExtractTexts 从一批文本（findings 证据/包体 + facts）提取字典条目并沉淀。
-// 每个 kind 有单任务上限，防刷表。
+// dictExtractTexts extracts dictionary entries from a batch of texts (findings evidence/bodies + facts) and accumulates them.
+// Each kind has a per-task cap to prevent table flooding.
 func (s *Server) dictExtractTexts(taskID int64, contextHost string, texts []string) {
 	caps := map[string]int{"path": 80, "user": 20, "pass": 20, "param": 30}
 	added := map[string]bool{}
@@ -132,7 +132,7 @@ func (s *Server) dictExtractTexts(taskID int64, contextHost string, texts []stri
 		if t == "" {
 			continue
 		}
-		// 路径：完整 URL + 请求行两种上下文
+		// Paths: two contexts, full URL + request line
 		paths := map[string]bool{}
 		for _, m := range reFullURL.FindAllStringSubmatch(t, -1) {
 			if m[1] != "" {
@@ -153,7 +153,7 @@ func (s *Server) dictExtractTexts(taskID int64, contextHost string, texts []stri
 				s.dictAdd("path", p, "", contextHost, "task", taskID, 0)
 			}
 		}
-		// 凭据
+		// Credentials
 		for _, re := range []*regexp.Regexp{reQueryUser, reJSONUser} {
 			for _, m := range re.FindAllStringSubmatch(t, -1) {
 				key := "user|" + m[1]
@@ -174,7 +174,7 @@ func (s *Server) dictExtractTexts(taskID int64, contextHost string, texts []stri
 				}
 			}
 		}
-		// 参数名
+		// Parameter names
 		for _, m := range reParam.FindAllStringSubmatch(t, -1) {
 			key := "param|" + m[1]
 			if !added[key] && caps["param"] > 0 {
@@ -186,14 +186,14 @@ func (s *Server) dictExtractTexts(taskID int64, contextHost string, texts []stri
 	}
 }
 
-// dictRecordHit dirscan 命中回灌（一条非 404 结果 → 路径字典 +1 hit）。
-// 目录与 API 路径同构（都是 base_url 拼接探测），统一沉淀为 path 一类。
+// dictRecordHit feeds dirscan hits back (one non-404 result -> +1 hit in the path dictionary).
+// Directory and API paths are structurally identical (both probe by joining base_url), so they are accumulated as the single path kind.
 func (s *Server) dictRecordHit(path string, status int, contextHost string) {
 	s.dictAdd("path", path, "", contextHost, "dirscan", 0, status)
 }
 
-// dictWordlistForScan dirscan 联用：返回内置 + 字典沉淀（hit_count 降序、有 last_status 优先）。
-// limit 防极端膨胀。
+// dictWordlistForScan for dirscan: returns built-ins + accumulated entries (hit_count descending, entries with a last_status first).
+// limit prevents extreme bloat.
 func (s *Server) dictWordlistForScan(limit int) []string {
 	rows, err := s.m.PG().Query(`SELECT value FROM dict_entries
 		WHERE kind = 'path' ORDER BY hit_count DESC, updated_at DESC LIMIT $1`, limit)
@@ -213,7 +213,7 @@ func (s *Server) dictWordlistForScan(limit int) []string {
 
 // ---- REST ----
 
-// GET /api/kb/dicts?kind=&q=&limit=&source= — 字典列表。
+// GET /api/kb/dicts?kind=&q=&limit=&source= — Dictionary listing.
 func (s *Server) dictList(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Query().Get("kind")
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
@@ -268,7 +268,7 @@ func (s *Server) dictList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, it)
 	}
-	// 每类计数
+	// Per-kind counts
 	counts := map[string]int{}
 	crows, err := s.m.PG().Query("SELECT kind, COUNT(*) FROM dict_entries GROUP BY kind")
 	if err == nil {
@@ -284,11 +284,11 @@ func (s *Server) dictList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": out, "counts": counts})
 }
 
-// POST /api/kb/dicts — 手动添加。
+// POST /api/kb/dicts — Manual add.
 func (s *Server) dictCreate(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Kind   string `json:"kind"`
-		Values string `json:"values"` // 支持多行批量
+		Values string `json:"values"` // supports multi-line batches
 		Note   string `json:"note"`
 	}
 	if err := decodeJSONBody(r, &b); err != nil {
@@ -296,7 +296,7 @@ func (s *Server) dictCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validDictKind(b.Kind) {
-		writeErr(w, 400, "kind 需为 path/user/pass/param/subdomain")
+		writeErr(w, 400, "kind must be one of path/user/pass/param/subdomain")
 		return
 	}
 	n := 0
@@ -308,13 +308,13 @@ func (s *Server) dictCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if n == 0 {
-		writeErr(w, 400, "values 为空")
+		writeErr(w, 400, "values is empty")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "added": n})
 }
 
-// DELETE /api/kb/dicts/{id}。
+// DELETE /api/kb/dicts/{id}.
 func (s *Server) dictDelete(w http.ResponseWriter, r *http.Request) {
 	id := parseID(r.PathValue("id"))
 	if id <= 0 {
@@ -328,11 +328,11 @@ func (s *Server) dictDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// GET /api/kb/dicts/export?kind= — 导出 txt（每行一条，hydra/dirsearch/Intruder 直接可用）。
+// GET /api/kb/dicts/export?kind= — Export txt (one entry per line, usable directly by hydra/dirsearch/Intruder).
 func (s *Server) dictExport(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Query().Get("kind")
 	if !validDictKind(kind) {
-		writeErr(w, 400, "kind 非法")
+		writeErr(w, 400, "invalid kind")
 		return
 	}
 	rows, err := s.m.PG().Query(`SELECT value FROM dict_entries WHERE kind=$1
@@ -364,7 +364,7 @@ func decodeJSONBody(r *http.Request, v any) error {
 	return json.NewDecoder(r.Body).Decode(v)
 }
 
-// dictPathPlausible 路径合理性：滤静态资源、本地文件路径、动态 ID 段、随机串段。
+// dictPathPlausible path plausibility: filters out static assets, local file paths, dynamic ID segments and random string segments.
 func dictPathPlausible(p string) bool {
 	if len(p) < 3 || len(p) > 120 {
 		return false
@@ -372,7 +372,7 @@ func dictPathPlausible(p string) bool {
 	if staticExtRe.MatchString(p) {
 		return false
 	}
-	// 服务器本地文件路径特征（证据截图等落盘路径）
+	// Server-local file path patterns (on-disk paths such as evidence screenshots)
 	low := strings.ToLower(p)
 	if strings.Contains(low, "evidence/") || strings.Contains(low, "desktop/") ||
 		strings.HasPrefix(low, "/root/") || strings.HasPrefix(low, "/home/") ||
@@ -381,7 +381,7 @@ func dictPathPlausible(p string) bool {
 		strings.HasPrefix(low, "/etc/") || strings.HasPrefix(low, "/data/") {
 		return false
 	}
-	// 已知非路径单词（Content-Type 片段等历史误提形态）
+	// Known non-path words (historically mis-extracted forms such as Content-Type fragments)
 	switch strings.ToLower(p) {
 	case "/json", "/xml", "/html", "/text", "/x-www-form-urlencoded",
 		"/application", "/multipart", "/octet-stream", "/true", "/false", "/null":
@@ -391,11 +391,11 @@ func dictPathPlausible(p string) bool {
 		if seg == "" {
 			continue
 		}
-		// 纯数字段 = 动态 ID/状态码/端口（/api/12345、500）
+		// All-digit segment = dynamic ID/status code/port (/api/12345, 500)
 		if isAllDigits(seg) {
 			return false
 		}
-		// 超长段 = base64/随机 token（正常路径段不会超过 24 字符）
+		// Overlong segment = base64/random token (a normal path segment never exceeds 24 characters)
 		if len(seg) > 24 {
 			return false
 		}

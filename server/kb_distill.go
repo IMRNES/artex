@@ -1,10 +1,11 @@
 package server
 
-// kb_distill.go — 知识蒸馏（移植自 AI-PENTEST app/knowledge/distill.py）：
-// 任务终态（done/failed/timeout）后收集 数据 → LLM 蒸馏成四章 markdown 总结 →
-// kb_summaries 表（UPSERT）+ 切块入 kb_chunks 检索索引。
-// LLM 失败/超时/空返回 → 模板降级（status='failed'），保证每任务必有总结。
-// 触发：后台轮询（对齐 reviewer.go 的 Pick 模式，不用侵入任务终态路径）+ 手动重建。
+// kb_distill.go — knowledge distillation (ported from AI-PENTEST app/knowledge/distill.py):
+// After a task reaches a terminal state (done/failed/timeout) collect its data → LLM distils it into a
+// four-section markdown summary → kb_summaries table (UPSERT) + chunked into the kb_chunks retrieval index.
+// LLM failure/timeout/empty response → template fallback (status='failed'), so every task always gets a summary.
+// Triggered by: background polling (mirrors the Pick pattern in reviewer.go, no hook into the terminal-state
+// path) + manual rebuild.
 
 import (
 	"context"
@@ -23,20 +24,20 @@ import (
 
 const kbDistillInterval = 30 * time.Second
 
-// kbSystemPrompt 蒸馏提示词（对齐 aipentest DISTILL_SYS_PROMPT 的四章结构）。
-const kbSystemPrompt = `你是渗透测试知识管理专家。把一次渗透测试任务的原始记录蒸馏成一份结构化 markdown 知识总结，供团队跨任务沉淀复用。
+// kbSystemPrompt distillation prompt (mirrors the four-section structure of aipentest DISTILL_SYS_PROMPT).
+const kbSystemPrompt = `You are a penetration-testing knowledge management expert. Distil the raw record of one penetration test into a structured markdown knowledge summary that the team can reuse across tasks.
 
-硬性要求：
-1. 只基于给定数据，严禁编造漏洞/数据；某类数据缺失时如实写「本次无」。
-2. 漏洞条目必须保留可复现要素：目标、payload/POC、CVE 编号（若有）。
-3. 经验教训要可执行（"下次遇到 X 应先做 Y"），不要空话套话。
-4. 直接输出 markdown 正文（不要用代码围栏包裹全文），一级标题用「# {title}」，之后固定四章：
-## 执行概况
-## 漏洞与可复用手法
-## 经验教训
-## 下次建议`
+Hard requirements:
+1. Base everything on the supplied data; never invent vulnerabilities or data. When a category of data is missing, state plainly "none this run".
+2. Vulnerability entries must keep the reproducible essentials: target, payload/PoC, CVE ID (if any).
+3. Lessons learned must be actionable ("next time X happens, do Y first"), not vague platitudes.
+4. Output the markdown body directly (do not wrap the whole document in a code fence); use "# {title}" as the top-level heading, then exactly four sections:
+## Execution Overview
+## Vulnerabilities and Reproducible Techniques
+## Lessons Learned
+## Next-Time Recommendations`
 
-// startKBDistillLoop 轮询终态任务 → 蒸馏。幂等（进程内一份）。
+// startKBDistillLoop polls terminal tasks → distillation. Idempotent (one copy per process).
 func (s *Server) startKBDistillLoop() {
 	go func() {
 		t := time.NewTicker(kbDistillInterval)
@@ -61,7 +62,7 @@ func (s *Server) startKBDistillLoop() {
 	}()
 }
 
-// pickKBPendingTasks 终态且无 done 总结（或排队中）的任务，旧→新。
+// pickKBPendingTasks returns terminal tasks with no done summary (or one still queued), oldest first.
 func (s *Server) pickKBPendingTasks(limit int) ([]int64, error) {
 	rows, err := s.m.PG().Query(`
 SELECT t.id FROM tasks t
@@ -92,13 +93,13 @@ type kbTaskInfo struct {
 	Status string
 }
 
-// kbFinding 蒸馏数据源里的一条漏洞。Target 字段承载原始请求包（packet 列）。
+// kbFinding is one vulnerability from the distillation data source. The Target field carries the raw request packet (packet column).
 type kbFinding struct {
 	Vulnclass, Summary, Severity, Target, Evidence string
 	Cvss                                         float64
 }
 
-// distillTask 收集任务知识数据 → LLM 蒸馏 → UPSERT kb_summaries + 切块索引。
+// distillTask collects a task's knowledge data → LLM distillation → UPSERT kb_summaries + chunk index.
 func (s *Server) distillTask(taskID int64, source string) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -108,16 +109,16 @@ func (s *Server) distillTask(taskID int64, source string) {
 	}()
 	db := s.m.PG()
 
-	// 占位防并发重入（同一任务同时只蒸馏一次）
+	// Placeholder to prevent concurrent re-entry (a task is distilled only once at a time)
 	res, err := db.Exec(`INSERT INTO kb_summaries (task_id, status, source) VALUES ($1,'running',$2)
 		ON CONFLICT (task_id) DO UPDATE SET status='running', source=$2, updated_at=now()
 		WHERE kb_summaries.status NOT IN ('running')`, taskID, source)
 	if err != nil {
-		log.Printf("[kb] task %d 占位失败: %v", taskID, err)
+		log.Printf("[kb] task %d claim failed: %v", taskID, err)
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return // 已在跑
+		return // already running
 	}
 
 	var t kbTaskInfo
@@ -125,12 +126,12 @@ func (s *Server) distillTask(taskID int64, source string) {
 	err = db.QueryRow(`SELECT id, COALESCE(name,''), goal, description, status FROM tasks WHERE id=$1`, taskID).
 		Scan(&t.ID, &t.Name, &goal, &descr, &t.Status)
 	if err != nil {
-		s.setKBSummaryFailed(taskID, "任务不存在: "+err.Error())
+		s.setKBSummaryFailed(taskID, "task not found: "+err.Error())
 		return
 	}
 	t.Goal, t.Descr = goal.String, descr.String
 
-	// findings（按 task_id，severity 排序）。目标列不存在——目标上下文由 task.Descr 提供。
+	// findings (by task_id, ordered by severity). There is no target column — the target context comes from task.Descr.
 	finds := []kbFinding{}
 	frows, err := db.Query(`SELECT COALESCE(vulnclass,''), COALESCE(CASE WHEN name <> '' THEN name ELSE summary END,''),
 		COALESCE(severity,''), COALESCE(packet,''), COALESCE(evidence,''), COALESCE(cvss,0)
@@ -147,7 +148,7 @@ func (s *Server) distillTask(taskID int64, source string) {
 		frows.Close()
 	}
 
-	// facts（探索图 kind='fact' 节点 payload.summary+detail = 测试记忆）
+	// facts (exploration graph nodes with kind='fact'; payload.summary+detail = test memory)
 	facts := []string{}
 	factRows, err := db.Query(`
 SELECT COALESCE(en.payload->>'summary','') || CASE WHEN COALESCE(en.payload->>'detail','') <> ''
@@ -165,7 +166,7 @@ WHERE t.id = $1 AND en.kind='fact' ORDER BY en.id DESC LIMIT 50`, taskID)
 		factRows.Close()
 	}
 
-	// worker 意图清单（任务做了什么）：intent payload 的 summary/goal 文本
+	// worker intent list (what the task did): the summary/goal text of each intent payload
 	intents := []string{}
 	irows, err := db.Query(`
 SELECT COALESCE(en.payload->>'summary', COALESCE(en.payload->>'goal', en.payload->>'text', ''))
@@ -182,41 +183,41 @@ WHERE t.id = $1 AND en.kind='intent' ORDER BY en.id LIMIT 30`, taskID)
 		irows.Close()
 	}
 
-	// ---- 构造数据串 ----
+	// ---- Build the data string ----
 	var parts []string
-	parts = append(parts, "## 任务元信息",
+	parts = append(parts, "## Task Metadata",
 		"- task_id: "+fmt.Sprintf("%d", taskID),
-		"- 任务名: "+t.Name,
-		"- 目标描述: "+truncateStr(t.Descr, 300),
-		"- 任务目标: "+truncateStr(t.Goal, 500),
-		"- 终态: "+t.Status)
+		"- Task name: "+t.Name,
+		"- Target description: "+truncateStr(t.Descr, 300),
+		"- Task goal: "+truncateStr(t.Goal, 500),
+		"- Terminal state: "+t.Status)
 	if len(intents) > 0 {
-		parts = append(parts, fmt.Sprintf("\n## 执行意图（%d 条）", len(intents)))
+		parts = append(parts, fmt.Sprintf("\n## Execution Intents (%d)", len(intents)))
 		for _, i := range intents {
 			parts = append(parts, "- "+i)
 		}
 	}
 	if len(finds) > 0 {
-		parts = append(parts, fmt.Sprintf("\n## Findings（%d 条，严重度降序）", len(finds)))
+		parts = append(parts, fmt.Sprintf("\n## Findings (%d, sorted by severity descending)", len(finds)))
 		for _, f := range finds {
-			parts = append(parts, fmt.Sprintf("- [%s/%s] %s\n  目标: %s  CVSS: %.1f\n  描述: %s\n  PoC: %s",
+			parts = append(parts, fmt.Sprintf("- [%s/%s] %s\n  Target: %s  CVSS: %.1f\n  Description: %s\n  PoC: %s",
 				f.Severity, f.Vulnclass, f.Summary, f.Target, f.Cvss,
 				truncateStr(f.Summary, 200), truncateStr(f.Evidence, 200)))
 		}
 	} else {
-		parts = append(parts, "\n## Findings\n（本次无 finding 入库）")
+		parts = append(parts, "\n## Findings\n(no findings recorded this run)")
 	}
 	if len(facts) > 0 {
-		parts = append(parts, fmt.Sprintf("\n## 测试记忆/facts（%d 条）", len(facts)))
+		parts = append(parts, fmt.Sprintf("\n## Test Memory/facts (%d)", len(facts)))
 		for _, m := range facts {
 			parts = append(parts, "- "+m)
 		}
 	} else {
-		parts = append(parts, "\n## 测试记忆\n（本次无测试记忆）")
+		parts = append(parts, "\n## Test Memory\n(no test memory this run)")
 	}
 	dataStr := strings.Join(parts, "\n")
 	if len(dataStr) > 60000 {
-		dataStr = dataStr[:60000] + "\n…（已截断）"
+		dataStr = dataStr[:60000] + "\n…(truncated)"
 	}
 
 	title := t.Name
@@ -224,13 +225,13 @@ WHERE t.id = $1 AND en.kind='intent' ORDER BY en.id LIMIT 30`, taskID)
 		title = fmt.Sprintf("task-%d", taskID)
 	}
 
-	// ---- LLM 蒸馏（失败降级模板）----
+	// ---- LLM distillation (falls back to a template on failure) ----
 	summaryMD, model, derr := s.kbCallLLM(title, dataStr)
 	if derr != nil {
-		log.Printf("[kb] task %d LLM 蒸馏失败，模板降级: %v", taskID, derr)
+		log.Printf("[kb] task %d LLM distillation failed, falling back to template: %v", taskID, derr)
 		summaryMD = kbFallbackMarkdown(t, finds, facts, intents, derr)
 	} else if strings.TrimSpace(summaryMD) == "" {
-		derr = fmt.Errorf("LLM 返回空")
+		derr = fmt.Errorf("LLM returned an empty response")
 		summaryMD = kbFallbackMarkdown(t, finds, facts, intents, derr)
 	}
 
@@ -241,7 +242,7 @@ WHERE t.id = $1 AND en.kind='intent' ORDER BY en.id LIMIT 30`, taskID)
 		errMsg = truncateStr(derr.Error(), 4000)
 	}
 
-	// ---- 字典沉淀（知识库二期）：findings 证据/facts 里的路径、凭据、参数名 ----
+	// ---- Dictionary extraction (KB phase two): paths, credentials and parameter names from findings evidence/facts ----
 	host := ""
 	if u, err := url.Parse(strings.TrimSpace(t.Descr)); err == nil && u.Host != "" {
 		host = u.Host
@@ -253,7 +254,7 @@ WHERE t.id = $1 AND en.kind='intent' ORDER BY en.id LIMIT 30`, taskID)
 	texts = append(texts, facts...)
 	s.dictExtractTexts(taskID, host, texts)
 
-	// ---- UPSERT + 切块索引 ----
+	// ---- UPSERT + chunk index ----
 	_, _ = db.Exec(`INSERT INTO kb_summaries (task_id, title, task_status, status, source, model,
 		vuln_count, fact_count, summary_md, error, updated_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
@@ -261,10 +262,10 @@ ON CONFLICT (task_id) DO UPDATE SET title=$2, task_status=$3, status=$4, source=
 	vuln_count=$7, fact_count=$8, summary_md=$9, error=$10, updated_at=now()`,
 		taskID, title, t.Status, status, source, model, len(finds), len(facts), summaryMD, errMsg)
 	s.indexKBSummary(taskID, summaryMD)
-	log.Printf("[kb] task %d 蒸馏完成 status=%s vulns=%d facts=%d source=%s", taskID, status, len(finds), len(facts), source)
+	log.Printf("[kb] task %d distillation complete status=%s vulns=%d facts=%d source=%s", taskID, status, len(finds), len(facts), source)
 }
 
-// kbCallLLM 用平台当前（或 reviewer）模型跑蒸馏。
+// kbCallLLM runs distillation with the platform's current (or reviewer) model.
 func (s *Server) kbCallLLM(title, dataStr string) (string, string, error) {
 	profileID := s.reviewerProfileID()
 	if profileID == 0 {
@@ -274,12 +275,12 @@ func (s *Server) kbCallLLM(title, dataStr string) (string, string, error) {
 	}
 	prov, cfg, ok := s.providerForProfile(profileID)
 	if !ok {
-		return "", "", fmt.Errorf("模型 profile 不可用")
+		return "", "", fmt.Errorf("model profile unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	text, err := streamCollectText(ctx, prov, kbSystemPrompt,
-		"总结标题："+title+"\n\n请基于以下数据生成知识总结：\n\n"+dataStr, defaultCollectMaxTokens)
+		"Summary title: "+title+"\n\nGenerate a knowledge summary from the following data:\n\n"+dataStr, defaultCollectMaxTokens)
 	if err != nil {
 		return "", cfg.Model, err
 	}
@@ -293,26 +294,26 @@ func (s *Server) setKBSummaryFailed(taskID int64, reason string) {
 		taskID, truncateStr(reason, 4000))
 }
 
-// kbFallbackMarkdown 模板降级：保底统计 + 原始条目罗列（对齐 aipentest _fallback_markdown）。
+// kbFallbackMarkdown template fallback: guaranteed statistics + a raw item listing (mirrors aipentest _fallback_markdown).
 func kbFallbackMarkdown(t kbTaskInfo, finds []kbFinding, facts, intents []string, err error) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s（模板降级版）\n\n> 注：LLM 蒸馏失败（%s），本总结由模板自动生成（仅原始统计），可在知识库页点「重新生成」。\n", t.Name, err)
-	b.WriteString("\n## 执行概况\n")
-	fmt.Fprintf(&b, "- task_id: `%d`  终态: %s\n", t.ID, t.Status)
-	fmt.Fprintf(&b, "- 目标: %s\n", truncateStr(t.Descr, 300))
+	fmt.Fprintf(&b, "# %s (template fallback)\n\n> Note: LLM distillation failed (%s). This summary was generated automatically from the template (raw statistics only); click 'Regenerate' on the knowledge base page for a full analysis.\n", t.Name, err)
+	b.WriteString("\n## Execution Overview\n")
+	fmt.Fprintf(&b, "- task_id: `%d`  terminal state: %s\n", t.ID, t.Status)
+	fmt.Fprintf(&b, "- Target: %s\n", truncateStr(t.Descr, 300))
 	if len(intents) > 0 {
-		fmt.Fprintf(&b, "- 执行意图 %d 条\n", len(intents))
+		fmt.Fprintf(&b, "- %d execution intents\n", len(intents))
 	}
-	b.WriteString("\n## 漏洞与可复用手法\n")
+	b.WriteString("\n## Vulnerabilities and Reproducible Techniques\n")
 	if len(finds) > 0 {
 		for _, f := range finds {
-			fmt.Fprintf(&b, "- **[%s/%s] %s** — 目标 `%s`，CVSS %.1f，PoC: %s\n",
+			fmt.Fprintf(&b, "- **[%s/%s] %s** — target `%s`, CVSS %.1f, PoC: %s\n",
 				f.Severity, f.Vulnclass, f.Summary, f.Target, f.Cvss, truncateStr(f.Evidence, 120))
 		}
 	} else {
-		b.WriteString("本次无 finding 入库。\n")
+		b.WriteString("No findings were recorded this run.\n")
 	}
-	b.WriteString("\n## 经验教训\n")
+	b.WriteString("\n## Lessons Learned\n")
 	if len(facts) > 0 {
 		for i, m := range facts {
 			if i >= 30 {
@@ -321,13 +322,13 @@ func kbFallbackMarkdown(t kbTaskInfo, finds []kbFinding, facts, intents []string
 			fmt.Fprintf(&b, "- %s\n", m)
 		}
 	} else {
-		b.WriteString("本次无测试记忆。\n")
+		b.WriteString("No test memory this run.\n")
 	}
-	b.WriteString("\n## 下次建议\n\n- LLM 蒸馏失败，建议在知识库页点「重新生成」获取完整分析。\n")
+	b.WriteString("\n## Next-Time Recommendations\n\n- LLM distillation failed; click 'Regenerate' on the knowledge base page for a full analysis.\n")
 	return b.String()
 }
 
-// ============ 检索索引（bigram BOW，对齐 aipentest rag.py 兜底通道思路） ============
+// ============ Retrieval index (bigram BOW, mirroring the fallback channel in aipentest rag.py) ============
 
 const (
 	kbChunkSize    = 600
@@ -335,7 +336,7 @@ const (
 	kbBowDim       = 1024
 )
 
-// chunkKBText 按段落聚合切块：优先整段进块，超长段硬切，相邻块重叠。
+// chunkKBText aggregates text into chunks by paragraph: whole paragraphs go into a chunk first, over-long paragraphs are hard-split, adjacent chunks overlap.
 func chunkKBText(text string) []string {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -369,7 +370,7 @@ func chunkKBText(text string) []string {
 		buf.WriteString(p)
 	}
 	flush()
-	// 合并过短尾块（<80 字符并入前块）
+	// Merge overly short tail chunks (<80 characters are appended to the previous chunk)
 	merged := []string{}
 	for _, c := range chunks {
 		if len(merged) > 0 && len([]rune(c)) < 80 {
@@ -381,7 +382,7 @@ func chunkKBText(text string) []string {
 	return merged
 }
 
-// kbBow 稀疏 bigram BOW：unicode 双字 → crc32 → 1024 维桶 → L2 归一化。
+// kbBow sparse bigram BOW: unicode character pairs → crc32 → 1024 buckets → L2 normalisation.
 func kbBow(text string) map[int]float64 {
 	r := []rune(strings.ToLower(text))
 	if len(r) < 2 {
@@ -410,7 +411,7 @@ func kbBow(text string) map[int]float64 {
 
 
 
-// indexKBSummary 总结切块入 kb_chunks（重建式：先删旧块）。
+// indexKBSummary chunks a summary into kb_chunks (rebuild style: old chunks are deleted first).
 func (s *Server) indexKBSummary(taskID int64, summaryMD string) {
 	db := s.m.PG()
 	if _, err := db.Exec("DELETE FROM kb_chunks WHERE task_id=$1", taskID); err != nil {
@@ -423,7 +424,7 @@ func (s *Server) indexKBSummary(taskID int64, summaryMD string) {
 	}
 }
 
-// KBSearchResult 一条检索命中。
+// KBSearchResult is one retrieval hit.
 type KBSearchResult struct {
 	TaskID int64   `json:"task_id"`
 	Title  string  `json:"title"`
@@ -431,10 +432,10 @@ type KBSearchResult struct {
 	Text   string  `json:"text"`
 }
 
-// kbSearchRetrieval 检索入口（agent 工具与 UI 共用）：bigram 余弦 + 词面 LIKE 加成。
+// kbSearchRetrieval retrieval entry point (shared by the agent tool and the UI): bigram cosine + literal LIKE bonus.
 func (s *Server) kbSearchRetrieval(query string, topK int) ([]KBSearchResult, int, error) {
 	if strings.TrimSpace(query) == "" {
-		return nil, 0, fmt.Errorf("query 为空")
+		return nil, 0, fmt.Errorf("query is empty")
 	}
 	if topK <= 0 || topK > 20 {
 		topK = 5
@@ -468,7 +469,7 @@ ORDER BY c.id DESC LIMIT 4000`)
 				}
 			}
 		}
-		// 词面命中加成（标题/正文含查询词，粗粒度）
+		// Literal hit bonus (title/body contains the query term; coarse-grained)
 		if strings.Contains(strings.ToLower(text), qLower) || strings.Contains(strings.ToLower(title.String), qLower) {
 			score += 0.15
 		}

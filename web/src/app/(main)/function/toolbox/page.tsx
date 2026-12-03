@@ -532,7 +532,7 @@ function RepeaterTab() {
             <Card>
               <CardHeader className="py-2">
                 <CardTitle className="text-sm">
-                  Response{f ? ` · ${f.status_line}（${f.elapsed_ms} ms）` : ""}
+                  Response{f ? ` · ${f.status_line} (${f.elapsed_ms} ms)` : ""}
                 </CardTitle>
               </CardHeader>
               <CardContent className="p-2">

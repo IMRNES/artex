@@ -1,8 +1,8 @@
 package server
 
-// c2_classic.go — Classic C2 控制台（UI 移植自 github.com/Kxiandaoyan/github-C2
-// web-controller）。前端原样内嵌，本文件做 API 适配：把参考前端的 Flask 接口
-// 翻译到 goc2（会话=Agent，任务=命令，轮询=SSE 推送）。
+// c2_classic.go — Classic C2 console (UI ported from github.com/Kxiandaoyan/github-C2
+// web-controller). The frontend is embedded verbatim; this file adapts the API by translating the
+// reference frontend's Flask endpoints onto goc2 (session = Agent, task = command, polling = SSE push).
 
 import (
 	"context"
@@ -62,12 +62,12 @@ func (h *classicHub) publish(event string, data any) {
 	for ch := range h.subs {
 		select {
 		case ch <- msg:
-		default: // 慢消费者丢帧（终端有 messages 兜底拉取）
+		default: // slow consumers drop frames (the terminal falls back to pulling messages)
 		}
 	}
 }
 
-// ───────────────────────── 状态缓存 ─────────────────────────
+// ───────────────────────── state cache ─────────────────────────
 
 type classicEntry struct {
 	Name  string `json:"name"`
@@ -106,7 +106,7 @@ func c2xRandID() string {
 	return "cl_" + hex.EncodeToString(b)
 }
 
-// ───────────────────────── 轮询器（SSE 数据源） ─────────────────────────
+// ───────────────────────── poller (SSE data source) ─────────────────────────
 
 func (s *Server) c2xPollerStart() {
 	c2x.mu.Lock()
@@ -171,11 +171,11 @@ func (s *Server) c2xPollOnce(first bool) {
 			}
 			status, _ := tm["status"].(string)
 			if status != "done" && status != "failed" {
-				continue // 未完成不标记 seen——完成后才推（否则 queued 期被标 seen 永不推送）
+				continue // unfinished tasks are not marked seen — push only after completion (otherwise they get marked seen while queued and are never pushed)
 			}
 			seen[tid] = true
 			if first {
-				continue // 首帧历史任务不推送（messages 接口兜底拉取）
+				continue // the first frame does not push historical tasks (the messages endpoint pulls them instead)
 			}
 			typ, _ := tm["type"].(string)
 			args, _ := tm["args"].(map[string]any)
@@ -195,7 +195,7 @@ func (s *Server) c2xPollOnce(first bool) {
 					"agent_id": id, "filename": fname, "size": size, "method": "direct",
 				})
 			case "upload":
-				// 上传完成无终端输出
+				// an upload produces no terminal output
 			default:
 				if errs != "" {
 					out = "[ERROR] " + errs
@@ -208,7 +208,7 @@ func (s *Server) c2xPollOnce(first bool) {
 	}
 }
 
-// c2xAgentShape goc2 clients → 参考前端 Agent 卡片形状。
+// c2xAgentShape maps goc2 clients → the reference frontend's Agent card shape.
 func c2xAgentShape(clients []any) []map[string]any {
 	out := []map[string]any{}
 	now := time.Now()
@@ -249,7 +249,7 @@ func c2xAgentShape(clients []any) []map[string]any {
 	return out
 }
 
-// ───────────────────────── 静态资源 + SSE ─────────────────────────
+// ───────────────────────── static assets + SSE ─────────────────────────
 
 func (s *Server) c2classicPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -273,13 +273,13 @@ func (s *Server) c2classicStatic(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(p, ".js"):
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	}
-	// 迭代频繁：禁用启发式缓存，刷新即拿新版（旧 app.js 缓存曾致面板全 404 假象）
+	// Iterating often: disable heuristic caching so a refresh fetches the new build (a stale app.js cache once made the whole panel look like 404s)
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Write(b)
 }
 
 func (s *Server) c2classicStream(w http.ResponseWriter, r *http.Request) {
-	// 鉴权由 requireAuth 的 ?ticket= 一次性票据完成（isSSEPath 命中 /stream 后缀）
+	// Auth is handled by requireAuth's one-time ?ticket= (isSSEPath matches the /stream suffix)
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, 500, "streaming unsupported")
@@ -312,12 +312,12 @@ func (s *Server) c2classicStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// ───────────────────────── 适配 API ─────────────────────────
+// ───────────────────────── adapted API ─────────────────────────
 
 func (s *Server) c2xAgents(w http.ResponseWriter, r *http.Request) {
 	clients, err := c2Client().ListClients(r.Context(), nil)
 	if err != nil {
-		writeErr(w, 502, "goc2 不可达: "+err.Error())
+		writeC2Err(w, err)
 		return
 	}
 	s.c2xPollerStart()
@@ -352,13 +352,13 @@ func (s *Server) c2xAgentNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := c2Client().UpdateNotes(r.Context(), id, truncateStr(b.Note, 500)); err != nil {
-		writeErr(w, 502, "更新失败: "+err.Error())
+		writeErr(w, 502, "update failed: "+err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// c2xCommand 参考前端 /api/command：文件类/采集类命令同步拦截，其余入 goc2 队列。
+// c2xCommand mirrors the reference frontend's /api/command: file/collection commands are intercepted synchronously, the rest go to the goc2 queue.
 func (s *Server) c2xCommand(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		AgentID string `json:"agent_id"`
@@ -383,7 +383,7 @@ func (s *Server) c2xCommand(w http.ResponseWriter, r *http.Request) {
 		p := strings.Trim(strings.TrimSpace(strings.TrimPrefix(cmd, "upload ")), "\"")
 		tid, err := c2Client().EnqueueTask(r.Context(), b.AgentID, "download", map[string]any{"path": p})
 		if err != nil {
-			writeErr(w, 502, "download 任务下发失败: "+err.Error())
+			writeErr(w, 502, "failed to dispatch download task: "+err.Error())
 			return
 		}
 		writeJSON(w, 200, map[string]any{"command_id": tid, "command": cmd})
@@ -411,7 +411,7 @@ func (s *Server) c2xCommand(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"command_id": tid, "command": cmd})
 }
 
-// c2xFileListCmd ls/dir → 目录列表（缓存 + file_list 事件）。
+// c2xFileListCmd ls/dir → directory listing (cache + file_list event).
 func (s *Server) c2xFileListCmd(w http.ResponseWriter, r *http.Request, agent, cmd string, isWin bool) {
 	p := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(cmd, "ls"), "dir"))
 	if p == "" {
@@ -422,7 +422,7 @@ func (s *Server) c2xFileListCmd(w http.ResponseWriter, r *http.Request, agent, c
 		}
 	}
 	p = strings.Trim(p, "\"")
-	// Windows 会话收到 unix 形态路径（前端旧缓存/手输）→ 回主目录
+	// A Windows session receiving a unix-style path (stale frontend cache / manual entry) → fall back to the home directory
 	if isWin && (strings.HasPrefix(p, "/") || p == "") {
 		p = "C:\\Users\\Public"
 	}
@@ -450,7 +450,7 @@ func (s *Server) c2xFileListCmd(w http.ResponseWriter, r *http.Request, agent, c
 	writeJSON(w, 200, map[string]any{"command_id": c2xRandID(), "command": cmd})
 }
 
-// c2xFilePreview readfile → 预览载荷（text 走 content，二进制走 b64，≤96KB）。
+// c2xFilePreview readfile → preview payload (text via content, binary via b64, ≤96KB).
 func (s *Server) c2xFilePreview(w http.ResponseWriter, r *http.Request, agent, p string, isWin bool) {
 	var execCmd string
 	if isWin {
@@ -462,7 +462,7 @@ func (s *Server) c2xFilePreview(w http.ResponseWriter, r *http.Request, agent, p
 	payload := map[string]any{"path": p}
 	switch {
 	case err != nil:
-		payload["content"] = "[预览失败] " + err.Error()
+		payload["content"] = "[preview failed] " + err.Error()
 	case strings.TrimSpace(out) == "TOO_LARGE":
 		payload["content"] = "[FILE_PREVIEW_NOTICE] too large (>96KB)"
 	default:
@@ -474,14 +474,14 @@ func (s *Server) c2xFilePreview(w http.ResponseWriter, r *http.Request, agent, p
 				payload["b64"] = base64.StdEncoding.EncodeToString(raw)
 			}
 		} else {
-			payload["content"] = "[预览失败] base64 解码失败：" + truncateStr(out, 80)
+			payload["content"] = "[preview failed] base64 decode failed: " + truncateStr(out, 80)
 		}
 	}
 	c2xHub.publish("file_preview", map[string]any{"agent_id": agent, "data": c2xJSON(payload)})
 	writeJSON(w, 200, map[string]any{"command_id": c2xRandID(), "command": "readfile " + p})
 }
 
-// c2xFileDelete rm → OS 感知删除。
+// c2xFileDelete rm → OS-aware delete.
 func (s *Server) c2xFileDelete(w http.ResponseWriter, r *http.Request, agent, cmd string, isWin bool) {
 	p := strings.Trim(strings.TrimSpace(strings.TrimPrefix(cmd, "rm ")), "\"")
 	p = strings.TrimPrefix(strings.TrimPrefix(p, "-f "), "-rf ")
@@ -494,7 +494,7 @@ func (s *Server) c2xFileDelete(w http.ResponseWriter, r *http.Request, agent, cm
 	out, err := s.c2ExecAndWait(r, agent, execCmd)
 	msg := "deleted: " + p
 	if err != nil {
-		msg = "[删除失败] " + err.Error()
+		msg = "[delete failed] " + err.Error()
 	} else if strings.TrimSpace(out) != "" {
 		msg = out
 	}
@@ -528,14 +528,14 @@ func (s *Server) c2xScheduleCmd(w http.ResponseWriter, r *http.Request, agent, c
 		return
 	}
 	if verb == "add" && (secs < 10 || sub == "") {
-		writeErr(w, 400, "间隔须 ≥10 秒且命令非空")
+		writeErr(w, 400, "the interval must be ≥10 seconds and the command must not be empty")
 		return
 	}
 	execCmd := c2ScheduleCmd(isWin, verb, secs, sub, jobID)
 	out, err := s.c2ExecAndWait(r, agent, execCmd)
 	content := out
 	if err != nil {
-		content = "[schedule 失败] " + err.Error()
+		content = "[schedule failed] " + err.Error()
 	}
 	c2xHub.publish("response", map[string]any{
 		"agent_id": agent, "response_to": "", "content": content,
@@ -544,10 +544,11 @@ func (s *Server) c2xScheduleCmd(w http.ResponseWriter, r *http.Request, agent, c
 	writeJSON(w, 200, map[string]any{"command_id": c2xRandID(), "command": cmd})
 }
 
-// c2xCollect sysinfo/sensitive 采集（异步：9 条命令需 30~70 秒，同步会卡死
-// 按钮/HTTP 超时——立即返回，完成后经 SSE 事件送达前端渲染）。
+// c2xCollect sysinfo/sensitive collection (async: 9 commands take 30–70 seconds, so running it
+// synchronously would hang the button / time out the HTTP request — return immediately and deliver
+// the result to the frontend via an SSE event once done).
 func (s *Server) c2xCollect(w http.ResponseWriter, r *http.Request, agent, kind string, isWin bool) {
-	// 独立 ctx：r.Context() 在 handler 返回后即取消，goroutine 内全部调用会瞬间失败
+	// Separate ctx: r.Context() is cancelled as soon as the handler returns, so every call inside the goroutine would fail instantly
 	go s.c2xCollectRun(context.Background(), agent, kind, isWin)
 	writeJSON(w, 200, map[string]any{"command_id": c2xRandID(), "command": kind})
 }
@@ -561,16 +562,16 @@ func (s *Server) c2xCollectRun(ctx context.Context, agent, kind string, isWin bo
 	}
 	var sb strings.Builder
 	if kind == "sysinfo" {
-		sb.WriteString("===== 系统信息快照 =====\n\n")
+		sb.WriteString("===== System Information Snapshot =====\n\n")
 	} else {
-		sb.WriteString("===== 敏感文件扫描 =====\n\n")
+		sb.WriteString("===== Sensitive File Scan =====\n\n")
 	}
 	cli := c2Client()
 	for _, c := range cmds {
 		out, err := c2RunTaskWait(ctx, cli, agent, "exec", map[string]any{"cmd": c}, 90*time.Second)
 		if err != nil {
 			if kind == "sysinfo" {
-				sb.WriteString(fmt.Sprintf("--- %s ---\n[错误] %s\n\n", c, err.Error()))
+				sb.WriteString(fmt.Sprintf("--- %s ---\n[error] %s\n\n", c, err.Error()))
 			}
 			continue
 		}
@@ -700,7 +701,7 @@ func (s *Server) c2xFilesUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		arg := map[string]any{"path": full, "data": base64.StdEncoding.EncodeToString(data[i*chunk:end])}
 		if _, err := c2Client().EnqueueTask(r.Context(), agent, "upload", arg); err != nil {
-			writeErr(w, 502, fmt.Sprintf("chunk %d 失败: %v", i, err))
+			writeErr(w, 502, fmt.Sprintf("chunk %d failed: %v", i, err))
 			return
 		}
 	}
@@ -808,7 +809,7 @@ func (s *Server) c2xSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"password_set": true, "poll_interval": 30, "issue_limit": 50,
 		"web_username": "forang", "always_poll": false,
-		"worker_urls": "(goc2 内置)", "github_token": "", "notion_token": "",
+		"worker_urls": "(goc2 built-in)", "github_token": "", "notion_token": "",
 	})
 }
 
@@ -816,7 +817,7 @@ func (s *Server) c2xStubOK(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// ───────────────────────── 目录列表解析（Go 版 parseLs/parseDirWin） ─────────────────────────
+// ───────────────────────── directory listing parsing (Go port of parseLs/parseDirWin) ─────────────────────────
 
 var (
 	winDirRe = regexp.MustCompile(`^(\d{4}[/-]\d{2}[/-]\d{2}\s+\d{2}:\d{2}(?:\s*[AP]M)?|\d{1,2}[/-]\d{1,2}[/-]\d{4}\s+\d{1,2}:\d{2}\s*[AP]M)\s+(<DIR>|<JUNCTION>|<SYMLINKD>|[\d,\.]+)\s+(.+)$`)
@@ -877,13 +878,13 @@ func c2xParseEntries(out string, isWin bool) []classicEntry {
 	return entries
 }
 
-// ───────────────────────── FORANG 功能面板端点 ─────────────────────────
+// ───────────────────────── FORANG feature panel endpoints ─────────────────────────
 
-// c2xProcList 进程列表（win=tasklist CSV，linux=ps aux）。
+// c2xProcList process list (win = tasklist CSV, linux = ps aux).
 func (s *Server) c2xProcList(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("agent_id")
 	if id == "" {
-		writeErr(w, 400, "agent_id 必填")
+		writeErr(w, 400, "agent_id is required")
 		return
 	}
 	isWin := s.c2IsWin(r.Context(), id)
@@ -895,7 +896,7 @@ func (s *Server) c2xProcList(w http.ResponseWriter, r *http.Request) {
 		out, err = s.c2ExecAndWait(r, id, "ps aux | head -120")
 	}
 	if err != nil {
-		writeErr(w, 502, "执行失败: "+err.Error())
+		writeErr(w, 502, "execution failed: "+err.Error())
 		return
 	}
 	type proc struct {
@@ -925,7 +926,7 @@ func (s *Server) c2xProcList(w http.ResponseWriter, r *http.Request) {
 		}
 		procs = append(procs, proc{PID: f[1], Cmd: strings.Join(f[10:], " ")[:c2xMin(90, len(strings.Join(f[10:], " ")))], Mem: f[3]})
 	}
-	s.c2GraphAction(id, "collect", "进程列表采集", fmt.Sprintf("%d 进程", len(procs)), true)
+	s.c2GraphAction(id, "collect", "Process list collection", fmt.Sprintf("%d processes", len(procs)), true)
 	writeJSON(w, 200, map[string]any{"procs": procs, "is_win": isWin})
 }
 
@@ -933,14 +934,14 @@ var procCSVRe = regexp.MustCompile(`^"([^"]+)","(\d+)","[^"]*","\d+","([^"]*)"$`
 
 func c2xMin(a, b int) int { if a < b { return a }; return b }
 
-// c2xProcKill 进程终止。
+// c2xProcKill terminates a process.
 func (s *Server) c2xProcKill(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		AgentID string `json:"agent_id"`
 		PID     string `json:"pid"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.AgentID == "" || b.PID == "" {
-		writeErr(w, 400, "agent_id 与 pid 必填")
+		writeErr(w, 400, "agent_id and pid are required")
 		return
 	}
 	var cmd string
@@ -952,16 +953,16 @@ func (s *Server) c2xProcKill(w http.ResponseWriter, r *http.Request) {
 	out, err := s.c2ExecAndWait(r, b.AgentID, cmd)
 	msg := "killed " + b.PID
 	if err != nil {
-		msg = "[失败] " + err.Error()
+		msg = "[failed] " + err.Error()
 	} else if strings.TrimSpace(out) != "" {
 		msg = out
 	}
 	s.c2Audit(b.AgentID, "", "proc_kill", "pid="+b.PID)
-	s.c2GraphAction(b.AgentID, "action", "Kill 进程 "+b.PID, msg, err == nil)
+	s.c2GraphAction(b.AgentID, "action", "Kill process "+b.PID, msg, err == nil)
 	writeJSON(w, 200, map[string]any{"output": msg})
 }
 
-// c2xNetScan 端口扫描（以目标机为跳板，win=PS TcpClient / linux=bash /dev/tcp）。
+// c2xNetScan port scan (using the target host as a pivot; win = PS TcpClient, linux = bash /dev/tcp).
 func (s *Server) c2xNetScan(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		AgentID string `json:"agent_id"`
@@ -969,7 +970,7 @@ func (s *Server) c2xNetScan(w http.ResponseWriter, r *http.Request) {
 		Ports   []int  `json:"ports"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.AgentID == "" || b.Host == "" || len(b.Ports) == 0 {
-		writeErr(w, 400, "agent_id/host/ports 必填")
+		writeErr(w, 400, "agent_id/host/ports are required")
 		return
 	}
 	isWin := s.c2IsWin(r.Context(), b.AgentID)
@@ -992,20 +993,20 @@ func (s *Server) c2xNetScan(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.c2ExecAndWait(r, b.AgentID, cmd)
 	if err != nil {
-		out = "[失败] " + err.Error()
+		out = "[failed] " + err.Error()
 	}
 	s.c2Audit(b.AgentID, "", "portscan", b.Host)
-	s.c2GraphAction(b.AgentID, "action", "端口扫描 "+b.Host+"（"+fmt.Sprint(len(b.Ports))+" 端口）", truncateStr(out, 1200), err == nil)
+	s.c2GraphAction(b.AgentID, "action", "Port scan "+b.Host+" ("+fmt.Sprint(len(b.Ports))+" ports)", truncateStr(out, 1200), err == nil)
 	writeJSON(w, 200, map[string]any{"output": out})
 }
 
-// c2xNetNetstat netstat。
+// c2xNetNetstat netstat.
 func (s *Server) c2xNetNetstat(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		AgentID string `json:"agent_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.AgentID == "" {
-		writeErr(w, 400, "agent_id 必填")
+		writeErr(w, 400, "agent_id is required")
 		return
 	}
 	var cmd string
@@ -1016,12 +1017,12 @@ func (s *Server) c2xNetNetstat(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.c2ExecAndWait(r, b.AgentID, cmd)
 	if err != nil {
-		out = "[失败] " + err.Error()
+		out = "[failed] " + err.Error()
 	}
 	writeJSON(w, 200, map[string]any{"output": out})
 }
 
-// c2xPluginsList 插件列表。
+// c2xPluginsList plugin list.
 func (s *Server) c2xPluginsList(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.m.PG().Query(`SELECT id, name, COALESCE(description,''), builtin FROM c2_plugins ORDER BY builtin DESC, id`)
 	if err != nil {
@@ -1046,21 +1047,21 @@ func (s *Server) c2xPluginsList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"plugins": out})
 }
 
-// c2xPluginsRun 执行插件（OS 感知命令集，逐条聚合）。
+// c2xPluginsRun runs a plugin (OS-aware command set, aggregating step by step).
 func (s *Server) c2xPluginsRun(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		AgentID  string `json:"agent_id"`
 		PluginID int64  `json:"plugin_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.AgentID == "" || b.PluginID <= 0 {
-		writeErr(w, 400, "agent_id/plugin_id 必填")
+		writeErr(w, 400, "agent_id/plugin_id are required")
 		return
 	}
 	var name string
 	var cmdsB, wcmdsB []byte
 	if err := s.m.PG().QueryRow(`SELECT name, commands, COALESCE(commands_win,'') FROM c2_plugins WHERE id=$1`, b.PluginID).
 		Scan(&name, &cmdsB, &wcmdsB); err != nil {
-		writeErr(w, 404, "插件不存在")
+		writeErr(w, 404, "plugin not found")
 		return
 	}
 	isWin := s.c2IsWin(r.Context(), b.AgentID)
@@ -1070,7 +1071,7 @@ func (s *Server) c2xPluginsRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(commands) == 0 {
 		if err := json.Unmarshal(cmdsB, &commands); err != nil || len(commands) == 0 {
-			writeErr(w, 500, "插件命令解析失败")
+			writeErr(w, 500, "failed to parse plugin commands")
 			return
 		}
 	}
@@ -1105,15 +1106,15 @@ func (s *Server) c2xPluginsRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.c2Audit(b.AgentID, "", "plugin_run", name)
-	s.c2GraphAction(b.AgentID, "plugin", "插件 "+name+fmt.Sprintf("（%d/%d 条成功）", okCnt, len(steps)), truncateStr(first, 1200), okCnt > 0)
+	s.c2GraphAction(b.AgentID, "plugin", "Plugin "+name+fmt.Sprintf(" (%d/%d steps succeeded)", okCnt, len(steps)), truncateStr(first, 1200), okCnt > 0)
 	writeJSON(w, 200, map[string]any{"plugin": name, "steps": steps})
 }
 
-// c2xGraph 攻击链路图节点。
+// c2xGraph attack chain graph nodes.
 func (s *Server) c2xGraph(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("agent_id")
 	if id == "" {
-		writeErr(w, 400, "agent_id 必填")
+		writeErr(w, 400, "agent_id is required")
 		return
 	}
 	rows, err := s.m.PG().Query(`SELECT node_type, label, COALESCE(detail,''), status, created_at
@@ -1143,13 +1144,13 @@ func (s *Server) c2xGraph(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"nodes": out})
 }
 
-// c2xJSON marshal 容错（不 panic）。
+// c2xJSON tolerant marshal (never panics).
 func c2xJSON(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
 }
 
-// ───────────────────────── 路由注册 ─────────────────────────
+// ───────────────────────── route registration ─────────────────────────
 
 func (s *Server) registerC2ClassicRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/tools/c2/classic/page", s.c2classicPage)

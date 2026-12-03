@@ -1,11 +1,12 @@
 package server
 
-// c2_settings.go — goc2 (C2 teamserver) 连接配置：settings 键 c2_url/c2_token，
-// 启动与保存时同步进 c2client 运行时默认（优先级 settings > env > 内置默认）。
-// token 只进服务端 settings 表，绝不写进代码/仓库。
+// c2_settings.go — goc2 (C2 teamserver) connection config: settings keys c2_url/c2_token,
+// synced into the c2client runtime defaults at startup and on save (priority: settings > env > built-in default).
+// The token only ever goes into the server-side settings table, never into code or the repository.
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -17,20 +18,30 @@ const (
 	settingC2Token = "c2_token"
 )
 
-// syncC2Settings 把 settings 里的 goc2 配置同步进 c2client 默认值。
-// 未配置时不动（保留 env/内置默认）。
+// syncC2Settings syncs the goc2 config from settings into the c2client defaults.
+// When nothing is configured the env/built-in defaults are kept.
 func (s *Server) syncC2Settings() {
-	u, okU, _ := s.m.PG().GetSetting(settingC2URL)
-	t, okT, _ := s.m.PG().GetSetting(settingC2Token)
-	if (!okU || strings.TrimSpace(u) == "") && (!okT || strings.TrimSpace(t) == "") {
+	if s.m == nil || s.m.pg == nil {
 		return
 	}
-	base := c2client.CurrentOrDefault()
-	if okU && strings.TrimSpace(u) != "" {
-		base.BaseURL = strings.TrimRight(strings.TrimSpace(u), "/")
+	u, okU, _ := s.m.PG().GetSetting(settingC2URL)
+	t, okT, _ := s.m.PG().GetSetting(settingC2Token)
+	applyC2Config(u, okU, t, okT)
+}
+
+// applyC2Config resolves the effective goc2 config and installs it as the runtime default.
+// Precedence: saved setting > environment > built-in default.
+//
+// It rebuilds from the environment on every call instead of patching whatever is currently
+// live. Patching left a previously-saved token in effect after the operator cleared the
+// field, so a deliberate credential reset silently did nothing until the next restart.
+func applyC2Config(url string, urlSet bool, token string, tokenSet bool) {
+	base := c2client.FromEnv()
+	if urlSet && strings.TrimSpace(url) != "" {
+		base.BaseURL = strings.TrimRight(strings.TrimSpace(url), "/")
 	}
-	if okT && strings.TrimSpace(t) != "" {
-		base.Token = strings.TrimSpace(t)
+	if tokenSet && strings.TrimSpace(token) != "" {
+		base.Token = strings.TrimSpace(token)
 	}
 	c2client.SetDefault(base)
 }
@@ -38,12 +49,12 @@ func (s *Server) syncC2Settings() {
 func (s *Server) c2SettingsGet(w http.ResponseWriter, r *http.Request) {
 	u, _, _ := s.m.PG().GetSetting(settingC2URL)
 	t, _, _ := s.m.PG().GetSetting(settingC2Token)
-	// token 只回前 6 位供确认，完整值不下发
+	// only the first 6 characters of the token are returned for confirmation; the full value is never sent down
 	masked := ""
 	if len(t) > 6 {
 		masked = t[:6] + "…"
 	} else if t != "" {
-		masked = "已设置"
+		masked = "configured"
 	}
 	writeJSON(w, 200, map[string]any{"url": u, "token_masked": masked})
 }
@@ -58,7 +69,7 @@ func (s *Server) c2SettingsSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.URL != "" && !strings.HasPrefix(strings.TrimSpace(body.URL), "http") {
-		writeErr(w, 400, "url 需以 http(s):// 开头")
+		writeErr(w, 400, "url must start with http(s)://")
 		return
 	}
 	if body.URL != "" {
@@ -67,7 +78,7 @@ func (s *Server) c2SettingsSet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// token 空串=清除配置（回退 env/默认）；占位符 "…" 表示不改
+	// empty token = clear the config (fall back to env/default); the "…" placeholder means leave it unchanged
 	if body.Token != "…" {
 		if err := s.m.PG().SetSetting(settingC2Token, strings.TrimSpace(body.Token)); err != nil {
 			writeErr(w, 500, err.Error())
@@ -75,11 +86,14 @@ func (s *Server) c2SettingsSet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.syncC2Settings()
-	// 探活：列一次 clients 验证配置
+	// Liveness probe: list clients once to validate the config. A missing token is reported as
+	// a configuration problem, not "unreachable" — the two need different fixes.
 	cli := c2client.New(c2client.CurrentOrDefault())
 	_, err := cli.ListClients(r.Context(), nil)
 	status := "ok"
-	if err != nil {
+	if errors.Is(err, c2client.ErrNotConfigured) {
+		status = "not configured: " + err.Error()
+	} else if err != nil {
 		status = "unreachable: " + err.Error()
 	}
 	writeJSON(w, 200, map[string]any{"ok": err == nil, "status": status})

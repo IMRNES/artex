@@ -1925,38 +1925,38 @@ export interface TavilyKeyRow {
 }
 
 export interface UpdateCheck {
-  /** 当前运行的版本；开发构建为 "dev" 或 git describe 的带后缀形式。 */
+  /** The version currently running; a dev build is "dev" or git describe's suffixed form. */
   current: string;
-  /** 运行形态。docker 下换装只作用于容器可写层，重建容器会退回镜像版本。 */
+  /** Runtime shape. Under docker an upgrade only touches the container's writable layer, so recreating the container reverts to the image version. */
   mode: "docker" | "binary";
   os: string;
   arch: string;
   repo: string;
-  /** 是否存在可回滚的上一版本（artex.old）。 */
+  /** Whether a rollback target exists (artex.old). */
   has_backup: boolean;
-  /** 本次启动时自更新自举的结论（换装失败 / 已回滚等），无事发生时为空。 */
+  /** The self-update bootstrap verdict for this boot (swap failed, rolled back, …); empty when nothing happened. */
   boot_notice?: string;
   rolled_back?: boolean;
-  /** 查询 GitHub 失败时给出原因，此时下面的字段都不会有。 */
+  /** Why the GitHub query failed; when set, none of the fields below are present. */
   error?: string;
   latest?: string;
   notes?: string;
   html_url?: string;
   published_at?: string;
-  /** 当前平台对应的发布包名，以及该 Release 是否真的带了它。 */
+  /** The release asset name for this platform, and whether that Release actually ships it. */
   asset?: string;
   asset_available?: boolean;
   size?: number;
   has_update?: boolean;
-  /** 双方版本号是否可比较；开发构建为 false，此时禁用一键更新。 */
+  /** Whether the two versions are comparable; false for a dev build, which disables one-click update. */
   comparable?: boolean;
-  /** comparable 为 false 时的说明。 */
+  /** Explanation shown when comparable is false. */
   reason?: string;
 }
 
 export interface UpdateProgress {
   phase: "idle" | "downloading" | "verifying" | "extracting" | "staged" | "failed";
-  /** 仅下载阶段有意义（0-100）；其余阶段为 -1。 */
+  /** Meaningful only during the download phase (0-100); -1 everywhere else. */
   percent: number;
   message: string;
   version?: string;

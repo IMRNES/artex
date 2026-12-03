@@ -1,10 +1,10 @@
 package server
 
-// mumu.go — MuMu 模拟器一键启动（agent 部署在物理机，平台经 HTTP 指挥）：
-//   GET  /api/tools/mumu/status   agent 在线 + 模拟器运行状态
-//   POST /api/tools/mumu/launch   一键启动（agent 拉起 MuMu 并等 Android ready）
-//   POST /api/tools/mumu/connect  平台侧 adb connect <物理机IP>:16384（VM 直连 MuMu）
-// agent 协议：X-Token 头；配置 settings 键 mumu_agent_url / mumu_agent_token。
+// mumu.go — one-click launch of the MuMu emulator (the agent runs on the physical host; the platform drives it over HTTP):
+//   GET  /api/tools/mumu/status   agent online + emulator running state
+//   POST /api/tools/mumu/launch   one-click launch (the agent starts MuMu and waits for Android to be ready)
+//   POST /api/tools/mumu/connect  platform-side adb connect <physical host IP>:16384 (the VM talks to MuMu directly)
+// agent protocol: X-Token header; config settings keys mumu_agent_url / mumu_agent_token.
 
 import (
 	"context"
@@ -21,7 +21,7 @@ import (
 const (
 	settingMumuURL   = "mumu_agent_url"
 	settingMumuToken = "mumu_agent_token"
-	settingMumuPath  = "mumu_launch_path" // 用户输入的 MuMu 启动路径（物理机）
+	settingMumuPath  = "mumu_launch_path" // MuMu launch path entered by the user (on the physical host)
 )
 
 func (s *Server) mumuConfig() (string, string) {
@@ -36,7 +36,7 @@ func (s *Server) mumuConfig() (string, string) {
 	return strings.TrimRight(u, "/"), t
 }
 
-// mumuAgent 调 agent（超时 8s；launch 等待可能 60s+ 由调用方传超时）。body 可为 nil。
+// mumuAgent calls the agent (8s default timeout; launch may wait 60s+, so the caller passes the timeout). body may be nil.
 func (s *Server) mumuAgent(method, path string, timeout time.Duration, body map[string]any) ([]byte, int, error) {
 	u, tok := s.mumuConfig()
 	var rd io.Reader
@@ -55,7 +55,7 @@ func (s *Server) mumuAgent(method, path string, timeout time.Duration, body map[
 	cli := &http.Client{Timeout: timeout}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("agent 不可达（%s）: %w", u, err)
+		return nil, 0, fmt.Errorf("agent unreachable (%s): %w", u, err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -77,34 +77,34 @@ func (s *Server) mumuStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": st})
 }
 
-// POST /api/tools/mumu/launch — 一键启动：agent 拉起 MuMu（阻塞到 ready，超时 120s）→ 自动 adb connect。
+// POST /api/tools/mumu/launch — one-click launch: the agent starts MuMu (blocks until ready, 120s timeout) → automatic adb connect.
 func (s *Server) mumuLaunch(w http.ResponseWriter, r *http.Request) {
 	lp, _, _ := s.m.PG().GetSetting(settingMumuPath)
 	b, code, err := s.mumuAgent(http.MethodPost, "/mumu/launch", 150*time.Second,
 		map[string]any{"path": lp})
 	if err != nil {
-		writeErr(w, 502, "启动失败: "+err.Error())
+		writeErr(w, 502, "launch failed: "+err.Error())
 		return
 	}
 	if code != 200 {
-		writeErr(w, 502, "agent 返回 "+itoa(code)+": "+string(b))
+		writeErr(w, 502, "agent returned "+itoa(code)+": "+string(b))
 		return
 	}
 	var st map[string]any
 	_ = json.Unmarshal(b, &st)
-	// Android ready 后自动 adb connect（VM 侧直连物理机的 MuMu adb 端口）
+	// once Android is ready, adb connect automatically (the VM connects straight to MuMu's adb port on the physical host)
 	adbOut := s.mumuAdbConnect()
 	writeJSON(w, 200, map[string]any{"data": map[string]any{
 		"launch": st, "adb": adbOut,
 	}})
 }
 
-// POST /api/tools/mumu/connect — 平台侧 adb connect（物理机IP:16384，host 取自 agent url）。
+// POST /api/tools/mumu/connect — platform-side adb connect (physical host IP:16384, host taken from the agent url).
 func (s *Server) mumuConnect(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": s.mumuAdbConnect()})
 }
 
-// mumuAdbConnect 在 VM 上执行 adb connect <host>:16384 + devices。
+// mumuAdbConnect runs adb connect <host>:16384 + devices on the VM.
 func (s *Server) mumuAdbConnect() map[string]any {
 	u, _ := s.mumuConfig()
 	pu, err := url.Parse(u)
@@ -115,7 +115,7 @@ func (s *Server) mumuAdbConnect() map[string]any {
 	target := host + ":16384"
 	adb, _ := exec.LookPath("adb")
 	if adb == "" {
-		return map[string]any{"error": "VM 未安装 adb（apt install adb）", "target": target}
+		return map[string]any{"error": "adb is not installed on the VM (apt install adb)", "target": target}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -129,8 +129,7 @@ func (s *Server) mumuAdbConnect() map[string]any {
 	}
 }
 
-
-// GET /api/tools/mumu/config — agent 地址/token（脱敏）+ 启动路径。
+// GET /api/tools/mumu/config — agent address/token (masked) + launch path.
 func (s *Server) mumuConfigGet(w http.ResponseWriter, r *http.Request) {
 	u, t := s.mumuConfig()
 	lp, _, _ := s.m.PG().GetSetting(settingMumuPath)
@@ -141,11 +140,11 @@ func (s *Server) mumuConfigGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"agent_url": u, "token_masked": masked, "launch_path": lp})
 }
 
-// POST /api/tools/mumu/config — 保存启动路径（及可选 agent 地址/token）。
+// POST /api/tools/mumu/config — save the launch path (and the optional agent address/token).
 func (s *Server) mumuConfigSet(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		AgentURL string `json:"agent_url"`
-		Token    string `json:"token"`
+		AgentURL   string `json:"agent_url"`
+		Token      string `json:"token"`
 		LaunchPath string `json:"launch_path"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {

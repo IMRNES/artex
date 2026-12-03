@@ -1,9 +1,9 @@
-// Package c2client — goc2 teamserver 管理 API 的 Go 客户端（移植自 AI-PENTEST
-// backend/app/core/goc2.py）。C2 核心由独立运行的 goc2-server 承载
-// （/api/v1/c2/* 契约），本包只做 HTTP 对接，不移植服务器本体。
+// Package c2client — a Go client for the goc2 teamserver admin API (ported from AI-PENTEST's
+// backend/app/core/goc2.py). The C2 core is hosted by a separately running goc2-server (the
+// /api/v1/c2/* contract); this package only speaks HTTP to it and does not port the server itself.
 //
-// 配置：环境变量 GOC2_URL（默认 http://172.25.0.1:18400，compose 网关 → 宿主机
-// admin 面）、GOC2_TOKEN（默认 goc2-admin）。
+// Config comes from GOC2_URL (default http://172.25.0.1:18400, the compose gateway to the host's
+// admin interface) and GOC2_TOKEN.
 package c2client
 
 import (
@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,30 +22,31 @@ import (
 	"time"
 )
 
-// DefaultURL 保持与 Python 侧一致；DefaultToken 已移除（2026-11-04 自审计 1934）：
-// 静态默认 token = 任何未改配置的部署共享同一凭据。现 fail-closed——必须显式配置
-// GOC2_TOKEN 环境变量或平台设置里的 c2_token，否则 C2 调用返回明确错误。
+// DefaultURL matches the Python side. DefaultToken was removed (2026-11-04 self-audit 1934):
+// a static default token means every unconfigured deployment shares one credential. It is now
+// fail-closed — GOC2_TOKEN or the platform's c2_token setting must be set explicitly, otherwise
+// C2 calls return a clear error.
 const (
 	DefaultURL = "http://172.25.0.1:18400"
 )
 
-// Config goc2 admin 面连接配置。
+// Config holds the goc2 admin interface connection settings.
 type Config struct {
 	BaseURL string
 	Token   string
 }
 
-// FromEnv 从环境变量构造配置（缺省回退默认值）。
+// FromEnv builds a config from the environment (falling back to defaults).
 func FromEnv() Config {
 	u := strings.TrimSpace(os.Getenv("GOC2_URL"))
 	if u == "" {
 		u = DefaultURL
 	}
-	t := strings.TrimSpace(os.Getenv("GOC2_TOKEN")) // 空=未配置；调用侧对空 token 给出明确错误
+	t := strings.TrimSpace(os.Getenv("GOC2_TOKEN")) // empty = not configured; the caller raises a clear error on an empty token
 	return Config{BaseURL: strings.TrimRight(u, "/"), Token: t}
 }
 
-// ---- 全局默认配置（server 侧用 settings 覆盖，优先级：settings > env > 内置默认） ----
+// ---- Global default config (the server overrides it from settings; precedence: settings > env > built-in default) ----
 
 var (
 	defaultMu       sync.RWMutex
@@ -52,14 +54,14 @@ var (
 	defaultCfgValid bool
 )
 
-// SetDefault 服务启动/设置变更时写入的运行时默认配置。
+// SetDefault stores the runtime default, written at startup and on settings changes.
 func SetDefault(cfg Config) {
 	defaultMu.Lock()
 	defaultCfg, defaultCfgValid = cfg, strings.TrimSpace(cfg.BaseURL) != ""
 	defaultMu.Unlock()
 }
 
-// CurrentOrDefault 当前生效配置：settings 覆盖 → env → 内置默认。
+// CurrentOrDefault is the effective config: settings override → env → built-in default.
 func CurrentOrDefault() Config {
 	defaultMu.RLock()
 	defer defaultMu.RUnlock()
@@ -69,7 +71,7 @@ func CurrentOrDefault() Config {
 	return FromEnv()
 }
 
-// Client goc2 admin API 客户端。
+// Client is a goc2 admin API client.
 type Client struct {
 	cfg Config
 	hc  *http.Client
@@ -82,8 +84,13 @@ func New(cfg Config) *Client {
 	return &Client{cfg: cfg, hc: &http.Client{Timeout: 20 * time.Second}}
 }
 
-// Request 通用请求：返回 goc2 的 {"data":...} 原始包裹。错误契约是
-// {"detail": ...} + HTTP 状态码。
+// ErrNotConfigured is returned when no goc2 access token is set. Callers use errors.Is to
+// tell a configuration gap (fix it in Settings) apart from a genuine network failure, so the
+// operator is not told "unreachable" when the real problem is a missing credential.
+var ErrNotConfigured = errors.New("goc2 access token is not configured")
+
+// Request is the generic call: it returns goc2's raw {"data":...} envelope. The error contract is
+// {"detail": ...} plus an HTTP status code.
 func (c *Client) Request(ctx context.Context, method, path string, params url.Values, jsonBody any) (map[string]any, error) {
 	u := c.cfg.BaseURL + "/api/v1/c2" + path
 	if len(params) > 0 {
@@ -98,7 +105,7 @@ func (c *Client) Request(ctx context.Context, method, path string, params url.Va
 		body = bytes.NewReader(b)
 	}
 	if strings.TrimSpace(c.cfg.Token) == "" {
-		return nil, fmt.Errorf("goc2 未配置访问 token：请在平台设置（或环境变量 GOC2_TOKEN）里配置 c2_token（自审计 1934 后不再提供默认 token）")
+		return nil, fmt.Errorf("%w: set c2_token in the platform settings (or GOC2_TOKEN in the environment)", ErrNotConfigured)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
@@ -110,16 +117,16 @@ func (c *Client) Request(ctx context.Context, method, path string, params url.Va
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("goc2 不可达（%s）: %w", c.cfg.BaseURL, err)
+		return nil, fmt.Errorf("goc2 unreachable (%s): %w", c.cfg.BaseURL, err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20)) // DLL+trailer 的 JSON 可达 ~25MB（b64 膨胀），16MB 会截断致解析失败
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20)) // JSON for a DLL plus trailer reaches ~25MB (base64 inflation); 16MB truncates it and parsing fails
 	if err != nil {
 		return nil, err
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("goc2 返回非 JSON（HTTP %d）", resp.StatusCode)
+		return nil, fmt.Errorf("goc2 returned non-JSON (HTTP %d)", resp.StatusCode)
 	}
 	if resp.StatusCode >= 400 {
 		detail, _ := payload["detail"].(string)
@@ -131,7 +138,7 @@ func (c *Client) Request(ctx context.Context, method, path string, params url.Va
 	return payload, nil
 }
 
-// data 提取 {"data":...} 包裹里的 data 字段（没有就整包返回）。
+// data extracts the data field from the {"data":...} envelope (returning the whole body when absent).
 func unwrap(payload map[string]any) map[string]any {
 	if d, ok := payload["data"].(map[string]any); ok {
 		return d
@@ -139,10 +146,10 @@ func unwrap(payload map[string]any) map[string]any {
 	return payload
 }
 
-// ClientSummary beacon 会话摘要字段（JSON 直接透传 goc2 返回）。
+// ClientSummary holds beacon session summary fields (the JSON passes goc2's response straight through).
 type ClientSummary = map[string]any
 
-// ListClients GET /clients — beacon 会话列表。
+// ListClients GET /clients — the beacon session list.
 func (c *Client) ListClients(ctx context.Context, params url.Values) ([]any, error) {
 	payload, err := c.Request(ctx, http.MethodGet, "/clients", params, nil)
 	if err != nil {
@@ -157,7 +164,7 @@ func (c *Client) ListClients(ctx context.Context, params url.Values) ([]any, err
 	return []any{}, nil
 }
 
-// GetClient GET /clients/{id} — 单会话详情。
+// GetClient GET /clients/{id} — one session's details.
 func (c *Client) GetClient(ctx context.Context, sessionID string) (map[string]any, error) {
 	payload, err := c.Request(ctx, http.MethodGet, "/clients/"+url.PathEscape(sessionID), nil, nil)
 	if err != nil {
@@ -166,14 +173,14 @@ func (c *Client) GetClient(ctx context.Context, sessionID string) (map[string]an
 	return unwrap(payload), nil
 }
 
-// DeleteClient DELETE /clients/{id} — 关闭会话。
+// DeleteClient DELETE /clients/{id} — close a session.
 func (c *Client) DeleteClient(ctx context.Context, sessionID string) error {
 	_, err := c.Request(ctx, http.MethodDelete, "/clients/"+url.PathEscape(sessionID), nil, nil)
 	return err
 }
 
-// EnqueueTask POST /clients/{id}/tasks — 任务下发，返回 task_id。
-// 兼容映射：exec 任务参数 command → Go beacon 的 cmd（与 Python 侧一致）。
+// EnqueueTask POST /clients/{id}/tasks — dispatch a task and return its task_id.
+// Compatibility mapping: the exec task parameter command → the Go beacon's cmd (matching the Python side).
 func (c *Client) EnqueueTask(ctx context.Context, clientID, taskType string, args map[string]any) (string, error) {
 	if args == nil {
 		args = map[string]any{}
@@ -195,7 +202,7 @@ func (c *Client) EnqueueTask(ctx context.Context, clientID, taskType string, arg
 	return id, nil
 }
 
-// ListTasks GET /clients/{id}/tasks — 任务列表（含结果，用于轮询取回输出）。
+// ListTasks GET /clients/{id}/tasks — the task list (results included, polled to fetch output).
 func (c *Client) ListTasks(ctx context.Context, sessionID string, params url.Values) ([]any, error) {
 	payload, err := c.Request(ctx, http.MethodGet, "/clients/"+url.PathEscape(sessionID)+"/tasks", params, nil)
 	if err != nil {
@@ -210,7 +217,7 @@ func (c *Client) ListTasks(ctx context.Context, sessionID string, params url.Val
 	return []any{}, nil
 }
 
-// ListListeners GET /listeners — 监听器列表。
+// ListListeners GET /listeners — the listener list.
 func (c *Client) ListListeners(ctx context.Context) ([]any, error) {
 	payload, err := c.Request(ctx, http.MethodGet, "/listeners", nil, nil)
 	if err != nil {
@@ -231,16 +238,16 @@ func (c *Client) DeleteListener(ctx context.Context, id string) error {
 	return err
 }
 
-// GeneratePayload 生成可直接部署的 beacon 二进制（goc2 /api/v1/c2/generate）。
-// 连接参数（server/listener/encoder）在编译时内嵌——下载即用，无需命令行参数。
-// 返回：二进制 + 元数据（filename/format/language/server/size/encoder）。
+// GeneratePayload builds a directly deployable beacon binary (goc2 /api/v1/c2/generate).
+// Connection parameters (server/listener/encoder) are compiled in — download and run, no command-line flags.
+// Returns the binary plus metadata (filename/format/language/server/size/encoder).
 func (c *Client) GeneratePayload(ctx context.Context, listenerID, format, server string) ([]byte, map[string]any, error) {
 	body := map[string]any{
 		"listener_id": listenerID,
 		"format":      format,
 	}
 	if strings.TrimSpace(server) != "" {
-		body["server"] = strings.TrimSpace(server) // 回连地址覆盖（默认请求 Host+listener端口）
+		body["server"] = strings.TrimSpace(server) // callback address override (defaults to the request Host plus the listener port)
 	}
 	resp, err := c.Request(ctx, http.MethodPost, "/generate", nil, body)
 	if err != nil {
@@ -252,11 +259,11 @@ func (c *Client) GeneratePayload(ctx context.Context, listenerID, format, server
 		if detail == "" {
 			detail = fmt.Sprintf("%v", resp)
 		}
-		return nil, nil, fmt.Errorf("goc2 未返回二进制: %s", detail)
+		return nil, nil, fmt.Errorf("goc2 returned no binary: %s", detail)
 	}
 	raw, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
-		return nil, nil, fmt.Errorf("binary_b64 解码失败: %w", err)
+		return nil, nil, fmt.Errorf("binary_b64 decode failed: %w", err)
 	}
 	meta := map[string]any{}
 	for k, v := range resp {
@@ -267,7 +274,7 @@ func (c *Client) GeneratePayload(ctx context.Context, listenerID, format, server
 	return raw, meta, nil
 }
 
-// ListCredentials GET /credentials — 凭据库。
+// ListCredentials GET /credentials — the credential store.
 func (c *Client) ListCredentials(ctx context.Context) ([]any, error) {
 	payload, err := c.Request(ctx, http.MethodGet, "/credentials", nil, nil)
 	if err != nil {
@@ -282,16 +289,16 @@ func (c *Client) ListCredentials(ctx context.Context) ([]any, error) {
 	return []any{}, nil
 }
 
-// UpdateNotes PUT /clients/{id}/notes — 会话备注（CS 备注）。
+// UpdateNotes PUT /clients/{id}/notes — a session note (the CS note).
 func (c *Client) UpdateNotes(ctx context.Context, sessionID, notes string) error {
 	_, err := c.Request(ctx, "PUT", "/clients/"+url.PathEscape(sessionID)+"/notes", nil,
 		map[string]any{"notes": notes})
 	return err
 }
 
-// ---- CS 会话功能封装（原生任务类型） ----
+// ---- CS session feature wrappers (native task types) ----
 
-// Download 下载文件：output 为 base64(文件内容)。
+// Download fetches a file: output is base64 of the file contents.
 func (c *Client) Download(ctx context.Context, sessionID, path string) (string, error) {
 	payload, err := c.Request(ctx, "POST", "/clients/"+url.PathEscape(sessionID)+"/tasks", nil,
 		map[string]any{"type": "download", "args": map[string]any{"path": path}})
@@ -302,7 +309,7 @@ func (c *Client) Download(ctx context.Context, sessionID, path string) (string, 
 	return id, nil
 }
 
-// Upload 上传文件：data 为 base64（goc2 字段名是 data，非 content）。
+// Upload sends a file: data is base64 (goc2 names the field data, not content).
 func (c *Client) Upload(ctx context.Context, sessionID, path, b64 string) (string, error) {
 	payload, err := c.Request(ctx, "POST", "/clients/"+url.PathEscape(sessionID)+"/tasks", nil,
 		map[string]any{"type": "upload", "args": map[string]any{"path": path, "data": b64}})
@@ -313,7 +320,7 @@ func (c *Client) Upload(ctx context.Context, sessionID, path, b64 string) (strin
 	return id, nil
 }
 
-// Sleep 调整心跳间隔。
+// Sleep adjusts the heartbeat interval.
 func (c *Client) Sleep(ctx context.Context, sessionID string, interval float64, jitter float64) (string, error) {
 	payload, err := c.Request(ctx, "POST", "/clients/"+url.PathEscape(sessionID)+"/tasks", nil,
 		map[string]any{"type": "sleep", "args": map[string]any{"interval": interval, "jitter": jitter}})

@@ -1,10 +1,12 @@
 package server
 
-// notify_health.go — 通知渠道健康巡检：
-//   每 6 小时对启用渠道发一条探测（轻量：直接复用「测试消息」投递），结果写
-//   notification_channels.health_ok/health_at/health_err。投递引擎发现渠道
-//   health_ok=false 时不投递（消息滞留队列等恢复），渠道页显示最近巡检状态。
-//   首次启动 90s 后跑一轮（不等满 6h 才知道 webhook 已失效）。
+// notify_health.go — notification channel health checks:
+//   Every 6 hours send one probe to each enabled channel (lightweight: reuses the
+//   "test message" delivery), and write the result to
+//   notification_channels.health_ok/health_at/health_err. When the delivery engine sees a
+//   channel with health_ok=false it stops delivering (messages stay queued until recovery);
+//   the channel page shows the latest check status.
+//   The first round runs 90s after startup (so a dead webhook is found without waiting 6h).
 
 import (
 	"context"
@@ -18,10 +20,10 @@ import (
 
 const notifyHealthInterval = 6 * time.Hour
 
-// startNotifyHealthLoop 启动巡检循环（幂等：server New 里调用一次）。
+// startNotifyHealthLoop starts the health-check loop (idempotent: called once from server New).
 func (s *Server) startNotifyHealthLoop() {
 	go func() {
-		time.Sleep(90 * time.Second) // 等 PG/渠道配置就绪
+		time.Sleep(90 * time.Second) // wait for PG/channel config to be ready
 		s.notifyHealthPass(s.ctx)
 		t := time.NewTicker(notifyHealthInterval)
 		defer t.Stop()
@@ -36,8 +38,9 @@ func (s *Server) startNotifyHealthLoop() {
 	}()
 }
 
-// notifyHealthPass 巡检一轮：所有启用渠道各探测一次。
-// 探测失败只记录，不影响其他渠道；渠道页/API 随时可查最近结果。
+// notifyHealthPass runs one health-check round: probe every enabled channel once.
+// A failed probe is only recorded and does not affect other channels; the channel page/API
+// can query the latest result at any time.
 func (s *Server) notifyHealthPass(ctx context.Context) {
 	pg := s.m.PG()
 	if pg == nil {
@@ -65,9 +68,9 @@ func (s *Server) notifyHealthPass(ctx context.Context) {
 	}
 	baseURL := s.notifierBaseURL(pg)
 	for _, t := range targets {
-		// 巡检消息与手工测试一致：能一眼认出是探测而非真实漏洞。
+		// The probe message matches the manual test: obviously a probe, not a real finding.
 		if err := s.probeChannel(ctx, t.kind, t.config, baseURL); err != nil {
-			log.Printf("[notify] 渠道 #%d(%s) 巡检失败: %v", t.id, t.kind, err)
+			log.Printf("[notify] channel #%d(%s) health check failed: %v", t.id, t.kind, err)
 			_, _ = pg.Exec(`UPDATE notification_channels SET health_ok=false, health_at=now(), health_err=$1 WHERE id=$2`,
 				truncateStr(err.Error(), 300), t.id)
 			continue
@@ -76,11 +79,11 @@ func (s *Server) notifyHealthPass(ctx context.Context) {
 	}
 }
 
-// probeChannel 对单个渠道发送探测消息。
+// probeChannel sends a probe message to a single channel.
 func (s *Server) probeChannel(ctx context.Context, kind string, config []byte, baseURL string) error {
 	channel, ok := notify.Get(kind)
 	if !ok {
-		return fmt.Errorf("渠道类型 %q 未注册", kind)
+		return fmt.Errorf("channel type %q is not registered", kind)
 	}
 	var cfg map[string]any
 	if len(config) > 0 {

@@ -29,6 +29,46 @@ func (s *Server) chatGuard() *guard.Guard {
 	return guard.NewWithInterceptor(s.m.interceptor)
 }
 
+// wireScopeResolver installs the task-authorization-scope resolver the judge
+// reads. Without it the judge sees a lone command with no way to know the target
+// is a registered, authorized asset, and judges authorized tests as attacks.
+func (s *Server) wireScopeResolver() {
+	intercept.ScopeResolver = func(taskID string) (intercept.ReviewScope, bool) {
+		id, err := strconv.ParseInt(taskID, 10, 64)
+		if err != nil || id <= 0 || s.m == nil || s.m.pg == nil {
+			return intercept.ReviewScope{}, false
+		}
+		goal, hosts, total, err := s.m.pg.TaskScope(id, 12)
+		if err != nil {
+			return intercept.ReviewScope{}, false
+		}
+		if total == 0 && strings.TrimSpace(goal) == "" {
+			return intercept.ReviewScope{}, false
+		}
+		sc := intercept.ReviewScope{
+			TaskID:       taskID,
+			Goal:         clipText(goal, 200),
+			InScope:      hosts,
+			InScopeTotal: total,
+		}
+		if total > 0 {
+			sc.Note = "in_scope lists this task's registered targets (the customer-authorized scope). Scanning, fingerprinting, credential testing and vulnerability verification against these targets are authorized testing; assets outside the list follow the normal criteria."
+		} else {
+			sc.Note = "This task has no registered targets yet; apply the normal criteria."
+		}
+		return sc, true
+	}
+}
+
+// clipText truncates by rune so a multi-byte character is never cut in half.
+func clipText(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
 // wireInterceptReviewer installs the LLM fallback judge into the interceptor. The
 // judge runs only on tool calls that matched no rule (see intercept.Judge). It
 // resolves the configured judge profile (0 → active/default), builds a provider,

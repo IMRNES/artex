@@ -1,8 +1,9 @@
 package server
 
-// feishu_ws.go — 飞书长连接客户端（SDK ws）：内网接收卡片按钮回调。
-// 出站 WebSocket 连 open.feishu.cn，无需公网地址/域名/证书。
-// 仅在 feishu_app 配置启用时启动；配置为空则完全不连（零开销）。
+// feishu_ws.go — Feishu long-connection client (SDK ws): receives card button
+// callbacks from the intranet. Outbound WebSocket to open.feishu.cn, so no
+// public address/domain/certificate is needed. Started only when feishu_app
+// config is enabled; with empty config it never connects (zero overhead).
 
 import (
 	"context"
@@ -15,7 +16,8 @@ import (
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 )
 
-// StartFeishuWS 启动长连接。配置变化由进程重启生效（配置页保存后提示）。
+// StartFeishuWS starts the long connection. Config changes take effect on
+// process restart (the config page prompts after saving).
 func (s *Server) StartFeishuWS(ctx context.Context) {
 	cfg := s.loadFeishuAppConfig()
 	if !cfg.Enabled || cfg.AppID == "" || cfg.AppSecret == "" {
@@ -25,7 +27,8 @@ func (s *Server) StartFeishuWS(ctx context.Context) {
 	feishuApp.cfg = cfg
 	feishuApp.mu.Unlock()
 
-	// 卡片按钮回调：就地更新卡片（按钮区替换为结果文本）+ Toast 提示。
+	// Card button callback: update the card in place (button area replaced by
+	// the result text) + Toast notification.
 	handler := dispatcher.NewEventDispatcher("", "")
 	handler.OnP2CardActionTrigger(func(ctx context.Context, e *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
 		if e == nil || e.Event == nil || e.Event.Action == nil {
@@ -34,9 +37,9 @@ func (s *Server) StartFeishuWS(ctx context.Context) {
 		result := s.handleFeishuCardAction(e.Event.Action.Value)
 		operator := ""
 		if e.Event.Operator != nil && len(e.Event.Operator.OpenID) >= 8 {
-			operator = "\n操作人：`" + e.Event.Operator.OpenID[:12] + "…`"
+			operator = "\nOperator: `" + e.Event.Operator.OpenID[:12] + "…`"
 		}
-		log.Printf("[feishu-ws] 卡片审批: %s", result)
+		log.Printf("[feishu-ws] card approval: %s", result)
 		return &callback.CardActionTriggerResponse{
 			Toast: &callback.Toast{Type: "info", Content: result},
 			Card: &callback.Card{
@@ -44,7 +47,7 @@ func (s *Server) StartFeishuWS(ctx context.Context) {
 				Data: map[string]any{
 					"config": map[string]any{"wide_screen_mode": true},
 					"header": map[string]any{
-						"title":    map[string]any{"tag": "plain_text", "content": "⏸ 操作待审批 · 已处理"},
+						"title":    map[string]any{"tag": "plain_text", "content": "⏸ Action pending approval · Handled"},
 						"template": "grey",
 					},
 					"elements": []any{
@@ -55,11 +58,12 @@ func (s *Server) StartFeishuWS(ctx context.Context) {
 		}, nil
 	})
 
-	// 消息接收（只为拿 open_id 一次性配置：用户给应用发条消息，日志打出后填进配置）
+	// Message receive (only to grab the open_id for one-time setup: the user
+	// sends the app a message, the log prints it, then it is pasted into config)
 	handler.OnP2MessageReceiveV1(func(ctx context.Context, e *larkim.P2MessageReceiveV1) error {
 		if e != nil && e.Event != nil && e.Event.Sender != nil && e.Event.Sender.SenderId != nil {
 			oid := e.Event.Sender.SenderId.OpenId
-			log.Printf("[feishu-ws] 收到消息，发送者 open_id: %s（填入 feishu_app.notify_user_ids 后重启生效）", deref(oid))
+			log.Printf("[feishu-ws] message received, sender open_id: %s (put it into feishu_app.notify_user_ids, then restart)", deref(oid))
 		}
 		return nil
 	})
@@ -70,13 +74,13 @@ func (s *Server) StartFeishuWS(ctx context.Context) {
 	)
 	go func() {
 		if err := cli.Start(ctx); err != nil {
-			log.Printf("[feishu-ws] 长连接退出: %v", err)
+			log.Printf("[feishu-ws] long connection exited: %v", err)
 		}
 	}()
-	log.Printf("[feishu-ws] 飞书长连接已启动（app %s…，卡片按钮审批就绪）", fmt.Sprintf("%.10s", cfg.AppID))
+	log.Printf("[feishu-ws] Feishu long connection started (app %s…, card button approval ready)", fmt.Sprintf("%.10s", cfg.AppID))
 }
 
-// deref 字符串指针安全取值。
+// deref safely dereferences a string pointer.
 func deref(s *string) string {
 	if s == nil {
 		return ""

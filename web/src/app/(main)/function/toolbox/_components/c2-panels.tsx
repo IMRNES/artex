@@ -1,6 +1,6 @@
 "use client";
 
-// c2-panels.tsx — C2 升级面板：SysInfo(System Info快照+Sensitive Files )/ Schedule(定时任务 )/ Audit(Audit Log+报告+KillSwitch )
+// c2-panels.tsx — C2 post-exploitation panels: SysInfo (system info snapshot + sensitive files) / Schedule (scheduled tasks) / Audit (audit log + report + kill switch)
 import React from "react";
 import { api } from "@/lib/api";
 import { InfoIcon, ClockIcon, ScrollTextIcon, ZapIcon, TrashIcon, RefreshCw } from "lucide-react";

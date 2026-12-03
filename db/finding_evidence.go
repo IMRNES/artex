@@ -1,7 +1,7 @@
 package db
 
-// FindingEvidence 一条发现证据（finding_evidence 表）。
-// kind: command（命令+输出）/ file（工作目录文件）/ screenshot（截图）。
+// FindingEvidence is one piece of finding evidence (the finding_evidence table).
+// kind: command (command + output) / file (a working-directory file) / screenshot.
 type FindingEvidence struct {
 	Kind    string `json:"kind"`
 	Command string `json:"command,omitempty"`
@@ -10,8 +10,8 @@ type FindingEvidence struct {
 	Note    string `json:"note,omitempty"`
 }
 
-// FindingReview LLM 评审员结论（findings.review JSONB）。
-// State: queued/running/done/failed。Dubious 记录封顶中危。
+// FindingReview is the LLM reviewer's verdict (findings.review JSONB).
+// State: queued/running/done/failed. Dubious records are capped at medium severity.
 type FindingReview struct {
 	State        string            `json:"state"`
 	Metrics      map[string]string `json:"metrics,omitempty"`

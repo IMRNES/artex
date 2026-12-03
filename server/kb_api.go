@@ -1,14 +1,15 @@
 package server
 
-// kb_api.go — 知识库 REST（移植自 AI-PENTEST knowledge_base.py 的核心面）：
-// 总览统计 / 总结列表+详情 / 手动重建 / 检索（UI 与 kb_search 工具共用内核）。
+// kb_api.go — knowledge base REST (core surface ported from AI-PENTEST
+// knowledge_base.py): overview stats / summary list+detail / manual rebuild /
+// search (the UI and the kb_search tool share the same core).
 
 import (
 	"database/sql"
 	"net/http"
 )
 
-// GET /api/kb/overview — 总览统计 + 最近 5 条。
+// GET /api/kb/overview — overview stats + the 5 most recent entries.
 func (s *Server) kbOverview(w http.ResponseWriter, r *http.Request) {
 	var total, done, failed, vulns int64
 	_ = s.m.PG().QueryRow(`SELECT COUNT(*),
@@ -23,7 +24,7 @@ func (s *Server) kbOverview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GET /api/kb/summaries?q=&limit=50 — 列表（q 匹配标题/正文）。
+// GET /api/kb/summaries?q=&limit=50 — list (q matches title/body).
 func (s *Server) kbSummariesList(w http.ResponseWriter, r *http.Request) {
 	q := trimQuery(r.URL.Query().Get("q"))
 	limit := parseIntDefault(r.URL.Query().Get("limit"), 50)
@@ -71,7 +72,7 @@ func (s *Server) kbSummariesList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": out})
 }
 
-// GET /api/kb/summaries/{task_id} — 详情（含 summary_md 全文）。
+// GET /api/kb/summaries/{task_id} — detail (including the full summary_md).
 func (s *Server) kbSummaryDetail(w http.ResponseWriter, r *http.Request) {
 	id := parseID(r.PathValue("task_id"))
 	if id <= 0 {
@@ -86,7 +87,7 @@ func (s *Server) kbSummaryDetail(w http.ResponseWriter, r *http.Request) {
 		FROM kb_summaries WHERE task_id=$1`, id).
 		Scan(&title, &taskStatus, &status, &source, &model, &md, &errMsg, &vulns, &facts, &ts)
 	if err != nil {
-		writeErr(w, 404, "总结不存在（任务可能尚未终态或蒸馏排队中）")
+		writeErr(w, 404, "summary not found (the task may not be finished yet or distillation is queued)")
 		return
 	}
 	updated := ""
@@ -100,7 +101,8 @@ func (s *Server) kbSummaryDetail(w http.ResponseWriter, r *http.Request) {
 	}})
 }
 
-// POST /api/kb/summaries/{task_id}/regenerate — 手动重建（LLM 真跑，可能 30-120s，异步）。
+// POST /api/kb/summaries/{task_id}/regenerate — manual rebuild (a real LLM run,
+// may take 30-120s, asynchronous).
 func (s *Server) kbRegenerate(w http.ResponseWriter, r *http.Request) {
 	id := parseID(r.PathValue("task_id"))
 	if id <= 0 {
@@ -110,17 +112,19 @@ func (s *Server) kbRegenerate(w http.ResponseWriter, r *http.Request) {
 	var exists bool
 	err := s.m.PG().QueryRow("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1)", id).Scan(&exists)
 	if err != nil || !exists {
-		writeErr(w, 404, "任务不存在")
+		writeErr(w, 404, "task not found")
 		return
 	}
-	// 重置为 queued（占位行），循环 30s 内会接走；也可直接同步跑——异步对齐 aipentest 手感
+	// Reset to queued (placeholder row); the loop picks it up within 30s. Could
+	// also run synchronously — async matches the aipentest feel
 	_, _ = s.m.PG().Exec(`INSERT INTO kb_summaries (task_id, status, source) VALUES ($1,'queued','manual')
 		ON CONFLICT (task_id) DO UPDATE SET status='queued', source='manual', updated_at=now()`, id)
 	go s.distillTask(id, "manual")
 	writeJSON(w, 200, map[string]any{"ok": true, "task_id": id})
 }
 
-// GET /api/kb/search?q=&top_k= — 检索（UI 用；agent 工具走同一内核）。
+// GET /api/kb/search?q=&top_k= — search (used by the UI; the agent tool uses
+// the same core).
 func (s *Server) kbSearchAPI(w http.ResponseWriter, r *http.Request) {
 	q := trimQuery(r.URL.Query().Get("q"))
 	topK := parseIntDefault(r.URL.Query().Get("top_k"), 5)

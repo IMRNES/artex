@@ -1,10 +1,10 @@
 "use client";
 
-// net-exit-card.tsx — 测试网络出口（内网/互联网分线）：
-//   网线直连内网测试入口 → 出口类型 direct（系统路由自动走对网卡），点「自检」验证连通；
-//   平台不在内网 → 出口改 socks5/http 代理（如 frp 反向 SOCKS5 / 跳板代理）；
-//   网段规则决定目标走哪条线（192.168/10/172.16 → 内网测试，其余 → 互联网默认出口）。
-//   平台原生工具（端口/目录扫描、指纹、Webshell）按规则选出口；agent Bash 走全局代理设置。
+// net-exit-card.tsx — test network exits (splitting intranet from internet):
+//   cable straight into the intranet test entry → exit type direct (system routing picks the right NIC), hit "Self-check" to confirm;
+//   platform outside the intranet → switch the exit to a socks5/http proxy (e.g. an frp reverse SOCKS5 or jump host);
+//   subnet rules decide which line a target takes (192.168/10/172.16 → intranet test, everything else → the default internet exit).
+//   Native platform tools (port/directory scans, fingerprinting, webshells) pick their exit by rule; agent Bash uses the global proxy setting.
 import * as React from "react";
 
 import { CableIcon, PlusIcon, Trash2Icon, ZapIcon } from "lucide-react";
@@ -18,9 +18,9 @@ import { api } from "@/lib/api";
 import type { NetExit, NetExitConfig, NetRoute } from "@/lib/types";
 
 const TYPES: [NetExit["type"], string][] = [
-  ["direct", "直连（网卡/系统路由）"],
-  ["socks5", "SOCKS5 代理"],
-  ["http", "HTTP 代理"],
+  ["direct", "Direct (NIC / system routing)"],
+  ["socks5", "SOCKS5 proxy"],
+  ["http", "HTTP proxy"],
 ];
 
 export function NetExitCard() {
@@ -40,7 +40,7 @@ export function NetExitCard() {
 
   const save = () => {
     api.netExitsSet(cfg)
-      .then(() => toast.success("测试网络出口已保存（5 秒内生效）"))
+      .then(() => toast.success("Test network exits saved (effective within 5 seconds)"))
       .catch((e) => toast.error(e.message));
   };
 
@@ -48,9 +48,9 @@ export function NetExitCard() {
     setChecking(name);
     api.netExitCheck(name)
       .then((r) => {
-        setResult((s) => ({ ...s, [name]: r.ok ? `✅ ${r.detail ?? "连通"}` : `❌ ${r.error ?? "失败"}` }));
-        if (r.ok) toast.success(`${name} 连通（${r.ms}ms）`);
-        else toast.error(`${name} 不通：${r.error}`);
+        setResult((s) => ({ ...s, [name]: r.ok ? `✅ ${r.detail ?? "reachable"}` : `❌ ${r.error ?? "failed"}` }));
+        if (r.ok) toast.success(`${name} reachable (${r.ms}ms)`);
+        else toast.error(`${name} unreachable: ${r.error}`);
       })
       .catch((e) => toast.error(e.message))
       .finally(() => setChecking(""));
@@ -59,20 +59,20 @@ export function NetExitCard() {
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><CableIcon className="size-4" /> 测试网络出口（内网 / 互联网分线）</CardTitle>
+        <CardTitle className="flex items-center gap-2"><CableIcon className="size-4" /> Test network exits (intranet / internet split)</CardTitle>
         <CardDescription>
-          按目标网段选出口：端口/目录扫描、指纹识别、Webshell 连接自动走路由命中的出口。
-          网线直连内网测试入口时用「直连」即可（系统路由自动走对网卡）；平台不在内网时改 SOCKS5/HTTP 代理出口。
-          Agent 的 Bash 工具走「全局代理」设置，两者互补。
+          Exits are chosen per target subnet: port/directory scans, fingerprinting and webshell connections take whichever exit the route matches.
+          When the cable reaches the intranet test entry, "Direct" is enough (system routing picks the right NIC); when the platform sits outside the intranet, use a SOCKS5/HTTP proxy exit.
+          The agent's Bash tool uses the "global proxy" setting instead; the two complement each other.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div>
-          <Label className="mb-1 block text-sm">出口列表</Label>
+          <Label className="mb-1 block text-sm">Exits</Label>
           <div className="space-y-2">
             {cfg.exits.map((e, i) => (
               <div key={i} className="flex flex-wrap items-center gap-2 rounded-md border p-2">
-                <Input className="h-8 w-32 shrink-0" placeholder="名称" value={e.name} onChange={(ev) => patchExit(i, { name: ev.target.value })} />
+                <Input className="h-8 w-32 shrink-0" placeholder="Name" value={e.name} onChange={(ev) => patchExit(i, { name: ev.target.value })} />
                 <select
                   className="h-8 w-48 shrink-0 rounded-md border bg-transparent px-2 text-sm"
                   value={e.type}
@@ -82,30 +82,30 @@ export function NetExitCard() {
                 </select>
                 <Input
                   className="h-8 min-w-48 flex-1"
-                  placeholder={e.type === "direct" ? "（直连无需地址）" : "socks5://10.0.0.1:1080 或 http://ip:port"}
+                  placeholder={e.type === "direct" ? "(no address needed for direct)" : "socks5://10.0.0.1:1080 or http://ip:port"}
                   value={e.addr}
                   disabled={e.type === "direct"}
                   onChange={(ev) => patchExit(i, { addr: ev.target.value })}
                 />
-                <Input className="h-8 w-36 shrink-0" placeholder="备注" value={e.note} onChange={(ev) => patchExit(i, { note: ev.target.value })} />
+                <Input className="h-8 w-36 shrink-0" placeholder="Note" value={e.note} onChange={(ev) => patchExit(i, { note: ev.target.value })} />
                 <label className="flex items-center gap-1 text-xs">
                   <input type="radio" name="default-exit" checked={cfg.default_exit === e.name} onChange={() => setCfg((c) => ({ ...c, default_exit: e.name }))} />
-                  默认
+                  Default
                 </label>
                 <Input
                   className="h-8 w-36 shrink-0"
-                  placeholder="自检目标 IP"
+                  placeholder="Self-check target IP"
                   value={e.probe_host ?? ""}
                   onChange={(ev) => patchExit(i, { probe_host: ev.target.value })}
                 />
                 <Input
                   className="h-8 w-20 shrink-0"
-                  placeholder="端口"
+                  placeholder="Port"
                   value={e.probe_port ?? ""}
                   onChange={(ev) => patchExit(i, { probe_port: Number(ev.target.value) || undefined })}
                 />
                 <Button size="sm" variant="outline" className="h-8" disabled={checking === e.name} onClick={() => check(e.name)}>
-                  <ZapIcon className="mr-1 size-3" />{checking === e.name ? "检测中…" : "自检"}
+                  <ZapIcon className="mr-1 size-3" />{checking === e.name ? "Checking…" : "Self-check"}
                 </Button>
                 <Button size="sm" variant="ghost" className="h-8 px-2" onClick={() => setCfg((c) => ({ ...c, exits: c.exits.filter((_, j) => j !== i) }))}>
                   <Trash2Icon className="size-3.5" />
@@ -114,13 +114,13 @@ export function NetExitCard() {
               </div>
             ))}
             <Button size="sm" variant="outline" onClick={() => setCfg((c) => ({ ...c, exits: [...c.exits, { name: "", type: "direct", addr: "", note: "" }] }))}>
-              <PlusIcon className="mr-1 size-3.5" />添加出口
+              <PlusIcon className="mr-1 size-3.5" />Add exit
             </Button>
           </div>
         </div>
 
         <div>
-          <Label className="mb-1 block text-sm">网段路由（按序匹配，未命中走默认出口）</Label>
+          <Label className="mb-1 block text-sm">Subnet routes (matched in order; a miss falls to the default exit)</Label>
           <div className="space-y-2">
             {cfg.routes.map((r, i) => (
               <div key={i} className="flex flex-wrap items-center gap-2">
@@ -131,7 +131,7 @@ export function NetExitCard() {
                   value={r.exit_name}
                   onChange={(ev) => patchRoute(i, { exit_name: ev.target.value })}
                 >
-                  {cfg.exits.map((e) => <option key={e.name} value={e.name}>{e.name || "(未命名)"}</option>)}
+                  {cfg.exits.map((e) => <option key={e.name} value={e.name}>{e.name || "(unnamed)"}</option>)}
                 </select>
                 <Button size="sm" variant="ghost" className="h-8 px-2" onClick={() => setCfg((c) => ({ ...c, routes: c.routes.filter((_, j) => j !== i) }))}>
                   <Trash2Icon className="size-3.5" />
@@ -139,16 +139,16 @@ export function NetExitCard() {
               </div>
             ))}
             <Button size="sm" variant="outline" onClick={() => setCfg((c) => ({ ...c, routes: [...c.routes, { cidr: "", exit_name: c.default_exit ?? "" }] }))}>
-              <PlusIcon className="mr-1 size-3.5" />添加网段
+              <PlusIcon className="mr-1 size-3.5" />Add subnet
             </Button>
           </div>
         </div>
 
         <div className="flex flex-wrap items-end gap-2">
           <p className="text-xs text-muted-foreground">
-            各出口的「自检目标 IP/端口」随配置保存：互联网出口留空探公网 DNS；内网出口填网关地址（如 192.168.1.1:80）验证内网线。
+            Each exit's self-check IP/port is saved with the config: leave it blank on an internet exit to probe public DNS; on an intranet exit put the gateway address (e.g. 192.168.1.1:80) to verify the intranet line.
           </p>
-          <Button onClick={save}>保存出口配置</Button>
+          <Button onClick={save}>Save exit config</Button>
         </div>
       </CardContent>
     </Card>

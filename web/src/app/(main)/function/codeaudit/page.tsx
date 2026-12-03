@@ -1,7 +1,7 @@
 "use client";
 
-// codeaudit/page.tsx — Source Code Audit：上传Source ZIP（XHR 进度条，支持大包）→ 一键创建审计任务。
-// 审计任务里 agent 只读源码（Read/Grep/Glob），工具面按任务收口：不出网、不执行命令。
+// codeaudit/page.tsx — Source code audit: upload a source ZIP (XHR progress bar, large archives supported) → one-click audit task.
+// Inside an audit task the agent only reads source (Read/Grep/Glob); the tool surface is narrowed per task: no egress, no command execution.
 import * as React from "react";
 import Link from "next/link";
 
@@ -27,7 +27,7 @@ function fmtSize(n: number): string {
 export default function CodeAuditPage() {
   const [uploads, setUploads] = React.useState<CodeUpload[]>([]);
   const [file, setFile] = React.useState<File | null>(null);
-  const [progress, setProgress] = React.useState(-1); // -1=空闲，0-100=Uploading
+  const [progress, setProgress] = React.useState(-1); // -1=idle, 0-100=uploading
   const [focus, setFocus] = React.useState("");
   const [creating, setCreating] = React.useState("");
 
@@ -143,7 +143,7 @@ export default function CodeAuditPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Sources Awaiting Audit（{open.length}）</CardTitle>
+          <CardTitle className="text-base">Sources Awaiting Audit ({open.length})</CardTitle>
           <CardDescription>Create an audit task at any time after uploading; uploads persist when you refresh the page.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
@@ -156,7 +156,7 @@ export default function CodeAuditPage() {
                   <p className="truncate text-sm font-medium">{u.filename}</p>
                   <p className="text-xs text-muted-foreground">
                     {u.file_count} files · {fmtSize(u.total_bytes)} · {u.created_at}
-                    {u.entries?.length ? ` · Top-level: ${u.entries.slice(0, 5).join("、")}${u.entries.length > 5 ? "…" : ""}` : ""}
+                    {u.entries?.length ? ` · Top-level: ${u.entries.slice(0, 5).join(", ")}${u.entries.length > 5 ? "…" : ""}` : ""}
                   </p>
                 </div>
                 <Button size="sm" disabled={creating === u.id} onClick={() => createTask(u)}>
@@ -175,7 +175,7 @@ export default function CodeAuditPage() {
       {used.length > 0 ? (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Audited（{used.length}）</CardTitle>
+            <CardTitle className="text-base">Audited ({used.length})</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
             {used.map((u) => (

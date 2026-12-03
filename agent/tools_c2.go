@@ -1,8 +1,8 @@
 package agent
 
-// tools_c2.go — C2 指挥工具（对接独立运行的 goc2-server 管理 API）。
-// goc2-server 契约：/api/v1/c2/*，Bearer 认证，{"data":...} 包裹。
-// c2_beacons 列会话 → c2_exec 下发命令并轮询取回输出 → c2_tasks 查任务状态。
+// tools_c2.go — the C2 command tools (talking to a separately running goc2-server admin API).
+// The goc2-server contract: /api/v1/c2/*, Bearer auth, a {"data":...} envelope.
+// c2_beacons lists sessions → c2_exec dispatches a command and polls for output → c2_tasks checks task state.
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// pickStr 从 map 里按候选键序取第一个非空字符串。
+// pickStr takes the first non-empty string from a map in the given key order.
 func pickStr(m map[string]any, keys ...string) string {
 	for _, k := range keys {
 		if v, ok := m[k].(string); ok && v != "" {
@@ -26,14 +26,14 @@ func pickStr(m map[string]any, keys ...string) string {
 	return ""
 }
 
-// c2ExecTool c2_exec：enqueue exec 任务 → 轮询 /clients/{id}/tasks 直到出结果或超时。
+// c2ExecTool c2_exec: enqueue an exec task → poll /clients/{id}/tasks until a result arrives or it times out.
 func (t *ToolSet) c2ExecTool() actool.CoreTool {
 	return writeTool("c2_exec",
-		"对指定 C2 beacon（会话）下发命令并等待取回输出。先 c2_beacons 拿 session_id。命令在受害主机上由 beacon 执行，timeout 秒内每 2 秒轮询一次结果；超时未完成会返回 task_id，稍后用 c2_tasks 查询。授权渗透测试场景专用。",
+		"Dispatch a command to the given C2 beacon (session) and wait for its output. Get the session_id from c2_beacons first. The beacon executes the command on the victim host and the result is polled every 2 seconds for timeout seconds; if it has not finished, the task_id is returned for a later c2_tasks lookup. For authorised penetration-testing engagements only.",
 		obj(map[string]any{
-			"session_id": str("beacon 会话 ID（c2_beacons 返回）"),
-			"cmd":        str("要执行的命令"),
-			"timeout":    intp("可选：等待结果秒数，默认 30"),
+			"session_id": str("the beacon session ID (returned by c2_beacons)"),
+			"cmd":        str("the command to execute"),
+			"timeout":    intp("optional: seconds to wait for a result, default 30"),
 		}, "session_id", "cmd"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -42,10 +42,10 @@ func (t *ToolSet) c2ExecTool() actool.CoreTool {
 				Timeout   int    `json:"timeout"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
-				return actool.Errorf("参数解析失败: " + err.Error()), nil
+				return actool.Errorf("failed to parse arguments: " + err.Error()), nil
 			}
 			if strings.TrimSpace(a.SessionID) == "" || strings.TrimSpace(a.Cmd) == "" {
-				return actool.Errorf("session_id 与 cmd 必填"), nil
+				return actool.Errorf("session_id and cmd are required"), nil
 			}
 			if a.Timeout <= 0 {
 				a.Timeout = 30
@@ -56,21 +56,21 @@ func (t *ToolSet) c2ExecTool() actool.CoreTool {
 			cli := c2client.New(c2client.FromEnv())
 			taskID, err := cli.EnqueueTask(ctx, a.SessionID, "exec", map[string]any{"cmd": a.Cmd})
 			if err != nil {
-				return actool.Errorf("任务下发失败: " + err.Error()), nil
+				return actool.Errorf("failed to dispatch the task: " + err.Error()), nil
 			}
 			if taskID == "" {
-				return actool.Errorf("任务已下发但服务端未返回 taskId，请用 c2_tasks 查看"), nil
+				return actool.Errorf("the task was dispatched but the server returned no taskId; check with c2_tasks"), nil
 			}
 			deadline := time.Now().Add(time.Duration(a.Timeout) * time.Second)
 			for time.Now().Before(deadline) {
 				select {
 				case <-ctx.Done():
-					return actool.Errorf("已取消（task_id=" + taskID + "，可用 c2_tasks 查询）"), nil
+					return actool.Errorf("cancelled (task_id=" + taskID + ", checkable with c2_tasks)"), nil
 				case <-time.After(2 * time.Second):
 				}
 				tasks, err := cli.ListTasks(ctx, a.SessionID, url.Values{})
 				if err != nil {
-					continue // 轮询抖动不致命
+					continue // a polling hiccup is not fatal
 				}
 				for _, it := range tasks {
 					tm, ok := it.(map[string]any)
@@ -85,47 +85,47 @@ func (t *ToolSet) c2ExecTool() actool.CoreTool {
 					out := pickStr(tm, "output", "result", "stdout", "response")
 					done := status == "completed" || status == "done" || status == "success" || out != ""
 					if !done {
-						break // 还在跑，继续等
+						break // still running, keep waiting
 					}
 					if len(out) > 8000 {
-						out = out[:8000] + "\n...(截断)"
+						out = out[:8000] + "\n...(truncated)"
 					}
-					t.recordAction("c2_exec", "C2 下发命令："+truncateStr(strings.Join(strings.Fields(a.Cmd), " "), 80), map[string]any{
+					t.recordAction("c2_exec", "C2 command dispatched: "+truncateStr(strings.Join(strings.Fields(a.Cmd), " "), 80), map[string]any{
 						"session_id": a.SessionID, "task_id": taskID, "cmd": truncateStr(a.Cmd, 200), "result": "ok",
 					})
 					return actool.Text(fmt.Sprintf("✅ c2_exec（%s @ %s）\n%s", taskID, a.SessionID, out)), nil
 				}
 			}
-			t.recordAction("c2_exec", "C2 下发命令（等待回传）："+truncateStr(strings.Join(strings.Fields(a.Cmd), " "), 60), map[string]any{
+			t.recordAction("c2_exec", "C2 command dispatched (awaiting output): "+truncateStr(strings.Join(strings.Fields(a.Cmd), " "), 60), map[string]any{
 				"session_id": a.SessionID, "task_id": taskID, "cmd": truncateStr(a.Cmd, 200), "result": "pending",
 			})
-			return actool.Text(fmt.Sprintf("⏳ %ds 内未取到结果。task_id=%s，稍后用 c2_tasks（session_id=%s）查询。", a.Timeout, taskID, a.SessionID)), nil
+			return actool.Text(fmt.Sprintf("⏳ No result within %ds. task_id=%s; look it up later with c2_tasks (session_id=%s).", a.Timeout, taskID, a.SessionID)), nil
 		})
 }
 
 func (t *ToolSet) c2Tools() []actool.CoreTool {
 	tools := []actool.CoreTool{
 		writeTool("c2_beacons",
-			"列出 C2 服务器（goc2 teamserver）当前全部 beacon 会话：session_id、主机、用户、IP、系统、最后上线时间等原始字段。C2 未运行或不可达时报错。后续用 c2_exec 对某会话下发命令。",
+			"List every beacon session currently on the C2 server (goc2 teamserver): raw fields such as session_id, host, user, IP, OS and last check-in. Errors when C2 is not running or unreachable. Then use c2_exec to dispatch a command to a session.",
 			obj(map[string]any{}),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				cli := c2client.New(c2client.FromEnv())
 				clients, err := cli.ListClients(ctx, url.Values{})
 				if err != nil {
-					return actool.Errorf("goc2 不可达: " + err.Error()), nil
+					return actool.Errorf("goc2 unreachable: " + err.Error()), nil
 				}
 				if len(clients) == 0 {
-					return actool.Text("当前无活跃 beacon 会话。"), nil
+					return actool.Text("No active beacon sessions."), nil
 				}
 				b, _ := json.MarshalIndent(clients, "", "  ")
-				return actool.Text(fmt.Sprintf("共 %d 个 beacon 会话：\n%s", len(clients), string(b))), nil
+				return actool.Text(fmt.Sprintf("%d beacon sessions in total:\n%s", len(clients), string(b))), nil
 			}),
 		t.c2ExecTool(),
 		writeTool("c2_tasks",
-			"查询某 beacon 会话的任务列表与结果（含 c2_exec 超时后补查）。可传 task_id 只看该任务。",
+			"Query a beacon session's task list and results (including the follow-up check after a c2_exec timeout). Pass task_id to look at just that task.",
 			obj(map[string]any{
-				"session_id": str("beacon 会话 ID"),
-				"task_id":    str("可选：只查这个任务"),
+				"session_id": str("the beacon session ID"),
+				"task_id":    str("optional: only this task"),
 			}, "session_id"),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				var a struct {
@@ -133,10 +133,10 @@ func (t *ToolSet) c2Tools() []actool.CoreTool {
 					TaskID    string `json:"task_id"`
 				}
 				if err := json.Unmarshal(in, &a); err != nil {
-					return actool.Errorf("参数解析失败: " + err.Error()), nil
+					return actool.Errorf("failed to parse arguments: " + err.Error()), nil
 				}
 				if strings.TrimSpace(a.SessionID) == "" {
-					return actool.Errorf("session_id 必填"), nil
+					return actool.Errorf("session_id is required"), nil
 				}
 				cli := c2client.New(c2client.FromEnv())
 				params := url.Values{}
@@ -145,25 +145,25 @@ func (t *ToolSet) c2Tools() []actool.CoreTool {
 				}
 				tasks, err := cli.ListTasks(ctx, a.SessionID, params)
 				if err != nil {
-					return actool.Errorf("查询失败: " + err.Error()), nil
+					return actool.Errorf("query failed: " + err.Error()), nil
 				}
 				b, _ := json.MarshalIndent(tasks, "", "  ")
-				return actool.Text(fmt.Sprintf("共 %d 条任务：\n%s", len(tasks), string(b))), nil
+				return actool.Text(fmt.Sprintf("%d tasks in total:\n%s", len(tasks), string(b))), nil
 			}),
 		writeTool("c2_listeners",
-			"列出 C2 服务器全部监听器（协议/端口/状态）。",
+			"List every listener on the C2 server (protocol/port/state).",
 			obj(map[string]any{}),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				cli := c2client.New(c2client.FromEnv())
 				listeners, err := cli.ListListeners(ctx)
 				if err != nil {
-					return actool.Errorf("goc2 不可达: " + err.Error()), nil
+					return actool.Errorf("goc2 unreachable: " + err.Error()), nil
 				}
 				if len(listeners) == 0 {
-					return actool.Text("当前无监听器。"), nil
+					return actool.Text("No listeners."), nil
 				}
 				b, _ := json.MarshalIndent(listeners, "", "  ")
-				return actool.Text(fmt.Sprintf("共 %d 个监听器：\n%s", len(listeners), string(b))), nil
+				return actool.Text(fmt.Sprintf("%d listeners in total:\n%s", len(listeners), string(b))), nil
 			}),
 	}
 	return tools

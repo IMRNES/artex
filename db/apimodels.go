@@ -1,13 +1,13 @@
 package db
 
-// apimodels.go — 业务建模存储（移植自哨兵 apimodels：分片合并 OpenAPI + 实体替换）。
+// apimodels.go — business-modelling storage (ported from the sentinel's apimodels: sharded OpenAPI merge + entity replacement).
 
 import (
 	"encoding/json"
 	"time"
 )
 
-// ApiModelStore 持久化业务建模记录。
+// ApiModelStore persists business-modelling records.
 type ApiModelStore struct{ db *DB }
 
 // ApiModels returns the store.
@@ -16,7 +16,7 @@ func (d *DB) ApiModels() *ApiModelStore { return &ApiModelStore{db: d} }
 // ApiModels returns the store bound to this asset store's DB.
 func (s *AssetStore) ApiModels() *ApiModelStore { return &ApiModelStore{db: s.db} }
 
-// ApiModel 一条建模记录。
+// ApiModel is one modelling record.
 type ApiModel struct {
 	ID        int64           `json:"id"`
 	TaskID    int64           `json:"task_id"`
@@ -29,7 +29,7 @@ type ApiModel struct {
 	UpdatedAt time.Time       `json:"updated_at"`
 }
 
-// ApiEntity 业务实体（哨兵 entitySchema）。
+// ApiEntity is a business entity (the sentinel's entitySchema).
 type ApiEntity struct {
 	Name        string        `json:"name"`
 	Description string        `json:"description,omitempty"`
@@ -47,7 +47,7 @@ type ApiRelation struct {
 	Description string `json:"description,omitempty"`
 }
 
-// List 按任务列（task_id=0 表示全部）。
+// List lists by task (task_id=0 means all).
 func (s *ApiModelStore) List(taskID int64) ([]*ApiModel, error) {
 	q := `SELECT id, task_id, title, target, status, doc, entities, created_at, updated_at FROM api_models`
 	var args []any
@@ -72,7 +72,7 @@ func (s *ApiModelStore) List(taskID int64) ([]*ApiModel, error) {
 	return out, nil
 }
 
-// Get 取单条。
+// Get fetches one record.
 func (s *ApiModelStore) Get(id int64) (*ApiModel, error) {
 	row := s.db.QueryRow(`SELECT id, task_id, title, target, status, doc, entities, created_at, updated_at FROM api_models WHERE id=$1`, id)
 	return scanApiModel(row)
@@ -89,7 +89,7 @@ func scanApiModel(row interface{ Scan(...any) error }) (*ApiModel, error) {
 	return &m, nil
 }
 
-// EnsureDraft 取/建本任务的 draft（建模 run 的载体；done 后再 submit 开新 draft）。
+// EnsureDraft gets or creates this task's draft (the vehicle for a modelling run; submit again after done to open a new one).
 func (s *ApiModelStore) EnsureDraft(taskID int64, title, target string) (*ApiModel, error) {
 	var id int64
 	err := s.db.QueryRow(`SELECT id FROM api_models WHERE task_id=$1 AND status='draft' ORDER BY id DESC LIMIT 1`, taskID).Scan(&id)
@@ -107,9 +107,10 @@ VALUES ($1,$2,$3,'{"openapi":"3.0.3","info":{"title":"Draft"},"paths":{}}','[]')
 	return s.Get(id)
 }
 
-// SubmitMerge 分片合并（哨兵语义）：paths 按路径合并（同路径对象整体替换）、
-// components 按段内名称合并、openapi 整文档按顶层键覆盖、entities 整份替换。
-// 返回合并后的 paths/operations/entities 计数与告警。
+// SubmitMerge merges shards (sentinel semantics): paths merge by path (same-path objects are
+// replaced wholesale), components merge by name within each section, a whole openapi document
+// overwrites by top-level key, and entities are replaced entirely. Returns the merged
+// paths/operations/entities counts and any warnings.
 func (s *ApiModelStore) SubmitMerge(id int64, whole, paths, components json.RawMessage, entities json.RawMessage, title, target string) (pathCount, opCount, entityCount int, warnings []string, err error) {
 	m, err := s.Get(id)
 	if err != nil {
@@ -129,7 +130,7 @@ func (s *ApiModelStore) SubmitMerge(id int64, whole, paths, components json.RawM
 				doc[k] = v
 			}
 		} else {
-			warnings = append(warnings, "openapi 整文档解析失败，已忽略")
+			warnings = append(warnings, "failed to parse the whole openapi document; ignored")
 		}
 	}
 	if len(paths) > 0 {
@@ -140,11 +141,11 @@ func (s *ApiModelStore) SubmitMerge(id int64, whole, paths, components json.RawM
 				docPaths = map[string]any{}
 			}
 			for k, v := range p {
-				docPaths[k] = v // 同路径整体替换
+				docPaths[k] = v // same path replaced wholesale
 			}
 			doc["paths"] = docPaths
 		} else {
-			warnings = append(warnings, "paths 分片解析失败，已忽略")
+			warnings = append(warnings, "failed to parse the paths shard; ignored")
 		}
 	}
 	if len(components) > 0 {
@@ -171,10 +172,10 @@ func (s *ApiModelStore) SubmitMerge(id int64, whole, paths, components json.RawM
 			}
 			doc["components"] = docComp
 		} else {
-			warnings = append(warnings, "components 分片解析失败，已忽略")
+			warnings = append(warnings, "failed to parse the components shard; ignored")
 		}
 	}
-	// 计数
+	// Counts
 	if docPaths, ok := doc["paths"].(map[string]any); ok {
 		pathCount = len(docPaths)
 		for _, v := range docPaths {
@@ -187,7 +188,7 @@ func (s *ApiModelStore) SubmitMerge(id int64, whole, paths, components json.RawM
 			}
 		}
 		if pathCount == 0 {
-			warnings = append(warnings, "paths 仍为空")
+			warnings = append(warnings, "paths are still empty")
 		}
 	}
 	docJSON, _ := json.Marshal(doc)
@@ -198,7 +199,7 @@ func (s *ApiModelStore) SubmitMerge(id int64, whole, paths, components json.RawM
 			entJSON, _ = json.Marshal(ents)
 			entityCount = len(ents)
 		} else {
-			warnings = append(warnings, "entities 解析失败，保留原值")
+			warnings = append(warnings, "failed to parse entities; keeping the previous value")
 			var keep []ApiEntity
 			_ = json.Unmarshal(m.Entities, &keep)
 			entityCount = len(keep)
@@ -220,13 +221,13 @@ func (s *ApiModelStore) SubmitMerge(id int64, whole, paths, components json.RawM
 	return pathCount, opCount, entityCount, warnings, err
 }
 
-// Finish 收口 draft→done。
+// Finish closes a draft out to done.
 func (s *ApiModelStore) Finish(id int64) error {
 	_, err := s.db.Exec(`UPDATE api_models SET status='done', updated_at=now() WHERE id=$1`, id)
 	return err
 }
 
-// Delete 删除记录。
+// Delete removes a record.
 func (s *ApiModelStore) Delete(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM api_models WHERE id=$1`, id)
 	return err

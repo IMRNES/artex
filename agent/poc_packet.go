@@ -1,11 +1,12 @@
 package agent
 
-// poc_packet.go — POC 请求包校验与归一化：
-//   report_finding 的 packet 字段必须是完整原始 HTTP 请求包（可直接粘进
-//   Repeater 重放）。模型常犯的错：给 curl 命令、给裸 URL、给描述文字、
-//   头和体之间没空行。这里宽容归一化（补 HTTP 版本/Host 空行/去掉 curl
-//   前缀），无法救的返回明确格式说明让模型自纠——绝不能让半成品包入库
-//   让用户再手调。
+// poc_packet.go — POC request-packet validation and normalisation:
+//   report_finding's packet field must be a complete raw HTTP request packet (pasteable straight
+//   into Repeater for a replay). Mistakes the model commonly makes: handing over a curl command, a
+//   bare URL, prose, or no blank line between headers and body. Normalisation here is lenient
+//   (fills in the HTTP version, Host and blank line; strips the curl prefix), and anything
+//   unsalvageable returns explicit format instructions so the model corrects itself — a half-baked
+//   packet must never reach the database and leave the user to fix it by hand.
 
 import (
 	"fmt"
@@ -13,33 +14,33 @@ import (
 	"strings"
 )
 
-// httpMethods 校验首行用。
+// httpMethods is used to validate the request line.
 var httpMethods = map[string]bool{
 	"GET": true, "POST": true, "PUT": true, "DELETE": true, "PATCH": true,
 	"HEAD": true, "OPTIONS": true,
 }
 
-// NormalizePocPacket 归一化 POC 请求包：
-//  1. curl 命令 → 原始包（-X 方法 / -H 头 / -d 体 / URL 解析）；
-//  2. 裸 URL（http://host/path）→ GET 包；
-//  3. 首行缺 HTTP 版本 → 补 " HTTP/1.1"；
-//  4. 有请求体但头体间无空行 → 补空行；
-//  5. 无 Host 头且能从首行/URL 推出 → 补 Host。
+// NormalizePocPacket normalises a POC request packet:
+//  1. a curl command → a raw packet (parsing -X method / -H headers / -d body / the URL);
+//  2. a bare URL (http://host/path) → a GET packet;
+//  3. a request line with no HTTP version → append " HTTP/1.1";
+//  4. a request body but no blank line before it → insert one;
+//  5. no Host header when it can be inferred from the request line/URL → add Host.
 //
-// 返回归一化后的包；不是 HTTP 形态返回原样（由调用方决定是否拒绝）。
+// Returns the normalised packet; anything that is not HTTP-shaped comes back unchanged (the caller decides whether to reject it).
 func NormalizePocPacket(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
-	// ① curl 命令
+	// 1) a curl command
 	if strings.HasPrefix(s, "curl ") {
 		if conv := curlToRawPacket(s); conv != "" {
 			return conv
 		}
 		return s
 	}
-	// ② 裸 URL
+	// 2) a bare URL
 	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
 		if u, err := url.Parse(strings.Fields(s)[0]); err == nil && u.Host != "" {
 			path := u.Path
@@ -52,7 +53,7 @@ func NormalizePocPacket(raw string) string {
 			return fmt.Sprintf("GET %s HTTP/1.1\nHost: %s\n", path, u.Host)
 		}
 	}
-	// ③ 首行补版本
+	// 3) fill in the version on the request line
 	lines := strings.Split(s, "\n")
 	first := strings.TrimSpace(lines[0])
 	if _, _, ok := splitRequestLine(first); ok && !strings.Contains(first, "HTTP/") {
@@ -60,10 +61,10 @@ func NormalizePocPacket(raw string) string {
 		s = strings.Join(lines, "\n")
 		lines = strings.Split(s, "\n")
 	}
-	// ④ 头体间空行：找最后一个像头的行（xxx: yyy），其后若直接是非空非头内容则插空行
+	// 4) the blank line before the body: find the last header-looking line (xxx: yyy); if non-empty, non-header content follows directly, insert one
 	sep := findHeaderBodySplit(lines)
 	if sep >= 0 && sep < len(lines) {
-		// 已有空行则不动；否则在头块后插
+		// Leave an existing blank line alone; otherwise insert one after the header block
 		hasBlank := false
 		for _, l := range lines[sep:] {
 			if strings.TrimSpace(l) == "" {
@@ -77,7 +78,7 @@ func NormalizePocPacket(raw string) string {
 			s = strings.Join(out, "\n")
 		}
 	}
-	// ⑤ Host 头
+	// 5) the Host header
 	if !hasHostLine(s) {
 		if host := guessHost(s); host != "" {
 			parts := strings.SplitN(s, "\n", 2)
@@ -91,26 +92,27 @@ func NormalizePocPacket(raw string) string {
 	return strings.TrimRight(s, "\n") + "\n"
 }
 
-// ValidatePocPacketFor 报告前的校验：空返回 ""（合法或非 HTTP 漏洞省略）；
-// 内容不像原始包返回格式说明（模型据此重发）。
+// ValidatePocPacketFor validates before reporting: returns "" when valid (or when a non-HTTP
+// vulnerability omits the packet); returns format instructions when the content is not a raw packet
+// (the model resends accordingly).
 func validatePocPacket(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "" // 非 HTTP 漏洞允许省略
+		return "" // a non-HTTP vulnerability may omit it
 	}
 	norm := NormalizePocPacket(s)
 	first := strings.TrimSpace(strings.SplitN(norm, "\n", 2)[0])
 	method, _, ok := splitRequestLine(first)
 	if !ok || !httpMethods[method] {
-		return "packet 格式不对：必须是完整原始 HTTP 请求包，首行形如 'GET /path HTTP/1.1' 或 'POST /path HTTP/1.1'，随后是 Host 等请求头，空一行后接请求体。不要给 curl 命令、裸 URL 或描述文字（这些我会自动转换，但你的包必须本身完整）。示例：\nPOST /api/login HTTP/1.1\nHost: target.com\nContent-Type: application/x-www-form-urlencoded\n\nuser=admin&pass=123456"
+		return "packet is malformed: it must be a complete raw HTTP request packet whose first line looks like 'GET /path HTTP/1.1' or 'POST /path HTTP/1.1', followed by headers such as Host, a blank line, then the body. Do not send a curl command, a bare URL or prose (those are converted automatically, but your packet must itself be complete). Example:\nPOST /api/login HTTP/1.1\nHost: target.com\nContent-Type: application/x-www-form-urlencoded\n\nuser=admin&pass=123456"
 	}
 	if !hasHostLine(norm) {
-		return "packet 缺 Host 头：第二行必须是 'Host: 目标主机'，否则无法直接重放。请补全后重发 report_finding。"
+		return "packet is missing the Host header: the second line must be 'Host: <target host>', otherwise it cannot be replayed directly. Add it and resend report_finding."
 	}
 	return ""
 }
 
-// ---- 归一化辅助 ----
+// ---- Normalisation helpers ----
 
 func splitRequestLine(line string) (method, path string, ok bool) {
 	f := strings.Fields(line)
@@ -134,7 +136,7 @@ func hasHostLine(s string) bool {
 	return false
 }
 
-// guessHost 从请求行路径（//host/path 形态）或包内 URL 推 Host。
+// guessHost infers Host from the request-line path (the //host/path form) or a URL inside the packet.
 func guessHost(s string) string {
 	first := strings.TrimSpace(strings.SplitN(s, "\n", 2)[0])
 	f := strings.Fields(first)
@@ -146,7 +148,7 @@ func guessHost(s string) string {
 			}
 		}
 	}
-	// 绝对 URI 形态（代理请求）：GET http://host/path HTTP/1.1
+	// The absolute-URI form (a proxy request): GET http://host/path HTTP/1.1
 	for _, l := range strings.Split(s, "\n") {
 		t := strings.TrimSpace(l)
 		if u, err := url.Parse(t); err == nil && u.Host != "" && (strings.HasPrefix(t, "http://") || strings.HasPrefix(t, "https://")) {
@@ -156,25 +158,25 @@ func guessHost(s string) string {
 	return ""
 }
 
-// findHeaderBodySplit 找头块结束行号（其后是 body）：从上往下最后一个 "k: v" 行的下一行。
+// findHeaderBodySplit finds the line index where the header block ends (the body follows): the line after the last "k: v" line.
 func findHeaderBodySplit(lines []string) int {
 	lastHeader := -1
 	for i, l := range lines[1:] {
 		t := strings.TrimSpace(l)
 		if t == "" {
-			break // 已有空行
+			break // a blank line already exists
 		}
 		if strings.Contains(t, ":") && !strings.HasPrefix(t, "\"") {
 			lastHeader = i + 1
 		} else if lastHeader >= 0 {
-			// 头块后第一个非头行 = body 起点
+			// The first non-header line after the block is where the body starts
 			return i + 1
 		}
 	}
 	return -1
 }
 
-// curlToRawPacket 把 curl 命令转原始包（常见形态；转不动返回 ""）。
+// curlToRawPacket turns a curl command into a raw packet (the common forms; returns "" when it cannot).
 func curlToRawPacket(s string) string {
 	method := "GET"
 	var headers []string
@@ -232,7 +234,7 @@ func curlToRawPacket(s string) string {
 	return b.String()
 }
 
-// splitShellFields 简易 shell 分词（单/双引号）。
+// splitShellFields is a simple shell tokeniser (single and double quotes).
 func splitShellFields(s string) []string {
 	var out []string
 	var cur strings.Builder
@@ -263,18 +265,19 @@ func splitShellFields(s string) []string {
 	return out
 }
 
-// ExtractPacketFromEvidence 从 evidence 文本里提取 POC 请求包（report_finding
-// 的兜底层）：模型有时把完整原始包写进 evidence 而没传 packet 字段——用户
-// 要的是"拿到就能重放"，所以这里宽容提取：
-//  1. 优先找 ``` 围栏代码块中形如原始包的内容；
-//  2. 否则找首个 "METHOD /path HTTP/1.x" 行到包尾（空行+体或下一个标题行前）。
+// ExtractPacketFromEvidence pulls a POC request packet out of evidence text (the fallback layer for
+// report_finding): the model sometimes writes the full raw packet into evidence instead of passing
+// the packet field — the user wants something replayable on arrival, so extraction here is lenient:
+//  1. prefer content inside a ``` fenced code block that looks like a raw packet;
+//  2. otherwise take the first "METHOD /path HTTP/1.x" line through to the end of the packet (the
+//     blank line plus body, or up to the next heading line).
 //
-// 返回 "" 表示 evidence 里没有可提取的原始包。
+// Returns "" when evidence contains no extractable raw packet.
 func ExtractPacketFromEvidence(evidence string) string {
 	if evidence == "" {
 		return ""
 	}
-	// ① 围栏代码块
+	// 1) a fenced code block
 	var fenceBest string
 	inFence := false
 	var buf []string
@@ -302,7 +305,7 @@ func ExtractPacketFromEvidence(evidence string) string {
 	if fenceBest != "" {
 		return fenceBest
 	}
-	// ② 找原始包起点行（GET/POST/... /path HTTP/1.x）
+	// 2) find the line where the raw packet starts (GET/POST/... /path HTTP/1.x)
 	lines := strings.Split(evidence, "\n")
 	start := -1
 	for i, l := range lines {
@@ -314,7 +317,7 @@ func ExtractPacketFromEvidence(evidence string) string {
 	if start < 0 {
 		return ""
 	}
-	// 收集到包尾：连续的请求行+头行+空行+体行，遇到空行后的"标题式"行（=== /【】/#）或第二个请求行即止
+	// Collect through to the end of the packet: consecutive request line + headers + blank line + body, stopping at a heading-like line after the blank line (=== /【】/#) or a second request line
 	var out []string
 	blank := false
 	for i := start; i < len(lines); i++ {
@@ -325,13 +328,13 @@ func ExtractPacketFromEvidence(evidence string) string {
 				blank = true
 				continue
 			}
-			break // 连续第二个空行 = 包结束
+			break // a second consecutive blank line ends the packet
 		}
 		if blank && isHeadingLine(l) {
 			break
 		}
 		if !blank && i > start && isRawRequestLine(l) {
-			break // 第二个请求行 = 新段落
+			break // a second request line starts a new section
 		}
 		out = append(out, l)
 	}
@@ -342,7 +345,7 @@ func ExtractPacketFromEvidence(evidence string) string {
 	return ""
 }
 
-// isRawRequestLine 匹配 "GET /path HTTP/1.1" 形态（行首，无前缀文字）。
+// isRawRequestLine matches the "GET /path HTTP/1.1" shape (at the start of the line, no leading text).
 func isRawRequestLine(l string) bool {
 	t := strings.TrimLeft(l, " 	")
 	f := strings.Fields(t)
@@ -352,7 +355,7 @@ func isRawRequestLine(l string) bool {
 	return httpMethods[strings.ToUpper(f[0])]
 }
 
-// isHeadingLine 标题/分隔线形态（说明文字，不是包体）。
+// isHeadingLine matches a heading/separator shape (prose, not packet content).
 func isHeadingLine(l string) bool {
 	t := strings.TrimSpace(l)
 	return strings.HasPrefix(t, "===") || strings.HasPrefix(t, "---") ||
@@ -360,7 +363,7 @@ func isHeadingLine(l string) bool {
 		strings.HasPrefix(t, "**") || strings.HasPrefix(t, "（")
 }
 
-// looksRawHTTP 归一化后仍是标准请求行才认为提取成功。
+// looksRawHTTP considers extraction successful only when the result is still a standard request line after normalisation.
 func looksRawHTTP(s string) bool {
 	first := strings.TrimSpace(strings.SplitN(s, "\n", 2)[0])
 	_, _, ok := splitRequestLine(first)

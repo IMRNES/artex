@@ -1,7 +1,8 @@
 "use client";
 
-// 平台集成设置卡（哨兵移植批次）：资产测绘（FOFA/Quake/Hunter）、Webhook 通知、
-// Tavily 号池、监督员策略、拦截前缀白名单。全部独立加载，互不阻塞。
+// Platform integration cards (sentinel port batch): asset survey (FOFA/Quake/Hunter), webhook
+// notifications, Tavily key pool, supervisor strategy, intercept prefix allowlist. Each loads
+// independently so none blocks another.
 import * as React from "react";
 
 import { FlaskConicalIcon, GlobeIcon, BellRingIcon, KeySquareIcon, EyeIcon, ShieldCheckIcon } from "lucide-react";
@@ -15,9 +16,9 @@ import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import type { SurveyPlatform, TavilyKeyRow } from "@/lib/types";
 
-const PLATFORMS: [string, string][] = [["fofa", "FOFA"], ["quake", "360 Quake"], ["hunter", "奇安信 Hunter"]];
+const PLATFORMS: [string, string][] = [["fofa", "FOFA"], ["quake", "360 Quake"], ["hunter", "QiAnXin Hunter"]];
 const STRATEGIES: [string, string][] = [
-  ["steady", "稳健交付"], ["validation", "漏洞验证"], ["offensive", "红队推进"], ["stealth", "低噪声"], ["guarded", "避危险接口"],
+  ["steady", "Steady delivery"], ["validation", "Vulnerability validation"], ["offensive", "Red-team push"], ["stealth", "Low noise"], ["guarded", "Avoid dangerous endpoints"],
 ];
 
 function SurveyCard() {
@@ -43,14 +44,14 @@ function SurveyCard() {
 
   const save = (p: string, enabled: boolean) => {
     api.surveySet(p, { enabled, key: keys[p] || undefined, base_url: bases[p] ?? "" })
-      .then((v) => { setCfg((c) => ({ ...c, [p]: v })); setKeys((k) => ({ ...k, [p]: "" })); toast.success(`已保存 ${p}（保存后自动验证）`); })
+      .then((v) => { setCfg((c) => ({ ...c, [p]: v })); setKeys((k) => ({ ...k, [p]: "" })); toast.success(`Saved ${p} (verified automatically)`); })
       .catch((e) => toast.error(e.message));
   };
   const test = (p: string) => {
     setTesting(p);
     api.surveyTest(p, keys[p] ?? "", bases[p] ?? "").then((r) => {
-      if (r.ok) toast.success(`${p} 验证通过：${r.quota}`);
-      else toast.error(`${p} 验证失败：${r.error}`);
+      if (r.ok) toast.success(`${p} verified: ${r.quota}`);
+      else toast.error(`${p} verification failed: ${r.error}`);
       load();
     }).catch((e) => toast.error(e.message)).finally(() => setTesting(""));
   };
@@ -58,9 +59,9 @@ function SurveyCard() {
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base"><GlobeIcon className="size-4" />资产测绘</CardTitle>
+        <CardTitle className="flex items-center gap-2 text-base"><GlobeIcon className="size-4" />Asset survey</CardTitle>
         <CardDescription>
-          FOFA / 360 Quake / 奇安信 Hunter 公网测绘。只有「已启用 + 已配 Key + 验证通过」的平台才会对 agent 挂载 fofa_search / quake_search / hunter_search 工具；查询原始响应落 evidence/survey/，流水含失败（失败也耗额度）。BaseURL 可填反代前缀。
+          Public asset survey through FOFA / 360 Quake / QiAnXin Hunter. Only a platform that is enabled, has a key and passed verification gets its fofa_search / quake_search / hunter_search tool mounted for the agent. Raw responses land in evidence/survey/, including failures (a failure still burns quota). BaseURL accepts a reverse-proxy prefix.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -72,28 +73,28 @@ function SurveyCard() {
                 <div className="flex items-center gap-2 text-sm font-medium">
                   {label}
                   {c && <span className={`text-xs ${c.usable ? "text-green-600" : "text-muted-foreground"}`}>
-                    {c.usable ? `可用 · ${c.status_quota || "已验证"}` : c.has_key ? (c.status_ok ? "已验证（未启用）" : `未验证${c.status_error ? `：${c.status_error.slice(0, 40)}` : ""}`) : "未配置"}
+                    {c.usable ? `Ready · ${c.status_quota || "verified"}` : c.has_key ? (c.status_ok ? "Verified (disabled)" : `Not verified${c.status_error ? `: ${c.status_error.slice(0, 40)}` : ""}`) : "Not configured"}
                   </span>}
                 </div>
                 <div className="flex items-center gap-2">
                   <Button variant="outline" size="sm" disabled={testing === p} onClick={() => test(p)}>
-                    {testing === p ? "验证中…" : "验证"}
+                    {testing === p ? "Verifying…" : "Verify"}
                   </Button>
                   <Switch checked={!!c?.enabled} onCheckedChange={(v) => save(p, v)} />
                 </div>
               </div>
               <div className="grid gap-2 sm:grid-cols-2">
                 <div>
-                  <Label className="text-xs">API Key{c?.has_key ? `（已存 …${c.key_tail}，留空保持）` : ""}</Label>
-                  <Input type="password" value={keys[p] ?? ""} onChange={(e) => setKeys((k) => ({ ...k, [p]: e.target.value }))} placeholder={c?.has_key ? "留空保持不变" : "粘贴平台 API Key"} />
+                  <Label className="text-xs">API Key{c?.has_key ? ` (stored …${c.key_tail}; leave blank to keep)` : ""}</Label>
+                  <Input type="password" value={keys[p] ?? ""} onChange={(e) => setKeys((k) => ({ ...k, [p]: e.target.value }))} placeholder={c?.has_key ? "Leave blank to keep" : "Paste the platform API key"} />
                 </div>
                 <div>
-                  <Label className="text-xs">BaseURL（可选反代前缀，留空官方）</Label>
+                  <Label className="text-xs">BaseURL (optional reverse-proxy prefix; blank uses the official host)</Label>
                   <Input value={bases[p] ?? ""} onChange={(e) => setBases((b) => ({ ...b, [p]: e.target.value }))} placeholder={`https://your-proxy/${p}`} />
                 </div>
               </div>
-              {c?.syntax && <p className="mt-1 text-xs text-muted-foreground">语法：{c.syntax}</p>}
-              <Button size="sm" variant="outline" className="mt-2" onClick={() => save(p, !!c?.enabled)}>保存</Button>
+              {c?.syntax && <p className="mt-1 text-xs text-muted-foreground">Syntax: {c.syntax}</p>}
+              <Button size="sm" variant="outline" className="mt-2" onClick={() => save(p, !!c?.enabled)}>Save</Button>
             </div>
           );
         })}
@@ -103,18 +104,19 @@ function SurveyCard() {
 }
 
 function NotifyCard() {
-  // 2026-11-23：旧版钉钉/飞书 webhook 配置已下线。它与新通知中心（/system/notify）
-  // 是两套并行系统，曾导致「在这里保存了 webhook 但测试/推送走的却是另一套」的
-  // 配置漂移事故。此卡改为入口引导；旧配置键 settings.notify.config 不再读取。
+  // 2026-11-23: the old DingTalk / Feishu webhook config is retired. It ran parallel to the new
+  // notification centre (/system/notify), which caused config drift — a webhook saved here while
+  // tests and pushes went through the other system. This card now only points at the new centre;
+  // the legacy settings.notify.config key is no longer read.
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base"><BellRingIcon className="size-4" />通知推送</CardTitle>
-        <CardDescription>高危漏洞评审确认、待审批操作等事件推送到钉钉 / 飞书 / 企业微信 / Telegram / 邮件</CardDescription>
+        <CardTitle className="flex items-center gap-2 text-base"><BellRingIcon className="size-4" />Notification push</CardTitle>
+        <CardDescription>High-severity finding approvals, pending operations and similar events pushed to DingTalk / Feishu / WeCom / Telegram / email</CardDescription>
       </CardHeader>
       <CardContent>
         <Button size="sm" onClick={() => (window.location.href = "/system/notify")}>
-          前往通知中心配置渠道
+          Configure channels in the notification centre
         </Button>
       </CardContent>
     </Card>
@@ -129,9 +131,9 @@ function TavilyPoolCard() {
   React.useEffect(() => { load(); }, [load]);
 
   const save = (list: { id: string; label: string; key?: string; enabled: boolean }[]) =>
-    api.tavilyPoolSet(list).then(() => { load(); toast.success("号池已保存"); }).catch((e) => toast.error(e.message));
+    api.tavilyPoolSet(list).then(() => { load(); toast.success("Key pool saved"); }).catch((e) => toast.error(e.message));
   const add = () => {
-    if (!draft.key.trim()) return toast.warning("请填入 Key");
+    if (!draft.key.trim()) return toast.warning("Enter a key");
     const next: { id: string; label: string; key?: string; enabled: boolean }[] = keys.map((k) => ({ id: k.id, label: k.label, enabled: k.enabled }));
     next.push({ id: "", label: draft.label || `Key ${keys.length + 1}`, key: draft.key.trim(), enabled: true });
     setDraft({ label: "", key: "" });
@@ -141,9 +143,9 @@ function TavilyPoolCard() {
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base"><KeySquareIcon className="size-4" />Tavily 号池</CardTitle>
+        <CardTitle className="flex items-center gap-2 text-base"><KeySquareIcon className="size-4" />Tavily key pool</CardTitle>
         <CardDescription>
-          多 Key 按剩余额度择优（60s /usage 缓存，401/403 自动跳出）。需同时在「网络搜索」选择 tavily 后端；另提供 web_extract 正文抓取工具。SDK 单次调用内不中途换 Key。
+          Multiple keys are picked by remaining quota (60s /usage cache, 401/403 drops the key automatically). Also select the tavily backend under "Web search"; a web_extract body-fetch tool is provided alongside. The SDK never switches key mid-call.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
@@ -154,17 +156,17 @@ function TavilyPoolCard() {
             <span className="text-xs text-muted-foreground">…{k.key_tail}</span>
             {k.usage && (
               <span className={`text-xs ${k.usage.dead ? "text-red-500" : "text-muted-foreground"}`}>
-                {k.usage.dead ? "Key 无效" : k.usage.remaining > 1e12 ? "额度不限" : `剩余 ${Math.round(k.usage.remaining)}`}
+                {k.usage.dead ? "Key invalid" : k.usage.remaining > 1e12 ? "Unlimited" : `${Math.round(k.usage.remaining)} left`}
               </span>
             )}
             <Button variant="ghost" size="sm" className="ml-auto text-destructive"
-              onClick={() => save(keys.filter((_, j) => j !== i).map((x) => ({ id: x.id, label: x.label, enabled: x.enabled })))}>删除</Button>
+              onClick={() => save(keys.filter((_, j) => j !== i).map((x) => ({ id: x.id, label: x.label, enabled: x.enabled })))}>Delete</Button>
           </div>
         ))}
         <div className="grid gap-2 sm:grid-cols-[1fr_2fr_auto]">
-          <Input placeholder="标签（如 主号）" value={draft.label} onChange={(e) => setDraft({ ...draft, label: e.target.value })} />
+          <Input placeholder="Label (e.g. primary)" value={draft.label} onChange={(e) => setDraft({ ...draft, label: e.target.value })} />
           <Input type="password" placeholder="tvly-…" value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value })} />
-          <Button size="sm" onClick={add}>添加</Button>
+          <Button size="sm" onClick={add}>Add</Button>
         </div>
       </CardContent>
     </Card>
@@ -184,13 +186,13 @@ function SupervisorStrategyCard() {
     setStrategy(s);
     if (!cfg) return;
     fetch("/api/supervisor/config", { method: "PUT", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ ...cfg, strategy: s }) })
-      .then(() => toast.success(`监督策略已切换：${s}`)).catch(() => toast.error("保存失败"));
+      .then(() => toast.success(`Supervisor strategy switched: ${s}`)).catch(() => toast.error("Save failed"));
   };
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base"><EyeIcon className="size-4" />监督员策略</CardTitle>
-        <CardDescription>监督模式（第二个 LLM 旁观工具流）的作战策略：滚动维护「已测/已排除」，digest 脱敏后判定空转并注入建议。</CardDescription>
+        <CardTitle className="flex items-center gap-2 text-base"><EyeIcon className="size-4" />Supervisor strategy</CardTitle>
+        <CardDescription>Operating strategy for supervisor mode (a second LLM watching the tool stream): it keeps a rolling tested/excluded list, judges from a redacted digest whether work is spinning, and injects suggestions.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-wrap gap-2">
         {STRATEGIES.map(([v, l]) => (
@@ -204,16 +206,16 @@ function SupervisorStrategyCard() {
 function PrefixCard() {
   const [v, setV] = React.useState("");
   React.useEffect(() => { api.interceptPrefixes().then((r) => setV(r.prefixes ?? "")).catch(() => undefined); }, []);
-  const save = () => api.interceptPrefixesSet(v).then(() => toast.success("前缀白名单已保存")).catch((e) => toast.error(e.message));
+  const save = () => api.interceptPrefixesSet(v).then(() => toast.success("Prefix allowlist saved")).catch((e) => toast.error(e.message));
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base"><ShieldCheckIcon className="size-4" />命令前缀白名单</CardTitle>
-        <CardDescription>逗号分隔的命令首词（如 nmap,nuclei,httpx）：规则未命中且非复合命令（&&/||/;/管道/替换）时直接放行，不进 AI 审批。</CardDescription>
+        <CardTitle className="flex items-center gap-2 text-base"><ShieldCheckIcon className="size-4" />Command prefix allowlist</CardTitle>
+        <CardDescription>Comma-separated first words (e.g. nmap,nuclei,httpx). When no rule matches and the command is not compound (no &amp;&amp;/||/;/pipe/substitution), it runs without AI approval.</CardDescription>
       </CardHeader>
       <CardContent className="flex gap-2">
         <Input value={v} onChange={(e) => setV(e.target.value)} placeholder="nmap,nuclei,httpx,subfinder" />
-        <Button size="sm" onClick={save}>保存</Button>
+        <Button size="sm" onClick={save}>Save</Button>
       </CardContent>
     </Card>
   );

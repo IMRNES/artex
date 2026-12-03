@@ -1,9 +1,12 @@
 package server
 
-// report_nsformat.go — FORANG 渗透测试报告（参照行业交付模板：封面表 + 目录域 +
-// 页眉密级 + 页脚页码 + 品牌色标题 + 等级配色风险小节 + 风险汇总表 + 攻击动作留痕）。
-// 结构对齐真实交付报告：目标信息 → 测试内容（五类方法论）→ 漏洞信息（汇总+逐项）→
-// 攻击动作痕迹 → 建议总结。无第三方品牌标识。
+// report_nsformat.go — FORANG penetration test report (following the industry delivery
+// template: cover table + TOC field + header classification + footer page numbers +
+// brand-colored headings + severity-colored risk sections + risk summary table +
+// attack action trail).
+// The structure mirrors a real delivery report: target information -> test content (five
+// methodology categories) -> vulnerability information (summary + per item) -> attack
+// action trail -> recommendations summary. No third-party branding.
 
 import (
 	"encoding/json"
@@ -16,16 +19,17 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-var sevLabelCN = map[string]string{"critical": "严重", "high": "高", "medium": "中", "low": "低", "info": "信息"}
+var sevLabelCN = map[string]string{"critical": "critical", "high": "high", "medium": "medium", "low": "low", "info": "info"}
 
-// buildNSReport 组装行业模板格式的 Word 报告。
+// buildNSReport assembles a Word report in the industry template format.
 func (s *Server) buildNSReport(t *Task, fs []*db.DBFinding) *Docx {
 	doc := NewDocx()
 
 	target := t.Description
-	// 封面要素可配（设置页「报告封面」卡）：org=机构署名、密级、编号前缀。
-	org := "FORANG 自主渗透测试平台"
-	classification := "内部资料"
+	// Cover elements are configurable (the "Report Cover" card on the settings page):
+	// org = organization signature, classification, document-number prefix.
+	org := "FORANG Autonomous Penetration Testing Platform"
+	classification := "Internal Use Only"
 	prefix := "FORANG"
 	if v, ok, _ := s.m.pg.GetSetting("report.cover_org"); ok && strings.TrimSpace(v) != "" {
 		org = strings.TrimSpace(v)
@@ -38,52 +42,52 @@ func (s *Server) buildNSReport(t *Task, fs []*db.DBFinding) *Docx {
 	}
 	sysName := cleanCoverName(target)
 	if sysName == "" {
-		sysName = "目标系统"
+		sysName = "Target System"
 	}
-	doc.SetHeader("密级：" + classification)
-	doc.CoverPage(sysName, "渗透测试报告", [][2]string{
-		{"文档编号", prefix + "-" + t.ID + "-" + time.Now().Format("20060102")},
-		{"密级", classification},
-		{"版本编号", "V1.0"},
-		{"日期", time.Now().Format("2006-01-02")},
+	doc.SetHeader("Classification: " + classification)
+	doc.CoverPage(sysName, "Penetration Test Report", [][2]string{
+		{"Document No.", prefix + "-" + t.ID + "-" + time.Now().Format("20060102")},
+		{"Classification", classification},
+		{"Version", "V1.0"},
+		{"Date", time.Now().Format("2006-01-02")},
 	}, "© "+time.Now().Format("2006")+" "+org)
 
-	// ===== 目录 =====
+	// ===== Table of contents =====
 	doc.TOCPage()
 
-	// ===== 一. 目标信息 =====
-	doc.Heading(1, "1. 目标信息")
-	doc.Heading(2, "1.1 资产列表")
-	doc.Table([]string{"序号", "资产"}, [][]string{{"1", target}})
+	// ===== 1. Target information =====
+	doc.Heading(1, "1. Target Information")
+	doc.Heading(2, "1.1 Asset List")
+	doc.Table([]string{"No.", "Asset"}, [][]string{{"1", target}})
 	if t.Goal != "" {
-		doc.Heading(2, "1.2 测试范围与目标")
+		doc.Heading(2, "1.2 Scope and Objectives")
 		goalLines(doc, t.Goal)
 	}
 
-	// ===== 二. 测试内容 =====
-	doc.Heading(1, "2. 测试内容")
-	doc.Paragraph("本次测试参照 OWASP Testing Guide 方法论，覆盖以下五大类测试项：")
+	// ===== 2. Test content =====
+	doc.Heading(1, "2. Test Content")
+	doc.Paragraph("This test follows the OWASP Testing Guide methodology and covers the following five categories of test items:")
 	contents := [][2]string{
-		{"2.1 配置管理测试", "基础配置管理测试、应用管理界面测试、HTTP方法测试、SSL/TLS测试、应用配置管理测试、过期/备份页面测试"},
-		{"2.2 认证测试", "认证模式绕过测试、用户枚举测试、暴力破解测试、竞争条件测试、图形验证码测试、密码修改点测试、密码重置点测试、用户注册点测试、注销登录测试"},
-		{"2.3 会话管理测试", "Cookie测试、会话固定测试、会话变量泄露测试、CSRF测试"},
-		{"2.4 授权测试", "绕过授权模式测试、提权测试、路径遍历测试、业务逻辑测试"},
-		{"2.5 数据验证测试", "SQL注入测试、XSS测试、命令执行测试、文件上传/下载测试、信息泄露测试"},
+		{"2.1 Configuration Management Testing", "Basic configuration management testing, application management interface testing, HTTP method testing, SSL/TLS testing, application configuration management testing, stale/backup page testing"},
+		{"2.2 Authentication Testing", "Authentication scheme bypass testing, user enumeration testing, brute-force testing, race condition testing, CAPTCHA testing, password change testing, password reset testing, user registration testing, logout testing"},
+		{"2.3 Session Management Testing", "Cookie testing, session fixation testing, session variable leakage testing, CSRF testing"},
+		{"2.4 Authorization Testing", "Authorization scheme bypass testing, privilege escalation testing, path traversal testing, business logic testing"},
+		{"2.5 Data Validation Testing", "SQL injection testing, XSS testing, command execution testing, file upload/download testing, information disclosure testing"},
 	}
 	for _, c := range contents {
 		doc.Heading(2, c[0])
 		doc.Paragraph(c[1])
 	}
 
-	// ===== 三. 漏洞信息（汇总 + 逐项）=====
+	// ===== 3. Vulnerability information (summary + per item) =====
 	sorted := append([]*db.DBFinding(nil), fs...)
 	sort.Slice(sorted, func(i, j int) bool {
 		return sevOrder[sorted[i].Severity] < sevOrder[sorted[j].Severity]
 	})
-	doc.Heading(1, "3. 漏洞信息")
+	doc.Heading(1, "3. Vulnerability Information")
 
-	// 3.1 风险概览：等级分布表
-	doc.Heading(2, "3.1 风险概览")
+	// 3.1 Risk overview: severity distribution table
+	doc.Heading(2, "3.1 Risk Overview")
 	dist := map[string]int{}
 	for _, f := range sorted {
 		sev := sevLabelCN[f.Severity]
@@ -92,7 +96,7 @@ func (s *Server) buildNSReport(t *Task, fs []*db.DBFinding) *Docx {
 		}
 		dist[sev]++
 	}
-	order := []string{"严重", "高", "中", "低", "信息"}
+	order := []string{"critical", "high", "medium", "low", "info"}
 	var distRows [][]CellSpec
 	total := 0
 	for _, sev := range order {
@@ -104,11 +108,11 @@ func (s *Server) buildNSReport(t *Task, fs []*db.DBFinding) *Docx {
 			total += dist[sev]
 		}
 	}
-	doc.TableRich([]string{"危险等级", "数量"}, distRows)
-	doc.Paragraph(fmt.Sprintf("共发现 **%d** 项安全问题，按危险等级汇总如上，逐项详情见下。", total))
+	doc.TableRich([]string{"Severity", "Count"}, distRows)
+	doc.Paragraph(fmt.Sprintf("A total of **%d** security issues were found, summarized above by severity; per-item details follow below.", total))
 
-	// 3.2 漏洞汇总表
-	doc.Heading(2, "3.2 漏洞汇总")
+	// 3.2 Vulnerability summary table
+	doc.Heading(2, "3.2 Vulnerability Summary")
 	var sumRows [][]CellSpec
 	for i, f := range sorted {
 		sev := sevLabelCN[f.Severity]
@@ -124,49 +128,49 @@ func (s *Server) buildNSReport(t *Task, fs []*db.DBFinding) *Docx {
 			url = url[:60] + "…"
 		}
 		sumRows = append(sumRows, []CellSpec{
-			{Text: fmt.Sprintf("3.%d", i+3)}, // 汇总表为 3.2，逐项小节从 3.3 起
+			{Text: fmt.Sprintf("3.%d", i+3)}, // the summary table is 3.2; per-item sections start at 3.3
 			{Text: title},
 			{Text: sev, Color: sevColorOf(sev), Bold: true},
 			{Text: url},
 		})
 	}
-	doc.TableRich([]string{"编号", "漏洞名称", "危险等级", "相关URL"}, sumRows)
+	doc.TableRich([]string{"No.", "Vulnerability Name", "Severity", "Related URL"}, sumRows)
 
-	// 逐项漏洞小节（3.3 起，每项独立分页）
+	// Per-item vulnerability sections (from 3.3 on, each starting a new page)
 	for i, f := range sorted {
 		doc.PageBreak()
 		s.buildNSVulnSection(doc, i+3, f)
 	}
 
-	// ===== 四. 攻击动作痕迹 =====
+	// ===== 4. Attack action trail =====
 	doc.PageBreak()
-	doc.Heading(1, "4. 攻击动作痕迹")
+	doc.Heading(1, "4. Attack Action Trail")
 	actions := s.taskActionRows(t)
 	if len(actions) == 0 {
-		doc.Paragraph("本任务无记录在案的攻击动作（纯侦察/人工验证类任务）。")
+		doc.Paragraph("No attack actions were recorded for this task (reconnaissance-only or manual verification task).")
 	} else {
-		doc.Paragraph(fmt.Sprintf("以下为本任务执行链路上的关键攻击动作（探索链路图自动留痕，含 webshell 落地/命令执行/C2 指挥/扫描侦察等），共 %d 条，按时间排列：", len(actions)))
+		doc.Paragraph(fmt.Sprintf("Below are the key attack actions along this task's execution chain (recorded automatically from the exploration graph, including webshell deployment, command execution, C2 control and scanning/reconnaissance), %d in total, in chronological order:", len(actions)))
 		rows := make([][]string, 0, len(actions))
 		for _, a := range actions {
 			rows = append(rows, []string{a.TS, a.Type, a.Summary, a.Detail, a.Result})
 		}
-		doc.Table([]string{"时间", "动作类型", "动作内容", "目标", "结果"}, rows)
+		doc.Table([]string{"Time", "Action Type", "Action", "Target", "Result"}, rows)
 	}
 
-	// ===== 五. 建议总结 =====
+	// ===== 5. Recommendations summary =====
 	doc.PageBreak()
-	doc.Heading(1, "5. 建议总结")
-	doc.Paragraph("针对本次测试发现的安全问题，建议从以下方面加强系统安全防护：")
-	doc.Paragraph("1. 及时修复本报告列出的各漏洞项，优先处理高危与严重等级问题；对涉及默认凭据、未授权访问的服务，立即收紧访问控制并轮换相关凭据。")
-	doc.Paragraph("2. 部署 WAF/IDS 等防护设备并对管理后台、运维接口（如 Actuator、Druid、Derby 等诊断端点）实施访问隔离，仅允许受信网段访问。")
-	doc.Paragraph("3. 建立配置基线：关闭未使用的诊断端点，移除或轮换默认凭据（如 serverIdentity 等框架默认身份头），禁用前端硬编码口令。")
-	doc.Paragraph("4. 完善日志审计与备份策略，将关键日志外发至独立日志服务器，防止单点破坏。")
-	doc.Paragraph("注：Web 漏洞会随时间推移而变化，基于评估严谨性考虑，本报告仅具备两个月的时效性。")
+	doc.Heading(1, "5. Recommendations")
+	doc.Paragraph("For the security issues found in this test, we recommend strengthening system security in the following areas:")
+	doc.Paragraph("1. Fix each vulnerability listed in this report promptly, prioritizing high and critical severity issues; for services involving default credentials or unauthorized access, tighten access control immediately and rotate the related credentials.")
+	doc.Paragraph("2. Deploy protective devices such as WAF/IDS and isolate access to administrative backends and operations interfaces (e.g. diagnostic endpoints such as Actuator, Druid and Derby), allowing access only from trusted network segments.")
+	doc.Paragraph("3. Establish a configuration baseline: disable unused diagnostic endpoints, remove or rotate default credentials (such as framework default identity headers like serverIdentity), and eliminate hard-coded passwords in the frontend.")
+	doc.Paragraph("4. Improve log auditing and backup strategy, ship critical logs to a dedicated log server, and prevent single-point destruction.")
+	doc.Paragraph("Note: web vulnerabilities change over time; for the sake of assessment rigor, this report is valid for two months only.")
 
-	// ===== 附录：技术验证明细（正文只放结论，这里放完整命令与输出） =====
+	// ===== Appendix: technical verification details (the body carries conclusions only; full commands and output live here) =====
 	doc.PageBreak()
-	doc.Heading(1, "附录. 技术验证明细")
-	doc.Paragraph("以下为各风险项的完整验证命令与原始输出，供技术同事复现与复核；管理层可只关注正文各风险项的结论与建议。")
+	doc.Heading(1, "Appendix. Technical Verification Details")
+	doc.Paragraph("Below are the complete verification commands and raw output for each risk item, for technical colleagues to reproduce and re-check; management can focus on the conclusions and recommendations for each risk item in the body.")
 	for i, f := range sorted {
 		_, evClean, _ := finalizeFindingForReport(f.Packet, f.Evidence)
 		if strings.TrimSpace(evClean) == "" {
@@ -176,16 +180,18 @@ func (s *Server) buildNSReport(t *Task, fs []*db.DBFinding) *Docx {
 		if title == "" {
 			title = f.VulnClass
 		}
-		doc.Heading(2, fmt.Sprintf("附 %d. %s", i+1, title))
+		doc.Heading(2, fmt.Sprintf("Appendix %d. %s", i+1, title))
 		doc.CodeBlock(evClean)
 	}
 
 	return doc
 }
 
-// goalLines 把任务目标文本逐行渲染为独立段落：换行在 Word 里不会被单个 <w:p>
-// 保留（旧版整段硬塞导致 1)~6) 步骤全糊成一段、字距被两端对齐撑开）。
-// 编号行（1) 2)…/1. 2.…/-、•）加左缩进，视觉上分条。
+// goalLines renders the task goal text line by line as separate paragraphs: a newline is
+// not preserved inside a single <w:p> in Word (the old version crammed the whole block in,
+// merging steps 1)~6) into one paragraph and stretching character spacing through
+// justification). Numbered lines (1) 2)... / 1. 2. ... / - / bullet) get a left indent so
+// they read as separate items.
 func goalLines(doc *Docx, goal string) {
 	for _, ln := range strings.Split(goal, "\n") {
 		ln = strings.TrimSpace(ln)
@@ -196,7 +202,7 @@ func goalLines(doc *Docx, goal string) {
 	}
 }
 
-// findingShotCount 统计可嵌入的截图证据数（文件存在才算）。
+// findingShotCount counts the screenshot evidence that can be embedded (the file must exist).
 func (s *Server) findingShotCount(f *db.DBFinding) int {
 	n := 0
 	if evs, err := s.ListFindingEvidence(f.ID); err == nil {
@@ -211,7 +217,7 @@ func (s *Server) findingShotCount(f *db.DBFinding) int {
 	return n
 }
 
-// firstURL 取漏洞第一个流量绑定 URL（汇总表展示用）。
+// firstURL returns the first traffic-bound URL of a finding (for the summary table).
 func firstURL(f *db.DBFinding) string {
 	for _, b := range f.TrafficBindings {
 		if b.Snapshot.URL != "" {
@@ -221,7 +227,7 @@ func firstURL(f *db.DBFinding) string {
 	return "-"
 }
 
-// actionRow 报告里的攻击动作行。
+// actionRow is one attack action row in the report.
 type actionRow struct {
 	TS      string
 	Type    string
@@ -230,22 +236,23 @@ type actionRow struct {
 	Result  string
 }
 
-// actionLabelCN action 类型 → 中文标签（与前端 ACTION_LABELS 一致）。
+// actionLabelCN maps action type -> display label (kept in sync with the frontend ACTION_LABELS).
 var actionLabelCN = map[string]string{
-	"webshell_gen":     "WebShell 生成",
-	"webshell_exec":    "WebShell 执行",
-	"webshell_privesc": "提权面分析",
-	"webshell_plugin":  "WebShell 插件",
-	"auto_escalate":    "自动升级",
-	"c2_exec":          "C2 指挥",
+	"webshell_gen":     "WebShell Generation",
+	"webshell_exec":    "WebShell Execution",
+	"webshell_privesc": "Privilege Escalation Surface Analysis",
+	"webshell_plugin":  "WebShell Plugin",
+	"auto_escalate":    "Auto Escalation",
+	"c2_exec":          "C2 Control",
 	"c2_beacon":        "C2 Beacon",
-	"fingerprint":      "指纹识别",
-	"port_scan":        "端口扫描",
-	"dir_scan":         "目录扫描",
+	"fingerprint":      "Fingerprinting",
+	"port_scan":        "Port Scan",
+	"dir_scan":         "Directory Scan",
 }
 
-// taskActionRows 读取本任务探索图的攻击动作节点（kind=action），按时间升序。
-// 上限 80 条——webshell_exec 密集任务防表格失控，超出部分截断标注。
+// taskActionRows reads the attack action nodes (kind=action) of this task's exploration
+// graph, in ascending time order. Capped at 80 rows — webshell_exec-heavy tasks would
+// otherwise blow up the table; anything beyond the cap is truncated.
 func (s *Server) taskActionRows(t *Task) []actionRow {
 	rows, err := s.m.PG().Query(
 		`SELECT payload, created_at FROM exploration_nodes
@@ -275,11 +282,11 @@ func (s *Server) taskActionRows(t *Task) []actionRow {
 		res := p.Result
 		switch res {
 		case "ok", "":
-			res = "成功"
+			res = "Success"
 		case "fail":
-			res = "失败"
+			res = "Failed"
 		case "pending":
-			res = "进行中"
+			res = "In Progress"
 		}
 		out = append(out, actionRow{
 			TS: ts.Format("01-02 15:04:05"), Type: label,
@@ -289,7 +296,7 @@ func (s *Server) taskActionRows(t *Task) []actionRow {
 	return out
 }
 
-// buildNSVulnSection 单个漏洞小节：等级色标题 + 字段行 + POC 代码框 + 截图 + 建议。
+// buildNSVulnSection renders one vulnerability section: severity-colored heading + field lines + POC code block + screenshots + recommendations.
 func (s *Server) buildNSVulnSection(doc *Docx, idx int, f *db.DBFinding) {
 	title := f.Name
 	if title == "" {
@@ -301,35 +308,36 @@ func (s *Server) buildNSVulnSection(doc *Docx, idx int, f *db.DBFinding) {
 	}
 	doc.VulnHeading(idx, sev, title)
 
-	// 评审信息（CVSS）
+	// Review information (CVSS)
 	cvssLine := ""
 	if upg, err := s.GetFindingUpgrade(f.ID); err == nil && upg != nil {
 		if upg.Cvss > 0 {
-			cvssLine = fmt.Sprintf("CVSS %.1f（%s）", upg.Cvss, upg.CvssVector)
+			cvssLine = fmt.Sprintf("CVSS %.1f (%s)", upg.Cvss, upg.CvssVector)
 		}
 		if upg.Review != nil && upg.Review.Reason != "" {
 			if cvssLine != "" {
-				cvssLine += "。"
+				cvssLine += ". "
 			}
-			cvssLine += "评审结论: " + upg.Review.Reason
+			cvssLine += "Review verdict: " + upg.Review.Reason
 		}
 	}
 
-	// 报告期证据整形（evidence JSON 解包 / packet 拆分清洗 / 缺失合成）
+	// Report-time evidence shaping (evidence JSON unwrapping / packet splitting and cleanup / synthesis when missing)
 	pktClean, evClean, pktSynth := finalizeFindingForReport(f.Packet, f.Evidence)
 
-	// 漏洞描述（2026-11-23 结构化重排：核心结论 + 要点 + 攻击链 +
-	// 修复建议，审计细节小字——机器审计体长文不再整段直灌）
+	// Vulnerability description (restructured 2026-11-23: core conclusion + key points +
+	// attack chain + remediation advice, with audit details in small print — long
+	// machine-audit bodies are no longer dumped in as a single block)
 	desc := strings.TrimSpace(f.Summary)
 	if desc == "" {
 		desc = evClean
 	}
 	writeSummaryDocx(doc, parseSummary(desc))
 	if cvssLine != "" {
-		doc.FieldLine("定级依据：", cvssLine)
+		doc.FieldLine("Severity rationale: ", cvssLine)
 	}
 
-	// 相关 URL（流量绑定快照去重）
+	// Related URLs (deduplicated from traffic binding snapshots)
 	urls := map[string]bool{}
 	var urlList []string
 	for _, b := range f.TrafficBindings {
@@ -339,34 +347,36 @@ func (s *Server) buildNSVulnSection(doc *Docx, idx int, f *db.DBFinding) {
 			urlList = append(urlList, u)
 		}
 	}
-	if len(urlList) > 0 { // 无流量绑定的源码审计类发现不输出空字段行
-		doc.FieldLine("相关URL：", "")
+	if len(urlList) > 0 { // source-audit findings without traffic bindings emit no empty field line
+		doc.FieldLine("Related URL: ", "")
 		for _, u := range urlList {
 			doc.Paragraph(u)
 		}
 	}
 
-	// POC 请求包：可直粘 Repeater/Burp/Yakit 重放的完整原始 HTTP 请求。
-	// 优先 packet 列（整形：多请求拆分、剔除注释行）；为空时用 evidence 中
-	// curl 命令合成的包（2026-11-20 实测：约半数 finding 只有 evidence 没写 packet）。
+	// POC request packet: the complete raw HTTP request, ready to paste into Repeater/Burp/
+	// Yakit for replay. The packet column is preferred (shaped: multiple requests split out,
+	// comment lines dropped); when empty, the packet synthesized from the curl commands in
+	// evidence is used (measured 2026-11-20: about half of all findings have evidence but no packet).
 	if pkt := strings.TrimSpace(pktClean); pkt != "" {
-		doc.FieldLine("POC请求包：", "以下为可直接重放的原始 HTTP 请求（整段复制进 Yakit/Burp Repeater 即可复现；多请求时按编号顺序发送）")
+		doc.FieldLine("POC Request Packet: ", "The raw HTTP requests below can be replayed directly (copy the whole block into Yakit/Burp Repeater to reproduce; when there are multiple requests, send them in the numbered order)")
 		doc.CodeBlock(pkt)
 	} else if pkt := strings.TrimSpace(pktSynth); pkt != "" {
-		doc.FieldLine("POC请求包：", "以下请求包由验证命令自动转换（可直接重放；多请求时按编号顺序发送）")
+		doc.FieldLine("POC Request Packet: ", "The request packet below was converted automatically from the verification command (it can be replayed directly; when there are multiple requests, send them in the numbered order)")
 		doc.CodeBlock(pkt)
 	}
 
-	// 证据呈现分两层（2026-11-20 用户反馈：无截图时塞 evidence 全文，
-	// 领导看到 curl 长文很费劲）：
-	// ① 有真截图 → 嵌图（原样）；
-	// ② 无截图 → 只写一句通俗结论 + 指向文末「技术验证附录」，
-	//    完整 curl/响应细节挪到附录，正文不再出现大段技术文字。
+	// Evidence is presented in two tiers (2026-11-20 user feedback: with no screenshots the
+	// full evidence text was crammed in, and executives found the long curl output hard going):
+	// 1) real screenshots present -> embed the images as-is;
+	// 2) no screenshots -> write a single plain-language conclusion plus a pointer to the
+	//    "technical verification appendix" at the end, moving the full curl/response detail
+	//    into the appendix so no large technical blocks appear in the body.
 	if shotCount := s.findingShotCount(f); shotCount > 0 {
-		doc.FieldLine("相关截图：", "")
+		doc.FieldLine("Screenshots: ", "")
 	} else if strings.TrimSpace(f.Evidence) != "" {
-		doc.FieldLine("验证结论：", plainVerdict(f))
-		doc.FieldLine("技术验证附录：", "见报告末尾附录（含完整验证命令与原始输出，供技术同事复现）")
+		doc.FieldLine("Verification Verdict: ", plainVerdict(f))
+		doc.FieldLine("Technical Verification Appendix: ", "see the appendix at the end of the report (contains the complete verification commands and raw output for technical colleagues to reproduce)")
 	}
 	shotCount := 0
 	if evs, err := s.ListFindingEvidence(f.ID); err == nil {
@@ -375,47 +385,49 @@ func (s *Server) buildNSVulnSection(doc *Docx, idx int, f *db.DBFinding) {
 				if _, serr := os.Stat(e.Path); serr != nil {
 					continue
 				}
-				caption := firstNonEmpty(e.Note, "相关截图")
+				caption := firstNonEmpty(e.Note, "Screenshot")
 				doc.Image(e.Path, caption)
 				shotCount++
 			}
 		}
 	}
 
-	// 加固建议
-	doc.FieldLine("加固建议：", remediationFor(f))
+	// Hardening recommendations
+	doc.FieldLine("Hardening Recommendations: ", remediationFor(f))
 }
 
-// remediationFor 按漏洞类别给出加固建议（类内通用建议 + 具体线索）。
+// remediationFor gives hardening advice by vulnerability class (generic advice for the class + concrete cues).
 func remediationFor(f *db.DBFinding) string {
 	cls := f.VulnClass + " " + f.Name
 	switch {
 	case strings.Contains(cls, "未授权") || strings.Contains(cls, "认证绕过") || strings.Contains(cls, "serverIdentity"):
-		return "为相关接口启用强认证与访问控制；移除或轮换框架默认凭据（如 serverIdentity 默认身份头）；管理端点仅对受信网段开放；对已暴露的凭据立即轮换。"
+		return "Enable strong authentication and access control on the affected interfaces; remove or rotate framework default credentials (such as the serverIdentity default identity header); expose management endpoints only to trusted network segments; rotate any credentials that have been exposed immediately."
 	case strings.Contains(cls, "Actuator") || strings.Contains(cls, "heapdump") || strings.Contains(cls, "env"):
-		return "关闭或鉴权保护 Actuator 等诊断端点（仅暴露 health 且限内网）；heapdump/env 端点禁止对外；轮换 heapdump 中可能泄露的数据库口令、云 AK、JWT 密钥等全部凭据。"
+		return "Disable or put authentication in front of diagnostic endpoints such as Actuator (expose only health, and only internally); never expose heapdump/env endpoints externally; rotate every credential that may have leaked in a heapdump, including database passwords, cloud access keys and JWT secrets."
 	case strings.Contains(cls, "弱口令") || strings.Contains(cls, "默认口令") || strings.Contains(cls, "默认密码"):
-		return "立即修改相关账号口令；启用口令复杂度策略与登录失败锁定；删除或禁用默认账号。"
+		return "Change the passwords of the affected accounts immediately; enforce a password complexity policy and login lockout on repeated failure; delete or disable default accounts."
 	case strings.Contains(cls, "泄露") || strings.Contains(cls, "密钥") || strings.Contains(cls, "AccessKey"):
-		return "轮换泄露的密钥与凭据；从代码与配置中移除硬编码凭据，改用密钥管理服务；对已泄露凭据做访问审计确认是否被滥用。"
+		return "Rotate the leaked keys and credentials; remove hard-coded credentials from code and configuration in favor of a secrets management service; audit access made with the leaked credentials to confirm whether they were abused."
 	case strings.Contains(cls, "Derby") || strings.Contains(cls, "SQL"):
-		return "对运维查询接口实施认证与白名单限制；禁止任意 SQL 执行；数据库与服务进程权限最小化。"
+		return "Require authentication and IP allowlisting on operations query interfaces; forbid arbitrary SQL execution; run the database and service processes with least privilege."
 	case strings.Contains(cls, "Druid"):
-		return "为 Druid 监控台配置强口令或直接禁用其对外暴露；限内网访问。"
+		return "Set a strong password on the Druid console or disable its external exposure entirely; restrict access to the internal network."
 	default:
-		return "限制相关接口的访问权限；对输入与输出做严格校验；修复后进行复测确认。"
+		return "Restrict access to the affected interfaces; validate input and output strictly; re-test after remediation to confirm the fix."
 	}
 }
 
-// cleanCoverName 净化封面系统名：用户建任务常用口语（"测试 xxx 这个站点"），
-// 封面要的是系统名而不是这句话。策略：提取第一个 URL → 主机名；
-// 无 URL 时剥掉"测试/这个站点"等壳词；剥完为空退化为原文（再为空由调用方兜底）。
+// cleanCoverName cleans up the system name for the cover: users often phrase task
+// descriptions conversationally (e.g. "test this site xxx"), while the cover needs the
+// system name rather than that sentence. Strategy: extract the host name from the first
+// URL; with no URL, strip filler words such as "test" / "this site"; if that leaves an
+// empty string, fall back to the original text (and the caller handles an empty result).
 func cleanCoverName(desc string) string {
 	desc = strings.TrimSpace(desc)
 	if desc == "" {
 		return ""
 	}
-	// 1) URL：提取主机名（先剥协议，再截路径/井号/空白）
+	// 1) URL: extract the host name (strip the scheme first, then cut at path/fragment/whitespace)
 	if i := strings.Index(desc, "http"); i >= 0 {
 		rest := desc[i:]
 		rest = strings.TrimPrefix(strings.TrimPrefix(rest, "https://"), "http://")
@@ -427,7 +439,7 @@ func cleanCoverName(desc string) string {
 			return rest
 		}
 	}
-	// 2) 剥口语壳
+	// 2) Strip conversational filler words
 	for _, shell := range []string{"这个站点", "这个网站", "这个系统", "这个站", "站点", "网站",
 		"测试一下", "帮我测试", "测一下", "测试", "扫一下", "扫扫"} {
 		desc = strings.ReplaceAll(desc, shell, "")

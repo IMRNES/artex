@@ -22,7 +22,7 @@ export const DEFAULT_LOCALE: Locale = "en";
 export const LOCALES: { code: Locale; label: string }[] = [
   { code: "tr", label: "Türkçe" },
   { code: "en", label: "English" },
-  { code: "zh-CN", label: "简体中文" },
+  { code: "zh-CN", label: "Chinese (Simplified)" },
 ];
 
 const STORAGE_KEY = "artex.locale";

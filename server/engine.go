@@ -159,6 +159,10 @@ type Engine struct {
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
+	// onActivity observes every persisted activity row (supervisor mode). It must
+	// return fast: it runs on the emit path, so the supervisor hands off to its own
+	// goroutine. Wired once at startup; nil → nobody observes.
+	onActivity func(t *Task, r db.Activity)
 }
 
 type taskRuntime struct {
@@ -757,6 +761,9 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 	}
 	e.bc.Publish(t.ID, r)
 	e.touch(t.ID)
+	if e.onActivity != nil && (r.Kind == "tool_use" || r.Kind == "tool_result" || r.Kind == "text") {
+		e.onActivity(t, r)
+	}
 	return r
 }
 
@@ -786,6 +793,10 @@ func (e *Engine) appendActivity(t *Task, r db.Activity) (int64, error) {
 // SetReadiness wires the global "an LLM provider is configured" predicate (read by
 // Ready() / the llm_configured indicator). Called once at startup.
 func (e *Engine) SetReadiness(fn func() bool) { e.readiness = fn }
+
+// SetActivityObserver wires a post-persist activity observer (supervisor mode).
+// Called once at startup, before any task runs, so no lock is needed on reads.
+func (e *Engine) SetActivityObserver(fn func(t *Task, r db.Activity)) { e.onActivity = fn }
 
 // SetAgentResolver installs a per-task planner/worker resolver (wired by the server).
 // Called once at startup before any task loop runs, so no lock is needed on reads.

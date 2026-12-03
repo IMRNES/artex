@@ -8,7 +8,7 @@ import (
 )
 
 // CarrierStore persists multi-carrier targets / artifacts / normalized
-// backend-API endpoints (三端载体：Web / 微信小程序 / APP)。
+// backend-API endpoints (three carrier kinds: web / WeChat mini-program / app).
 type CarrierStore struct{ db *DB }
 
 // Carriers returns the carrier store.
@@ -269,7 +269,7 @@ func (s *CarrierStore) ListEndpoints(targetID int64) ([]CarrierEndpoint, error) 
 	return out, rows.Err()
 }
 
-// ListEndpointsByProject lists endpoints across every target (agent 全局视图).
+// ListEndpointsByProject lists endpoints across every target (the agent's global view).
 func (s *CarrierStore) ListAllEndpoints(carrier string, limit int) ([]CarrierEndpoint, error) {
 	if limit <= 0 || limit > 2000 {
 		limit = 300

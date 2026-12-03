@@ -1,6 +1,6 @@
 "use client";
 
-// batch/page.tsx — Batch Asset Penetration任务：多目标输入 → 自动指纹 → 每目标 AI 任务 → 进度汇总
+// batch/page.tsx — Batch asset penetration: multi-target input → automatic fingerprinting → one AI task per target → progress rollup
 import React from "react";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -87,7 +87,7 @@ export default function BatchPage() {
         <LayersIcon className="size-5" /> Batch Asset Penetration
       </h1>
 
-      {/* 创建区 */}
+      {/* Create */}
       <Card>
         <CardHeader className="pb-2"><CardTitle className="text-sm">Create Batch Campaign</CardTitle></CardHeader>
         <CardContent className="space-y-2 text-sm">
@@ -111,10 +111,10 @@ export default function BatchPage() {
         </CardContent>
       </Card>
 
-      {/* 战役列表 */}
+      {/* Campaign list */}
       <Card>
         <CardHeader className="flex flex-row items-center justify-between py-2">
-          <CardTitle className="text-sm">Campaigns ({campaigns.length}）</CardTitle>
+          <CardTitle className="text-sm">Campaigns ({campaigns.length})</CardTitle>
           <Button variant="outline" size="sm" onClick={load}><RefreshCw className="size-3.5" /></Button>
         </CardHeader>
         <CardContent className="space-y-2">
@@ -139,7 +139,7 @@ export default function BatchPage() {
         </CardContent>
       </Card>
 
-      {/* 战役详情 */}
+      {/* Campaign detail */}
       {sel && (
         <Card>
           <CardHeader className="flex flex-row items-center justify-between py-2">
@@ -147,7 +147,7 @@ export default function BatchPage() {
             <Button variant="outline" size="sm" onClick={() => setSel(null)}>Collapse</Button>
           </CardHeader>
           <CardContent className="space-y-3">
-            {/* 汇总 */}
+            {/* Rollup */}
             <div className="flex flex-wrap gap-2 text-sm">
               <span className="rounded border px-2 py-1">
                 <TargetIcon className="mr-1 inline size-3.5" />
@@ -169,7 +169,7 @@ export default function BatchPage() {
               )}
             </div>
 
-            {/* targets进度表 */}
+            {/* Target progress table */}
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b text-left text-muted-foreground">

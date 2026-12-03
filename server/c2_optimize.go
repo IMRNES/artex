@@ -1,11 +1,11 @@
 package server
 
-// c2_optimize.go — Token 消耗优化 + SSE 实时推送 + 批量操作：
-//   1) 关键词预过滤：非安全相关输出不调 LLM（省 80%+ 分析 token）
-//   2) KB 检索缓存：同类指令 5 分钟内不重复查知识库
-//   3) AI 规划缓存：同类指令 2 分钟内复用上次规划
-//   4) SSE 推送：会话表/任务结果/图变化 服务端主动推（替代 5s 轮询）
-//   5) 批量操作：多 beacon 同一命令
+// c2_optimize.go — token consumption optimisation + SSE live push + batch operations:
+//   1) Keyword pre-filter: output unrelated to security never reaches the LLM (saves 80%+ of analysis tokens)
+//   2) KB retrieval cache: the same instruction does not re-query the knowledge base within 5 minutes
+//   3) AI planning cache: the same instruction reuses the previous plan within 2 minutes
+//   4) SSE push: session table / task results / graph changes are pushed by the server (replaces 5s polling)
+//   5) Batch operations: one command across many beacons
 
 import (
 	"context"
@@ -17,31 +17,31 @@ import (
 	"time"
 )
 
-// ---- 1) 关键词预过滤 ----
+// ---- 1) Keyword pre-filter ----
 
-// c2SecurityKeywords 安全相关关键词——命中才调 LLM 分析（省 token）。
+// c2SecurityKeywords security-related keywords — only a hit justifies LLM analysis (saves tokens).
 var c2SecurityKeywords = []string{
-	// 凭据
+	// Credentials
 	"password", "passwd", "secret", "token", "api_key", "apikey",
 	"id_rsa", "private key", "BEGIN RSA", "BEGIN OPENSSH",
 	"credential", "auth", "session",
-	// 提权
+	// Privilege escalation
 	"sudo", "suid", "uid=0", "root", "CAP_SYS_ADMIN",
 	"pkexec", "polkit", "dirty",
-	// 敏感文件
+	// Sensitive files
 	"shadow", "wp-config", ".env", "database.yml", "config.php",
 	"authorized_keys", "known_hosts",
-	// 网络
+	// Network
 	"listening", "0.0.0.0", "bind", "forward",
-	// 容器/逃逸
+	// Containers / escapes
 	"docker.sock", "containerd", "privileged", "cgroup",
 	"kubernetes", "serviceaccount",
-	// 常见漏洞
+	// Common vulnerabilities
 	"cve-", "exploit", "vulnerab", "inject", "overflow",
 	"unauthorized", "forbidden", "bypass",
 }
 
-// c2ShouldAnalyze 关键词预检：输出中含安全相关词才值得 LLM 分析。
+// c2ShouldAnalyze keyword pre-check: the output is worth LLM analysis only if it contains a security term.
 func c2ShouldAnalyze(output string) bool {
 	if len(output) < 10 {
 		return false
@@ -55,7 +55,7 @@ func c2ShouldAnalyze(output string) bool {
 	return false
 }
 
-// ---- 2) KB 检索缓存 ----
+// ---- 2) KB retrieval cache ----
 
 var (
 	kbCacheMu   sync.RWMutex
@@ -68,7 +68,7 @@ type kbCacheEntry struct {
 	expires time.Time
 }
 
-// c2KBSearchCached 带缓存的知识库检索。
+// c2KBSearchCached cached knowledge base retrieval.
 func (s *Server) c2KBSearchCached(query string) string {
 	kbCacheMu.RLock()
 	if entry, ok := kbCache[query]; ok && time.Now().Before(entry.expires) {
@@ -77,15 +77,15 @@ func (s *Server) c2KBSearchCached(query string) string {
 	}
 	kbCacheMu.RUnlock()
 
-	// 实际检索
+	// Actual retrieval
 	results, _, err := s.kbSearchRetrieval(query, 3)
 	if err != nil || len(results) == 0 {
-		return "（知识库无相关经验）"
+		return "(no relevant experience in the knowledge base)"
 	}
 	var sb strings.Builder
-	sb.WriteString("知识库过往经验（同类目标的已验证手法）：\n")
+	sb.WriteString("Past knowledge base experience (verified techniques for similar targets):\n")
 	for i, r := range results {
-		sb.WriteString(fmt.Sprintf("%d. 任务#%d %s\n%s\n\n", i+1, r.TaskID, r.Title, truncateStr(r.Text, 300)))
+		sb.WriteString(fmt.Sprintf("%d. Task #%d %s\n%s\n\n", i+1, r.TaskID, r.Title, truncateStr(r.Text, 300)))
 	}
 	val := sb.String()
 
@@ -95,7 +95,7 @@ func (s *Server) c2KBSearchCached(query string) string {
 	return val
 }
 
-// ---- 3) AI 规划缓存 ----
+// ---- 3) AI planning cache ----
 
 var (
 	planCacheMu sync.RWMutex
@@ -108,33 +108,33 @@ type planCacheEntry struct {
 	expires time.Time
 }
 
-// ---- 4) SSE 实时推送 ----
+// ---- 4) SSE live push ----
 
-// C2Event SSE 事件。
+// C2Event is an SSE event.
 type C2Event struct {
 	Type string `json:"type"` // sessions / task_result / graph_update
 	Data any    `json:"data"`
 }
 
-// SSE hub：每个连接一个 channel。
+// SSE hub: one channel per connection.
 var (
 	sseHubMu   sync.Mutex
 	sseHub     = map[chan C2Event]bool{}
 )
 
-// sseBroadcast 向所有 SSE 连接广播事件。
+// sseBroadcast broadcasts an event to every SSE connection.
 func sseBroadcast(evt C2Event) {
 	sseHubMu.Lock()
 	defer sseHubMu.Unlock()
 	for ch := range sseHub {
 		select {
 		case ch <- evt:
-		default: // 满了丢弃（不阻塞）
+		default: // drop when full (never block)
 		}
 	}
 }
 
-// GET /api/tools/c2/stream — SSE 实时推送（会话表变化/任务结果/图更新）。
+// GET /api/tools/c2/stream — SSE live push (session table changes / task results / graph updates).
 func (s *Server) c2SSEStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -157,11 +157,11 @@ func (s *Server) c2SSEStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 
-	// 初始 ping
+	// Initial ping
 	fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n")
 	flusher.Flush()
 
-	// 每 30s 心跳
+	// Heartbeat every 30s
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 
@@ -180,7 +180,7 @@ func (s *Server) c2SSEStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// c2NotifySessions 通知会话表变化。
+// c2NotifySessions notifies a session table change.
 func (s *Server) c2NotifySessions() {
 	clients, err := c2Client().ListClients(context.Background(), nil)
 	if err != nil {
@@ -189,21 +189,21 @@ func (s *Server) c2NotifySessions() {
 	sseBroadcast(C2Event{Type: "sessions", Data: clients})
 }
 
-// c2NotifyTaskResult 通知任务结果。
+// c2NotifyTaskResult notifies a task result.
 func (s *Server) c2NotifyTaskResult(sessionID, taskID, output string) {
 	sseBroadcast(C2Event{Type: "task_result", Data: map[string]any{
 		"session_id": sessionID, "task_id": taskID, "output": truncateStr(output, 2000),
 	}})
 }
 
-// c2NotifyGraph 通知图更新。
+// c2NotifyGraph notifies a graph update.
 func (s *Server) c2NotifyGraph(sessionID string) {
 	sseBroadcast(C2Event{Type: "graph_update", Data: map[string]any{"session_id": sessionID}})
 }
 
-// ---- 5) 批量操作 ----
+// ---- 5) Batch operations ----
 
-// POST /api/tools/c2/batch — 批量执行：多会话同一命令。
+// POST /api/tools/c2/batch — batch execution: one command across many sessions.
 func (s *Server) c2BatchExec(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		SessionIDs []string `json:"session_ids"`
@@ -215,7 +215,7 @@ func (s *Server) c2BatchExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(b.SessionIDs) == 0 || b.Cmd == "" {
-		writeErr(w, 400, "session_ids 与 cmd 必填")
+		writeErr(w, 400, "session_ids and cmd are required")
 		return
 	}
 	if b.TimeoutSec <= 0 || b.TimeoutSec > 120 {
@@ -248,24 +248,24 @@ func (s *Server) c2BatchExec(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": results})
 }
 
-// ---- Token 用量统计 ----
+// ---- Token usage statistics ----
 
-// GET /api/tools/c2/tokens — AI 调用统计（本会话）。
+// GET /api/tools/c2/tokens — AI call statistics (this session).
 func (s *Server) c2TokenStats(w http.ResponseWriter, r *http.Request) {
 	s.ensureC2AuditTable()
-	// 统计 AI 相关审计条数
+	// Count AI-related audit rows
 	var aiCalls, findings int
 	_ = s.m.PG().QueryRow(`SELECT
 		COALESCE(SUM(CASE WHEN action LIKE 'ai_%' THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN action = 'auto_finding' THEN 1 ELSE 0 END),0)
 		FROM c2_audit`).Scan(&aiCalls, &findings)
 
-	// KB 缓存命中率
+	// KB cache hit rate
 	kbCacheMu.RLock()
 	kbCached := len(kbCache)
 	kbCacheMu.RUnlock()
 
-	// 规划缓存
+	// Planning cache
 	planCacheMu.RLock()
 	planCached := len(planCache)
 	planCacheMu.RUnlock()
@@ -275,6 +275,6 @@ func (s *Server) c2TokenStats(w http.ResponseWriter, r *http.Request) {
 		"auto_findings":     findings,
 		"kb_cache_entries":  kbCached,
 		"plan_cache_entries": planCached,
-		"message":           fmt.Sprintf("预过滤+缓存已节省约 %d 次冗余 LLM 调用", aiCalls*3),
+		"message":           fmt.Sprintf("Pre-filtering + caching saved roughly %d redundant LLM calls", aiCalls*3),
 	}})
 }

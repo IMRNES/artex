@@ -1,8 +1,8 @@
 package server
 
-// c2_classic2.go — Classic C2 第二期移植：反弹Shell（goc2 PTY 代理）、
-// 资料库（目标机取回文件的服务端管理）、隧道（socks + forwarders）、
-// 报告（审计+链路图 markdown 生成）。
+// c2_classic2.go — Classic C2 phase-two port: reverse shell (goc2 PTY proxy),
+// library (server-side management of files retrieved from target machines), tunnels (socks + forwarders),
+// reports (audit + attack-chain markdown generation).
 
 import (
 	"encoding/base64"
@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// ───────────────────────── 反弹 Shell（goc2 PTY） ─────────────────────────
+// ───────────────────────── Reverse shell (goc2 PTY) ─────────────────────────
 
 // POST /api/c2x/wsshell/attach {agent_id, cols, rows} → {session_id, spawn_to}
 func (s *Server) c2xPtyAttach(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +27,7 @@ func (s *Server) c2xPtyAttach(w http.ResponseWriter, r *http.Request) {
 		Rows    int    `json:"rows"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.AgentID == "" {
-		writeErr(w, 400, "agent_id 必填")
+		writeErr(w, 400, "agent_id is required")
 		return
 	}
 	if b.Cols <= 0 {
@@ -39,13 +39,13 @@ func (s *Server) c2xPtyAttach(w http.ResponseWriter, r *http.Request) {
 	out, err := c2Client().Request(r.Context(), "POST", "/clients/"+b.AgentID+"/pty/attach", nil,
 		map[string]any{"cols": b.Cols, "rows": b.Rows})
 	if err != nil {
-		writeErr(w, 502, "PTY attach 失败: "+err.Error())
+		writeErr(w, 502, "PTY attach failed: "+err.Error())
 		return
 	}
 	s.c2Audit(b.AgentID, "", "pty_attach", "")
-	s.c2GraphAction(b.AgentID, "action", "打开交互 Shell", "", true)
+	s.c2GraphAction(b.AgentID, "action", "Open interactive shell", "", true)
 	if inner, ok := out["data"].(map[string]any); ok {
-		out = inner // goc2 writeOK 包装层解包
+		out = inner // unwrap the goc2 writeOK envelope
 	}
 	writeJSON(w, 200, out)
 }
@@ -56,7 +56,7 @@ func (s *Server) c2xPtyStream(w http.ResponseWriter, r *http.Request) {
 	sid := r.URL.Query().Get("sid")
 	cur := r.URL.Query().Get("cursor")
 	if aid == "" || sid == "" {
-		writeErr(w, 400, "agent_id/sid 必填")
+		writeErr(w, 400, "agent_id/sid are required")
 		return
 	}
 	params := url.Values{}
@@ -83,7 +83,7 @@ func (s *Server) c2xPtyInput(w http.ResponseWriter, r *http.Request) {
 		Data    string `json:"data"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.AgentID == "" || b.Sid == "" {
-		writeErr(w, 400, "agent_id/sid 必填")
+		writeErr(w, 400, "agent_id/sid are required")
 		return
 	}
 	if _, err := base64.StdEncoding.DecodeString(b.Data); err != nil {
@@ -109,7 +109,7 @@ func (s *Server) c2xPtyResize(w http.ResponseWriter, r *http.Request) {
 		Rows    int    `json:"rows"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.AgentID == "" || b.Sid == "" {
-		writeErr(w, 400, "agent_id/sid 必填")
+		writeErr(w, 400, "agent_id/sid are required")
 		return
 	}
 	out, err := c2Client().Request(r.Context(), "POST",
@@ -129,7 +129,7 @@ func (s *Server) c2xPtyClose(w http.ResponseWriter, r *http.Request) {
 		Sid     string `json:"sid"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.AgentID == "" || b.Sid == "" {
-		writeErr(w, 400, "agent_id/sid 必填")
+		writeErr(w, 400, "agent_id/sid are required")
 		return
 	}
 	if _, err := c2Client().Request(r.Context(), "POST",
@@ -140,17 +140,17 @@ func (s *Server) c2xPtyClose(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// ───────────────────────── 资料库（取回文件管理） ─────────────────────────
+// ───────────────────────── Library (retrieved file management) ─────────────────────────
 
 func c2xLibDir(s *Server, agent string) string {
 	return filepath.Join(s.m.dir, "evidence", "c2-lib", agent)
 }
 
-// c2xLibSave 下载任务完成后落盘（poller 调用）。
+// c2xLibSave writes a file to disk once a download task finishes (called by the poller).
 func (s *Server) c2xLibSave(agent, name string, data []byte) {
 	dir := c2xLibDir(s, agent)
 	_ = os.MkdirAll(dir, 0o755)
-	name = path.Base(strings.ReplaceAll(name, "\\", "/")) // 防穿越（Win 反斜杠显式归一——ToSlash 在 Linux 是空操作）
+	name = path.Base(strings.ReplaceAll(name, "\\", "/")) // anti-traversal (Windows backslashes normalised explicitly — ToSlash is a no-op on Linux)
 	_ = os.WriteFile(filepath.Join(dir, name), data, 0o600)
 }
 
@@ -181,7 +181,7 @@ func (s *Server) c2xLibList(w http.ResponseWriter, r *http.Request) {
 		if info != nil {
 			f.Size = info.Size()
 		}
-		if f.Size < 2<<20 { // ≤2MB 嗅探文本
+		if f.Size < 2<<20 { // sniff text for files ≤2MB
 			if b, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil {
 				f.IsText = isPrintableText(b)
 			}
@@ -211,10 +211,10 @@ func isPrintableText(b []byte) bool {
 	return ctrl*100/n < 5
 }
 
-// GET /api/c2x/library/{id}/get/{path}?dl=1 → 文件内容（原样/下载）
+// GET /api/c2x/library/{id}/get/{path}?dl=1 → file contents (inline/download)
 func (s *Server) c2xLibGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	p := path.Base(strings.ReplaceAll(r.PathValue("path"), "\\", "/")) // 防穿越：仅文件名
+	p := path.Base(strings.ReplaceAll(r.PathValue("path"), "\\", "/")) // anti-traversal: file name only
 	full := filepath.Join(c2xLibDir(s, id), p)
 	data, err := os.ReadFile(full)
 	if err != nil {
@@ -233,7 +233,7 @@ func (s *Server) c2xLibRead(w http.ResponseWriter, r *http.Request) {
 	p := path.Base(strings.ReplaceAll(r.PathValue("path"), "\\", "/"))
 	data, err := os.ReadFile(filepath.Join(c2xLibDir(s, id), p))
 	if err != nil {
-		writeErr(w, 404, "文件不存在")
+		writeErr(w, 404, "file not found")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"content": string(data)})
@@ -268,7 +268,7 @@ func (s *Server) c2xLibDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// POST /api/c2x/library/{id}/note {content} → 保存分析笔记
+// POST /api/c2x/library/{id}/note {content} → save an analysis note
 func (s *Server) c2xLibNote(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var b struct {
@@ -283,20 +283,20 @@ func (s *Server) c2xLibNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "name": name})
 }
 
-// ───────────────────────── 隧道（socks + forwarders） ─────────────────────────
+// ───────────────────────── Tunnels (socks + forwarders) ─────────────────────────
 
 // GET /api/c2x/tunnel/status → {socks:{running,addr,active_beacons,note}, forwarders:[...]}
 func (s *Server) c2xTunnelStatus(w http.ResponseWriter, r *http.Request) {
 	socks := map[string]any{}
 	if out, err := c2Client().Request(r.Context(), "GET", "/socks/status", nil, nil); err == nil {
 		if inner, ok := out["data"].(map[string]any); ok {
-			socks = inner // writeOK 包装层解包
+			socks = inner // unwrap the writeOK envelope
 		} else {
 			socks = out
 		}
 	} else {
 		socks["running"] = false
-		socks["note"] = "goc2 未启用 socks（server -socks 参数）"
+		socks["note"] = "socks is not enabled in goc2 (server -socks flag)"
 	}
 	fwd := []map[string]any{}
 	if out, err := c2Client().Request(r.Context(), "GET", "/forwarders", nil, nil); err == nil {
@@ -321,7 +321,7 @@ func (s *Server) c2xTunnelFwdCreate(w http.ResponseWriter, r *http.Request) {
 		Notes    string `json:"notes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.Name == "" || b.VpsHost == "" || b.VpsPort <= 0 {
-		writeErr(w, 400, "name/vps_host/vps_port 必填")
+		writeErr(w, 400, "name/vps_host/vps_port are required")
 		return
 	}
 	out, err := c2Client().Request(r.Context(), "POST", "/forwarders", nil, map[string]any{
@@ -346,38 +346,38 @@ func (s *Server) c2xTunnelFwdDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// ───────────────────────── 报告（markdown） ─────────────────────────
+// ───────────────────────── Report (markdown) ─────────────────────────
 
 // GET /api/c2x/report/{id} → {report(markdown), generated_at}
 func (s *Server) c2xReport(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var sb strings.Builder
-	sb.WriteString("# C2 行动报告\n\n")
-	// 动作名中文化映射
+	sb.WriteString("# C2 Operation Report\n\n")
+	// Action name display mapping
 	zhAction := func(a string) string {
-		m := map[string]string{"exec": "命令执行", "plugin_run": "插件执行", "sysinfo": "系统信息采集", "sysinfo_collect": "系统信息采集", "sensitive_scan": "敏感文件扫描", "portscan": "端口扫描", "proc_kill": "进程终止", "pty_attach": "交互Shell", "schedule_add": "添加定时任务", "schedule_ls": "查询定时任务", "schedule_clear": "清空定时任务", "file_to_agent": "文件下发", "beacon_online": "Beacon上线"}
+		m := map[string]string{"exec": "Command execution", "plugin_run": "Plugin execution", "sysinfo": "System information collection", "sysinfo_collect": "System information collection", "sensitive_scan": "Sensitive file scan", "portscan": "Port scan", "proc_kill": "Process termination", "pty_attach": "Interactive shell", "schedule_add": "Add scheduled task", "schedule_ls": "List scheduled tasks", "schedule_clear": "Clear scheduled tasks", "file_to_agent": "File delivery", "beacon_online": "Beacon online"}
 		if v, ok := m[a]; ok {
 			return v
 		}
 		return a
 	}
-	// 会话信息
+	// Session information
 	clients, _ := c2Client().ListClients(r.Context(), nil)
 	for _, c := range clients {
 		if m, ok := c.(map[string]any); ok {
 			if cid, _ := m["id"].(string); cid == id {
-				fmt.Fprintf(&sb, "**主机**：%s（%s/%s）\n\n", m["hostname"], m["osType"], m["arch"])
-				fmt.Fprintf(&sb, "**用户**：%s　**内网 IP**：%s　**外网 IP**：%s\n\n", m["username"], m["internalIp"], m["externalIp"])
+				fmt.Fprintf(&sb, "**Host**: %s (%s/%s)\n\n", m["hostname"], m["osType"], m["arch"])
+				fmt.Fprintf(&sb, "**User**: %s  **Internal IP**: %s  **External IP**: %s\n\n", m["username"], m["internalIp"], m["externalIp"])
 				break
 			}
 		}
 	}
-	// 攻击链路
+	// Attack chain
 	rows, err := s.m.PG().Query(`SELECT node_type, label, COALESCE(detail,''), status, created_at
 		FROM c2_graph_nodes WHERE session_id=$1 ORDER BY id`, id)
 	if err == nil {
 		defer rows.Close()
-		sb.WriteString("## 攻击链路\n\n| 时间 | 类型 | 动作 | 状态 |\n|---|---|---|---|\n")
+		sb.WriteString("## Attack Chain\n\n| Time | Type | Action | Status |\n|---|---|---|---|\n")
 		n := 0
 		for rows.Next() {
 			var typ, label, detail, status string
@@ -390,15 +390,15 @@ func (s *Server) c2xReport(w http.ResponseWriter, r *http.Request) {
 		}
 		sb.WriteString("\n")
 		if n == 0 {
-			sb.WriteString("（暂无记录）\n\n")
+			sb.WriteString("(no records yet)\n\n")
 		}
 	}
-	// 审计摘要
+	// Audit summary
 	rows2, err := s.m.PG().Query(`SELECT action, COALESCE(detail,''), count(*)
 		FROM c2_audit WHERE session_id=$1 GROUP BY action, detail ORDER BY count(*) DESC LIMIT 20`, id)
 	if err == nil {
 		defer rows2.Close()
-		sb.WriteString("## 操作摘要\n\n| 动作 | 明细 | 次数 |\n|---|---|---|\n")
+		sb.WriteString("## Operation Summary\n\n| Action | Detail | Count |\n|---|---|---|\n")
 		for rows2.Next() {
 			var action, detail string
 			var cnt int
@@ -409,10 +409,10 @@ func (s *Server) c2xReport(w http.ResponseWriter, r *http.Request) {
 		}
 		sb.WriteString("\n")
 	}
-	// 最新系统信息
+	// Latest system information
 	c2x.mu.Lock()
 	if sn, ok := c2x.sysinfo[id]; ok {
-		sb.WriteString("## 最新系统信息快照\n\n```\n")
+		sb.WriteString("## Latest System Information Snapshot\n\n```\n")
 		sb.WriteString(truncateStr(sn.Content, 4000))
 		sb.WriteString("\n```\n")
 	}
@@ -420,26 +420,26 @@ func (s *Server) c2xReport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"report": sb.String(), "generated_at": time.Now().Format("2006-01-02 15:04:05")})
 }
 
-// ───────────────────────── 路由 ─────────────────────────
+// ───────────────────────── Routes ─────────────────────────
 
 func (s *Server) registerC2ClassicRoutes2(mux *http.ServeMux) {
-	// 反弹 Shell（PTY）
+	// Reverse shell (PTY)
 	mux.HandleFunc("POST /api/tools/c2/classic/wsshell/attach", s.c2xPtyAttach)
 	mux.HandleFunc("GET /api/tools/c2/classic/wsshell/stream", s.c2xPtyStream)
 	mux.HandleFunc("POST /api/tools/c2/classic/wsshell/input", s.c2xPtyInput)
 	mux.HandleFunc("POST /api/tools/c2/classic/wsshell/resize", s.c2xPtyResize)
 	mux.HandleFunc("POST /api/tools/c2/classic/wsshell/close", s.c2xPtyClose)
-	// 资料库
+	// Library
 	mux.HandleFunc("GET /api/tools/c2/classic/library/{id}", s.c2xLibList)
 	mux.HandleFunc("GET /api/tools/c2/classic/library/{id}/get/{path...}", s.c2xLibGet)
 	mux.HandleFunc("GET /api/tools/c2/classic/library/{id}/read/{path...}", s.c2xLibRead)
 	mux.HandleFunc("POST /api/tools/c2/classic/library/{id}/write/{path...}", s.c2xLibWrite)
 	mux.HandleFunc("DELETE /api/tools/c2/classic/library/{id}/delete/{path...}", s.c2xLibDelete)
 	mux.HandleFunc("POST /api/tools/c2/classic/library/{id}/note", s.c2xLibNote)
-	// 隧道
+	// Tunnels
 	mux.HandleFunc("GET /api/tools/c2/classic/tunnel/status", s.c2xTunnelStatus)
 	mux.HandleFunc("POST /api/tools/c2/classic/tunnel/forwarder", s.c2xTunnelFwdCreate)
 	mux.HandleFunc("DELETE /api/tools/c2/classic/tunnel/forwarder/{id}", s.c2xTunnelFwdDelete)
-	// 报告
+	// Report
 	mux.HandleFunc("GET /api/tools/c2/classic/report/{id}", s.c2xReport)
 }

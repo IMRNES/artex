@@ -1,8 +1,9 @@
 package server
 
-// repeater_history.go — Repeater 历史 CRUD（移植自 AI-PENTEST backend/app/api/repeater.py
-// 的 /history 部分）：显式保存请求报文+选项，收藏/搜索/回填，与任务制发送解耦。
-// raw 模式忠实重放的设计保持不变（不自动补 UA/Content-Type——所见即所发）。
+// repeater_history.go — Repeater history CRUD (ported from the /history part of AI-PENTEST
+// backend/app/api/repeater.py): explicitly save request messages + options, star/search/refill,
+// decoupled from task-based sending. The faithful raw-mode replay design is unchanged
+// (no automatic UA/Content-Type — what you see is what you send).
 
 import (
 	"database/sql"
@@ -12,16 +13,16 @@ import (
 )
 
 type repHistoryBody struct {
-	Title         string `json:"title"`
-	Raw           string `json:"raw"`
-	FollowRedir   *bool  `json:"follow_redirect"`
-	ForceHTTPS    *bool  `json:"force_https"`
-	MaxBodyKB     *int   `json:"max_body_kb"`
-	TimeoutSec    *int   `json:"timeout_sec"`
-	Starred       *bool  `json:"starred"`
+	Title       string `json:"title"`
+	Raw         string `json:"raw"`
+	FollowRedir *bool  `json:"follow_redirect"`
+	ForceHTTPS  *bool  `json:"force_https"`
+	MaxBodyKB   *int   `json:"max_body_kb"`
+	TimeoutSec  *int   `json:"timeout_sec"`
+	Starred     *bool  `json:"starred"`
 }
 
-// GET /api/tools/repeater/history?q=&starred=1&limit=50 — 列表（q 匹配 title/raw）。
+// GET /api/tools/repeater/history?q=&starred=1&limit=50 — list (q matches title/raw).
 func (s *Server) repHistoryList(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	starred := r.URL.Query().Get("starred") == "1"
@@ -72,7 +73,7 @@ func (s *Server) repHistoryList(w http.ResponseWriter, r *http.Request) {
 		if ts.Valid {
 			it.UpdatedAt = ts.Time.Format("2006-01-02 15:04")
 		}
-		// preview：请求行 + Host，给列表用
+		// preview: request line + Host, for the list view
 		line := strings.SplitN(strings.ReplaceAll(it.Raw, "\r\n", "\n"), "\n", 2)[0]
 		it.Preview = truncateStr(line, 120)
 		it.Raw = truncateStr(it.Raw, 20000)
@@ -81,7 +82,7 @@ func (s *Server) repHistoryList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": out})
 }
 
-// POST /api/tools/repeater/history — 新建（返回 id）。
+// POST /api/tools/repeater/history — create (returns id).
 func (s *Server) repHistoryCreate(w http.ResponseWriter, r *http.Request) {
 	var b repHistoryBody
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
@@ -89,7 +90,7 @@ func (s *Server) repHistoryCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(b.Raw) == "" {
-		writeErr(w, 400, "raw 不能为空")
+		writeErr(w, 400, "raw must not be empty")
 		return
 	}
 	fd, fh, mb, ts, st := boolDeref(b.FollowRedir, true), boolDeref(b.ForceHTTPS, false),
@@ -106,7 +107,7 @@ func (s *Server) repHistoryCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": map[string]any{"id": id}})
 }
 
-// PUT /api/tools/repeater/history/{id} — 更新。
+// PUT /api/tools/repeater/history/{id} — update.
 func (s *Server) repHistoryUpdate(w http.ResponseWriter, r *http.Request) {
 	id := parseID(r.PathValue("id"))
 	if id <= 0 {
@@ -143,7 +144,7 @@ func (s *Server) repHistoryUpdate(w http.ResponseWriter, r *http.Request) {
 		add("starred", *b.Starred)
 	}
 	if len(sets) == 0 {
-		writeErr(w, 400, "无更新字段")
+		writeErr(w, 400, "no fields to update")
 		return
 	}
 	args = append(args, id)
@@ -154,7 +155,7 @@ func (s *Server) repHistoryUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		writeErr(w, 404, "记录不存在")
+		writeErr(w, 404, "record not found")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -174,7 +175,7 @@ func (s *Server) repHistoryDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// POST /api/tools/repeater/history/{id}/star — 收藏/取消。
+// POST /api/tools/repeater/history/{id}/star — star/unstar.
 func (s *Server) repHistoryStar(w http.ResponseWriter, r *http.Request) {
 	id := parseID(r.PathValue("id"))
 	if id <= 0 {
@@ -193,7 +194,7 @@ func (s *Server) repHistoryStar(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// ---- 小工具（本文件族共用） ----
+// ---- small helpers (shared across this file family) ----
 
 func boolDeref(p *bool, def bool) bool {
 	if p == nil {

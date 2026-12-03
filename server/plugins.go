@@ -1,12 +1,16 @@
 package server
 
-// plugins.go — 插件中心（移植自哨兵 plugin-center 的可移植子集，MIT）。
-// 哨兵完整版含 Docker 镜像交付 + VPS plugin-host + iframe 前端；本版面向内网
-// 单机部署裁剪为：插件 = zip（plugin.json manifest + 任意文件），上传解包到
-// <data>/plugins/<id>/，manifest 声明 capabilities 与 mcp servers；启用时把
-// mcp servers 以 plugin-<id>-<name> 写入 mcp_servers 表（stdio 相对命令解析为
-// 插件目录内绝对路径），停用/删除时移除——工具经既有 MCP 通路挂给 agent。
-// 不做（如实记录）：VPS 远端宿主、Docker 镜像构建、插件自带 iframe UI。
+// plugins.go — plugin centre (portable subset of the sentinel plugin-center, MIT).
+// The full sentinel version includes Docker image delivery + VPS plugin-host + iframe
+// front end; this version is trimmed for single-machine internal-network deployment:
+// a plugin = a zip (plugin.json manifest + arbitrary files), uploaded and extracted
+// to <data>/plugins/<id>/; the manifest declares capabilities and mcp servers; when
+// enabled, the mcp servers are written to the mcp_servers table as
+// plugin-<id>-<name> (stdio relative commands resolve to absolute paths inside the
+// plugin directory) and removed on disable/delete — tools attach to the agent through
+// the existing MCP path.
+// Not implemented (recorded honestly): VPS remote hosting, Docker image builds,
+// plugin-provided iframe UI.
 
 import (
 	"github.com/Autumn-27/artex/db"
@@ -73,25 +77,25 @@ func (s *Server) pluginsList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": s.loadPlugins(), "root": s.pluginsRoot()})
 }
 
-// pluginsUpload 接收 zip：根目录或单层子目录里有 plugin.json。
+// pluginsUpload accepts a zip: plugin.json sits in the root or in a single-level subdirectory.
 func (s *Server) pluginsUpload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeErr(w, 400, "上传解析失败: "+err.Error())
+		writeErr(w, 400, "failed to parse upload: "+err.Error())
 		return
 	}
 	f, hdr, err := r.FormFile("package")
 	if err != nil {
-		writeErr(w, 400, "缺少 package 文件域")
+		writeErr(w, 400, "missing package file field")
 		return
 	}
 	defer f.Close()
 	zr, err := zip.NewReader(&readerAt{r: f}, hdr.Size)
 	if err != nil {
-		writeErr(w, 400, "不是合法 zip")
+		writeErr(w, 400, "not a valid zip")
 		return
 	}
-	// 找 manifest 前缀（根 or 一层子目录）
+	// Find the manifest prefix (root or one level of subdirectory)
 	var prefix string
 	var manifest *pluginManifest
 	for _, zf := range zr.File {
@@ -115,21 +119,21 @@ func (s *Server) pluginsUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if manifest == nil || strings.TrimSpace(manifest.Name) == "" {
-		writeErr(w, 400, "压缩包内未找到含 name 的 plugin.json（根目录或一层子目录）")
+		writeErr(w, 400, "no plugin.json with a name found in the archive (root directory or one level of subdirectory)")
 		return
 	}
 	id := slugDoctrine(manifest.Name)
 	list := s.loadPlugins()
 	for _, p := range list {
 		if p.ID == id {
-			writeErr(w, 409, "同名插件已存在："+id)
+			writeErr(w, 409, "a plugin with the same name already exists: "+id)
 			return
 		}
 	}
 	dir := filepath.Join(s.pluginsRoot(), id)
 	_ = os.RemoveAll(dir)
 	if err := extractZip(zr, dir, prefix); err != nil {
-		writeErr(w, 500, "解包失败: "+err.Error())
+		writeErr(w, 500, "extraction failed: "+err.Error())
 		return
 	}
 	entry := pluginEntry{
@@ -144,12 +148,12 @@ func (s *Server) pluginsUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, entry)
 }
 
-// pluginsToggle 启停：启用=按 manifest 同步 mcp_servers 行；停用=移除对应行。
+// pluginsToggle enables/disables: enable = sync mcp_servers rows from the manifest; disable = remove the corresponding rows.
 func (s *Server) pluginsToggle(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct{ Enabled bool }
 	if err := decode(w, r, &body); err != nil {
-		writeErr(w, 400, "请求体无效")
+		writeErr(w, 400, "invalid request body")
 		return
 	}
 	list := s.loadPlugins()
@@ -160,12 +164,12 @@ func (s *Server) pluginsToggle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if idx < 0 {
-		writeErr(w, 404, "插件不存在")
+		writeErr(w, 404, "plugin does not exist")
 		return
 	}
 	if body.Enabled {
 		if err := s.syncPluginMCP(list[idx]); err != nil {
-			writeErr(w, 500, "注册 MCP 失败: "+err.Error())
+			writeErr(w, 500, "failed to register MCP: "+err.Error())
 			return
 		}
 	} else {
@@ -189,14 +193,14 @@ func (s *Server) pluginsDelete(w http.ResponseWriter, r *http.Request) {
 		out = append(out, p)
 	}
 	if len(out) == len(list) {
-		writeErr(w, 404, "插件不存在")
+		writeErr(w, 404, "plugin does not exist")
 		return
 	}
 	_ = s.savePlugins(out)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// syncPluginMCP 按 manifest 写入 mcp_servers（name=plugin-<id>-<srv>，幂等 upsert）。
+// syncPluginMCP writes mcp_servers from the manifest (name=plugin-<id>-<srv>, idempotent upsert).
 func (s *Server) syncPluginMCP(p pluginEntry) error {
 	mf, err := readPluginManifest(p.Dir)
 	if err != nil {
@@ -245,11 +249,11 @@ func (s *Server) removePluginMCP(id string) {
 func readPluginManifest(dir string) (*pluginManifest, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
 	if err != nil {
-		return nil, fmt.Errorf("插件目录缺少 plugin.json")
+		return nil, fmt.Errorf("plugin directory is missing plugin.json")
 	}
 	var m pluginManifest
 	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, fmt.Errorf("plugin.json 解析失败: %v", err)
+		return nil, fmt.Errorf("failed to parse plugin.json: %v", err)
 	}
 	return &m, nil
 }
@@ -262,7 +266,7 @@ func extractZip(zr *zip.Reader, dest, prefix string) error {
 			continue
 		}
 		if strings.Contains(name, "..") {
-			continue // 防穿越
+			continue // prevent path traversal
 		}
 		target := filepath.Join(dest, filepath.FromSlash(name))
 		if zf.FileInfo().IsDir() {
@@ -298,7 +302,7 @@ type readerAt struct {
 }
 
 func (ra *readerAt) ReadAt(p []byte, off int64) (int, error) {
-	// multipart 文件不支持随机访问；首次调用读全量并缓存（zip.NewReader 会多次 ReadAt）。
+	// multipart files do not support random access; read everything into the cache on the first call (zip.NewReader calls ReadAt repeatedly).
 	if !ra.done {
 		b, err := io.ReadAll(ra.r)
 		if err != nil && err != io.EOF {

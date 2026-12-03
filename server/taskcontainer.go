@@ -1,13 +1,13 @@
 package server
 
-// taskcontainer.go — 每任务一个 Kali 容器（移植自哨兵 docker.ts 的语义，适配
-// ARTEX 直跑 VM 的架构）：开关打开后，任务内（TaskID>0）的 Bash 调用改为
-// `docker exec artex-task-<id>` 执行——工具安装/扫描/爆破的污染与风险被关进
-// 一次性容器，VM 宿主保持干净；对话（TaskID=0）不容器化（需要宿主的 adb 等）。
-// 镜像默认 kalilinux/kali-rolling（可配置镜像名/镜像源前缀）；同路径挂载
-// <workDir> 保证 SDK 文件工具（宿主侧）与容器内路径一致；host 网络（可改）。
-// 容器懒创建（首次 Bash 时 ensureRunning），任务删除时容器保留（可手动清），
-// 启动时自动清理无主容器。
+// taskcontainer.go — one Kali container per task (semantics ported from sentinel's docker.ts, adapted to
+// ARTEX running directly on a VM): once the switch is on, Bash calls inside a task (TaskID>0) run through
+// `docker exec artex-task-<id>` — the mess and risk of tool installs/scans/brute forcing are confined to a
+// disposable container and the VM host stays clean; chats (TaskID=0) are not containerized (they need the host's adb etc.).
+// The image defaults to kalilinux/kali-rolling (image name/mirror prefix are configurable); mounting <workDir> at the same
+// path keeps the SDK file tools (host side) and the in-container paths identical; host networking (configurable).
+// Containers are created lazily (ensureRunning on the first Bash call), kept when the task is deleted (clean up manually),
+// and orphaned containers are cleaned up automatically at startup.
 
 import (
 	"bytes"
@@ -23,17 +23,17 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
-	actool "github.com/Autumn-27/norma/tool"
 	acperm "github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 const (
-	containerSettingEnabled  = "task_container.enabled"
-	containerSettingImage    = "task_container.image"
-	containerSettingNetwork  = "task_container.network" // host / bridge
-	defaultContainerImage    = "forang-agent:latest"    // 仓库 docker/forang-agent.Dockerfile（内置工具集）
-	agentDockerfileName      = "forang-agent.Dockerfile"
-	agentImageBuildTimeout   = 20 * time.Minute
+	containerSettingEnabled = "task_container.enabled"
+	containerSettingImage   = "task_container.image"
+	containerSettingNetwork = "task_container.network" // host / bridge
+	defaultContainerImage   = "forang-agent:latest"    // repo docker/forang-agent.Dockerfile (bundled tool set)
+	agentDockerfileName     = "forang-agent.Dockerfile"
+	agentImageBuildTimeout  = 20 * time.Minute
 )
 
 func (s *Server) containerConfig() (on bool, image, network string) {
@@ -66,18 +66,18 @@ func dockerCmd(ctx context.Context, args ...string) (string, error) {
 	return buf.String(), err
 }
 
-// ensureAgentImage 镜像缺失时从随包 Dockerfile 自动构建（forang-agent 内置
-// curl/python3/nmap/sqlmap 等工具集——裸 kali 镜像连 curl 都没有，agent 只能
-// 退回 repeater_send）。非 forang-agent 镜像名不做自动构建（自定义镜像自管）。
-// Dockerfile 查找顺序：可执行文件目录/docker/ → workRoot/docker/。
+// ensureAgentImage builds the image automatically from the bundled Dockerfile when it is missing (forang-agent bundles
+// curl/python3/nmap/sqlmap and friends — a bare kali image does not even have curl, leaving the agent to fall back to
+// repeater_send). Image names other than forang-agent are not auto-built (custom images are managed by their owner).
+// Dockerfile lookup order: executable directory/docker/ → workRoot/docker/.
 func ensureAgentImage(ctx context.Context, image string) error {
 	out, err := dockerCmd(ctx, "image", "inspect", image)
 	if err == nil {
-		return nil // 已存在
+		return nil // already present
 	}
 	_ = out
 	if !strings.HasPrefix(image, "forang-agent") {
-		return nil // 自定义镜像：不自动构建
+		return nil // custom image: do not auto-build
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -95,18 +95,18 @@ func ensureAgentImage(ctx context.Context, image string) error {
 		}
 	}
 	if dir == "" {
-		return fmt.Errorf("未找到 %s（镜像未构建且随包目录无 Dockerfile），请置 docker/forang-agent.Dockerfile 后重启或手动 docker build", agentDockerfileName)
+		return fmt.Errorf("could not find %s (image not built and no Dockerfile in the bundled directory); place docker/forang-agent.Dockerfile and restart, or run docker build manually", agentDockerfileName)
 	}
-	log.Printf("[container] 镜像 %s 缺失，自动构建（%s，最长 %s）…", image, dir, agentImageBuildTimeout)
+	log.Printf("[container] image %s is missing, building it automatically (%s, up to %s)…", image, dir, agentImageBuildTimeout)
 	if err := buildAgentImage(ctx, image, dir); err != nil {
-		return fmt.Errorf("自动构建失败: %v（可手动执行: docker build -t %s %s）", err, image, dir)
+		return fmt.Errorf("automatic build failed: %v (you can run it manually: docker build -t %s %s)", err, image, dir)
 	}
-	log.Printf("[container] 镜像 %s 构建完成", image)
+	log.Printf("[container] image %s built", image)
 	return nil
 }
 
-// buildAgentImage docker build（长超时；国内构建建议先设 APT_MIRROR build-arg
-// 指向镜像站，这里默认走 Dockerfile 内置源）。
+// buildAgentImage runs docker build (long timeout; behind a slow network, set the APT_MIRROR build-arg
+// to a mirror first — by default the Dockerfile's built-in sources are used).
 func buildAgentImage(ctx context.Context, image, dir string) error {
 	c, cancel := context.WithTimeout(ctx, agentImageBuildTimeout)
 	defer cancel()
@@ -124,7 +124,7 @@ func buildAgentImage(ctx context.Context, image, dir string) error {
 	return nil
 }
 
-// ensureTaskContainer: 不存在则创建+启动，存在未跑则 start。
+// ensureTaskContainer: create+start if absent, start it if it exists but is not running.
 func ensureTaskContainer(ctx context.Context, taskID int64, image, network string) error {
 	name := containerName(taskID)
 	out, err := dockerCmd(ctx, "inspect", "-f", "{{.State.Running}}", name)
@@ -135,42 +135,42 @@ func ensureTaskContainer(ctx context.Context, taskID int64, image, network strin
 		if _, serr := dockerCmd(ctx, "start", name); serr == nil {
 			return nil
 		}
-		// 存在但坏了：删掉重建。
+		// exists but broken: remove and recreate.
 		_, _ = dockerCmd(ctx, "rm", "-f", name)
 	}
 	if err := ensureAgentImage(ctx, image); err != nil {
-		return fmt.Errorf("任务镜像 %s 不可用: %v", image, err)
+		return fmt.Errorf("task image %s is unavailable: %v", image, err)
 	}
 	args := []string{"run", "-d", "--name", name}
 	if network == "host" {
 		args = append(args, "--network", "host")
 	}
-	// 同路径挂载（哨兵语义）：宿主 <workDir> == 容器内路径，SDK 文件工具与
-	// 容器 Bash 看到同一份文件。workDir = m.dir（平台数据根）。
+	// same-path mount (sentinel semantics): host <workDir> == in-container path, so the SDK file tools and
+	// the container Bash see the same files. workDir = m.dir (the platform data root).
 	args = append(args, "-v", fmt.Sprintf("%s:%s", workRoot, workRoot), image, "sleep", "infinity")
 	out, err = dockerCmd(ctx, args...)
 	if err != nil {
-		return fmt.Errorf("创建容器失败: %v %s", err, strings.TrimSpace(out))
+		return fmt.Errorf("failed to create the container: %v %s", err, strings.TrimSpace(out))
 	}
-	log.Printf("[container] 任务 %d 容器已创建（%s/%s）", taskID, image, network)
+	log.Printf("[container] container for task %d created (%s/%s)", taskID, image, network)
 	return nil
 }
 
-// workRoot 是挂载进容器的平台根（server New 时由 m.dir 填充）。
+// workRoot is the platform root mounted into the container (filled from m.dir in server New).
 var workRoot = "/root/Desktop/artex"
 
-// dockerBashTool 构造与 SDK Bash 同名同 schema 的容器版：调用改走
-// docker exec -w <cwd>。cwd 由 toolcontext 不可得——SDK Bash 的 cwd 语义取
-// 会话工作目录，这里用 workRoot 下按需 cd（命令自己 cd 即可；-w 设平台根）。
+// dockerBashTool builds a containerized version with the same name and schema as the SDK Bash: calls go through
+// docker exec -w <cwd>. cwd is not available from the toolcontext — the SDK Bash takes cwd from the
+// session working directory, so here we cd on demand under workRoot (the command can cd itself; -w sets the platform root).
 func dockerBashTool(taskID int64, image, network string) actool.CoreTool {
 	return actool.Build(actool.Spec{
-		Name: "Bash",
-		Description: "在任务专属 Kali 容器内执行命令（隔离环境；工具请先 apt install）。参数同标准 Bash。",
+		Name:        "Bash",
+		Description: "Run a command inside the task's dedicated Kali container (isolated environment; apt install tools first). Parameters are the same as standard Bash.",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"command":    map[string]any{"type": "string", "description": "要执行的 shell 命令"},
-				"timeout_ms": map[string]any{"type": "integer", "description": "超时毫秒，默认 120000"},
+				"command":    map[string]any{"type": "string", "description": "shell command to execute"},
+				"timeout_ms": map[string]any{"type": "integer", "description": "timeout in milliseconds, default 120000"},
 			},
 			"required": []string{"command"},
 		},
@@ -181,10 +181,10 @@ func dockerBashTool(taskID int64, image, network string) actool.CoreTool {
 				TimeoutMs int    `json:"timeout_ms"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil || strings.TrimSpace(a.Command) == "" {
-				return actool.Errorf("command 必填"), nil
+				return actool.Errorf("command is required"), nil
 			}
 			if err := ensureTaskContainer(ctx, taskID, image, network); err != nil {
-				return actool.Errorf("容器未就绪: " + err.Error()), nil
+				return actool.Errorf("container not ready: " + err.Error()), nil
 			}
 			timeout := time.Duration(a.TimeoutMs) * time.Millisecond
 			if timeout <= 0 {
@@ -202,21 +202,21 @@ func dockerBashTool(taskID int64, image, network string) actool.CoreTool {
 			out := buf.String()
 			const cap = 30000
 			if len(out) > cap {
-				out = out[:cap] + "\n…（输出已截断）"
+				out = out[:cap] + "\n…(output truncated)"
 			}
 			if err != nil && c.Err() == context.DeadlineExceeded {
-				return actool.Text(out + "\n（超时终止）"), nil
+				return actool.Text(out + "\n(timed out)"), nil
 			}
 			if err != nil {
-				return actool.Text(fmt.Sprintf("%s\n（退出码异常: %v）", out, err)), nil
+				return actool.Text(fmt.Sprintf("%s\n(abnormal exit code: %v)", out, err)), nil
 			}
 			return actool.Text(out), nil
 		},
 	})
 }
 
-// swapBashForContainers 挂在 ToolResolve 之后（server.assembly 里调用）：
-// 容器模式开 && 是任务运行 && 该工具是 SDK Bash → 换成 docker exec 版。
+// swapBashForContainers hooks in after ToolResolve (called from server.assembly):
+// container mode on && this is a task run && the tool is the SDK Bash → swap in the docker exec version.
 func (s *Server) swapBashForContainers(ctx context.Context, tools []actool.CoreTool) []actool.CoreTool {
 	on, image, network := s.containerConfig()
 	if !on {
@@ -237,10 +237,10 @@ func (s *Server) swapBashForContainers(ctx context.Context, tools []actool.CoreT
 	return out
 }
 
-// cleanupOrphanContainers 启动时删除任务已不存在的 artex-task-* 容器。
+// cleanupOrphanContainers deletes artex-task-* containers whose task no longer exists at startup.
 func (s *Server) cleanupOrphanContainers() {
 	if s.m.pg == nil {
-		return // 库不可用时一律不清：taskExists 对 nil 恒 false，会误删全部任务容器
+		return // never clean up when the DB is unavailable: taskExists is always false for nil, which would wipe every task container
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -256,7 +256,7 @@ func (s *Server) cleanupOrphanContainers() {
 		var id int64
 		if _, err := fmt.Sscanf(strings.TrimPrefix(name, "artex-task-"), "%d", &id); err != nil || !s.taskExists(id) {
 			_, _ = dockerCmd(ctx, "rm", "-f", name)
-			log.Printf("[container] 清理无主容器 %s", name)
+			log.Printf("[container] cleaned up orphaned container %s", name)
 		}
 	}
 }
@@ -283,12 +283,12 @@ func (s *Server) containerGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) containerSet(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Enabled  *bool   `json:"enabled"`
-		Image    *string `json:"image"`
-		Network  *string `json:"network"`
+		Enabled *bool   `json:"enabled"`
+		Image   *string `json:"image"`
+		Network *string `json:"network"`
 	}
 	if err := decode(w, r, &body); err != nil {
-		writeErr(w, 400, "请求体无效")
+		writeErr(w, 400, "invalid request body")
 		return
 	}
 	if body.Enabled != nil {

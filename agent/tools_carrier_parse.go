@@ -1,8 +1,10 @@
 package agent
 
-// carrier_parse — 在线解析载体文件：对话/任务里用户直接发来的 wxapkg、反编译
-// 源码 zip、APK/IPA/HAR，不用先去控制台建目标。path 相对当前工作目录（对话
-// 附件落在 uploads/ 下），也接受绝对路径。要沉淀进载体库仍在控制台上传。
+// carrier_parse — parse carrier files inline: a wxapkg, decompiled-source zip, APK/IPA/HAR that
+// the user sends straight into a conversation or task, with no need to create a target in the
+// console first. path is relative to the current working directory (conversation attachments land
+// under uploads/) but an absolute path works too. Storing into the carrier library still means
+// uploading through the console.
 
 import (
 	"context"
@@ -19,9 +21,9 @@ import (
 func (t *ToolSet) carrierParse() actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name:        "carrier_parse",
-		Description: "解析载体文件（wxapkg 小程序包 / 反编译源码 zip / APK / IPA / HAR），返回 appid、页面清单、后端域名、API 端点、硬编码密钥。用户在对话/任务里发来客户端包后调用；path 为相对当前工作目录的路径（对话附件通常在 uploads/ 下），也接受绝对路径。",
+		Description: "Parse a carrier file (a wxapkg mini-program package / decompiled-source zip / APK / IPA / HAR) and return the appid, page list, backend domains, API endpoints and hardcoded secrets. Call it after the user sends a client package in a conversation or task; path is relative to the current working directory (conversation attachments are usually under uploads/), and an absolute path is also accepted.",
 		Schema: obj(map[string]any{
-			"path": str("文件路径（相对当前工作目录或绝对路径）"),
+			"path": str("file path (relative to the current working directory, or absolute)"),
 		}, "path"),
 		ReadOnly:    func(json.RawMessage) bool { return true },
 		Concurrent:  func(json.RawMessage) bool { return true },
@@ -33,7 +35,7 @@ func (t *ToolSet) carrierParse() actool.CoreTool {
 			_ = json.Unmarshal(in, &a)
 			p := strings.TrimSpace(a.Path)
 			if p == "" {
-				return actool.Errorf("path 必填"), nil
+				return actool.Errorf("path is required"), nil
 			}
 			full := p
 			if !filepath.IsAbs(full) {
@@ -45,11 +47,11 @@ func (t *ToolSet) carrierParse() actool.CoreTool {
 			}
 			kind := carriers.DetectKind(full)
 			if kind == "other" {
-				return actool.Errorf("无法识别的载体类型（支持 wxapkg / 解包源码 zip / apk / ipa / har / json / js；.zip 请确认是反编译源码包）"), nil
+				return actool.Errorf("unrecognised carrier type (supported: wxapkg / unpacked-source zip / apk / ipa / har / json / js; for .zip make sure it is a decompiled-source package)"), nil
 			}
 			an, err := carriers.Analyze(full, kind)
 			if err != nil {
-				return actool.Errorf(fmt.Sprintf("解析失败: %v", err)), nil
+				return actool.Errorf(fmt.Sprintf("parsing failed: %v", err)), nil
 			}
 			b, _ := json.Marshal(an)
 			return actool.Text(string(b)), nil

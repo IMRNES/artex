@@ -1,7 +1,7 @@
 "use client";
 
-// c2-plugins.tsx — CS 插件面板(后渗透Action库 )：内置/自定义插件一键在目标机
-// 逐条Run并聚合回显；支持新建自定义插件(Command序列 )。
+// c2-plugins.tsx — CS plugin panel (post-exploitation action library): built-in and custom plugins
+// run step by step on the target and aggregate their output; custom plugins (command sequences) can be added.
 import React from "react";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";

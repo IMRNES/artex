@@ -1,10 +1,10 @@
-// Package cvss — CVSS v3.1 基准分计算。
-// 直接移植自 Full-Chain-Sentinel-System packages/web/src/cvss.ts (MIT)：
-// 权重表、Roundup（整数运算防 8.6 算成 8.5）、PR 随 Scope 变化，全部照搬。
-// 模型只判指标，分数永远由本包计算。
+// Package cvss — CVSS v3.1 base score computation.
+// Ported directly from Full-Chain-Sentinel-System packages/web/src/cvss.ts (MIT): the weight
+// tables, Roundup (integer arithmetic so 8.6 does not become 8.5) and PR varying with Scope are
+// copied verbatim. The model only judges metrics; the score is always computed here.
 package cvss
 
-// Metrics CVSS v3.1 八个基准指标（值为规范缩写）。
+// Metrics holds the eight CVSS v3.1 base metrics (values are the canonical abbreviations).
 type Metrics struct {
 	Av, Ac, Pr, Ui, S, C, I, A string
 }
@@ -31,7 +31,7 @@ func prWeight(pr string, scopeChanged bool) float64 {
 	}
 }
 
-// Valid 校验八指标取值合法。
+// Valid checks that all eight metric values are legal.
 func (m Metrics) Valid() bool {
 	in := func(v string, set ...string) bool {
 		for _, s := range set {
@@ -46,16 +46,16 @@ func (m Metrics) Valid() bool {
 		in(m.C, "H", "L", "N") && in(m.I, "H", "L", "N") && in(m.A, "H", "L", "N")
 }
 
-// Vector 规范向量串（UI 与导出共用同一格式）。
+// Vector is the canonical vector string (shared by the UI and exports).
 func (m Metrics) Vector() string {
 	return "CVSS:3.1/AV:" + m.Av + "/AC:" + m.Ac + "/PR:" + m.Pr + "/UI:" + m.Ui +
 		"/S:" + m.S + "/C:" + m.C + "/I:" + m.I + "/A:" + m.A
 }
 
-// roundUp 规范的 Roundup：整数运算，一位小数向上取整。
+// roundUp is the spec's Roundup: integer arithmetic, rounding one decimal place up.
 func roundUp(value float64) float64 {
 	scaled := value * 100000
-	r := scaled - float64(int64(scaled)/10000*10000) // 余数部分
+	r := scaled - float64(int64(scaled)/10000*10000) // the remainder
 	base := float64(int64(scaled) / 10000)
 	if r > 1e-9 {
 		return (base + 1) / 10
@@ -63,7 +63,7 @@ func roundUp(value float64) float64 {
 	return base / 10
 }
 
-// BaseScore CVSS v3.1 基准分 0.0-10.0，一位小数。
+// BaseScore is the CVSS v3.1 base score, 0.0-10.0 to one decimal place.
 func BaseScore(m Metrics) float64 {
 	if !m.Valid() {
 		return 0
@@ -99,7 +99,7 @@ func BaseScore(m Metrics) float64 {
 	return score
 }
 
-// SeverityForCvss 分数对应的五级档位（哨兵原版阈值）。
+// SeverityForCvss maps a score to the five severity bands (the sentinel's original thresholds).
 func SeverityForCvss(cvss float64) string {
 	switch {
 	case cvss >= 9:

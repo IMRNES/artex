@@ -268,9 +268,9 @@ function DictsModule() {
   return (
     <div className="space-y-3">
       <div className="rounded border bg-muted/30 p-3 text-xs text-muted-foreground">
-        Five reusable dictionary categories: <b>Paths / Directories / APIs</b> (directories and APIs share one category), Username、Password、Sensitive Parameters、Subdomains。
+        Five reusable dictionary categories: <b>Paths / Directories / APIs</b> (directories and APIs share one category), Username, Password, Sensitive Parameters, Subdomains.
         Three ways to populate them: task distillation extracts paths and credentials from findings/facts; directory scan matches are added automatically (hit counts increase with each match);
-        agent uses dict_add to add entries. Directory scans use this dictionary by default (frequently matched paths are tested first). Export the TXT file for use with hydra / dirsearch / Intruder。
+        agent uses dict_add to add entries. Directory scans use this dictionary by default (frequently matched paths are tested first). Export the TXT file for use with hydra / dirsearch / Intruder.
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

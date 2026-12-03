@@ -1,6 +1,6 @@
 package agent
 
-// scripts_embed.go — 内嵌截图助手脚本（webshot/annotate），运行时释放到工作目录。
+// scripts_embed.go — the embedded screenshot helper scripts (webshot/annotate), released into the working directory at runtime.
 
 import (
 	_ "embed"

@@ -1,8 +1,9 @@
 package agent
 
-// tools_bind_evidence.go — bind_finding_evidence：把 repeater_capture / web_screenshot
-// 产出的截图（或命令输出）绑定为漏洞（findings 表）的正式证据。
-// 报告附录与 Word 嵌图都读取 finding_evidence 表——这是"截图进报告"的绑定环节。
+// tools_bind_evidence.go — bind_finding_evidence: binds a screenshot (or command output)
+// produced by repeater_capture / web_screenshot as formal evidence for a vulnerability (the
+// findings table). Both the report appendix and Word image embedding read the finding_evidence
+// table — this is the step that puts a screenshot into a report.
 
 import (
 	"strconv"
@@ -17,14 +18,14 @@ import (
 
 func (t *ToolSet) bindFindingEvidence() actool.CoreTool {
 	return writeTool("bind_finding_evidence",
-		"把证据文件（截图 PNG / 输出文本）绑定为漏洞的正式证据。使用场景：repeater_capture 或 web_screenshot 生成截图后，先 report_finding 提交漏洞拿到 finding_id，再调用本工具把截图绑定到该漏洞——绑定的截图会自动嵌入漏洞中台报告（Markdown 附录与 Word）。kind 仅支持 screenshot / command / file。",
+		"Bind an evidence file (a screenshot PNG or output text) as formal evidence for a vulnerability. Use it when repeater_capture or web_screenshot has produced a screenshot: first call report_finding to submit the vulnerability and get its finding_id, then call this tool to bind the screenshot to it — bound screenshots are embedded automatically in the vulnerability hub's report (Markdown appendix and Word). kind accepts only screenshot / command / file.",
 		obj(map[string]any{
-			"finding_id": idp("漏洞 ID（report_finding 返回的 finding_id）"),
-			"kind":       str("证据类型：screenshot / command / file"),
-			"path":       str("文件绝对路径（如 repeater_capture 返回的 PNG 路径）"),
-			"note":       str("证据说明（一句话，如：未授权用户列表接口响应）"),
-			"command":    str("可选：产生该证据的命令"),
-			"output":     str("可选：命令/接口输出文本"),
+			"finding_id": idp("the vulnerability ID (the finding_id returned by report_finding)"),
+			"kind":       str("evidence kind: screenshot / command / file"),
+			"path":       str("absolute file path (e.g. the PNG path returned by repeater_capture)"),
+			"note":       str("evidence note (one line, e.g. \"response from the unauthenticated user-list endpoint\")"),
+			"command":    str("optional: the command that produced this evidence"),
+			"output":     str("optional: the command or endpoint output text"),
 		}, "finding_id", "kind", "path", "note"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -36,34 +37,34 @@ func (t *ToolSet) bindFindingEvidence() actool.CoreTool {
 				Output    string `json:"output"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
-				return actool.Errorf("参数解析失败: " + err.Error()), nil
+				return actool.Errorf("failed to parse arguments: " + err.Error()), nil
 			}
 			if a.FindingID <= 0 {
-				return actool.Errorf("finding_id 必填"), nil
+				return actool.Errorf("finding_id is required"), nil
 			}
 			if a.Kind != "screenshot" && a.Kind != "command" && a.Kind != "file" {
-				return actool.Errorf("kind 仅支持 screenshot/command/file"), nil
+				return actool.Errorf("kind accepts only screenshot/command/file"), nil
 			}
 			if strings.TrimSpace(a.Note) == "" {
-				return actool.Errorf("note 必填：一句话说明证据内容"), nil
+				return actool.Errorf("note is required: state the evidence in one line"), nil
 			}
 			if strings.TrimSpace(a.Path) != "" {
 				if _, err := os.Stat(a.Path); err != nil {
-					return actool.Errorf("文件不存在: " + a.Path), nil
+					return actool.Errorf("the file does not exist: " + a.Path), nil
 				}
 			} else if a.Kind == "screenshot" || a.Kind == "file" {
-				return actool.Errorf("screenshot/file 类型必须提供 path"), nil
+				return actool.Errorf("screenshot/file evidence must supply a path"), nil
 			}
 			if t.findingRecorder == nil {
-				return actool.Errorf("证据存储不可用（本 agent 未接通 findingRecorder）"), nil
+				return actool.Errorf("evidence storage is unavailable (this agent has no findingRecorder wired up)"), nil
 			}
 			if err := t.findingRecorder.AppendFindingEvidence(a.FindingID, db.FindingEvidence{
 				Kind: a.Kind, Command: a.Command, Output: a.Output, Path: a.Path, Note: a.Note,
 			}); err != nil {
-				return actool.Errorf("绑定失败: " + err.Error()), nil
+				return actool.Errorf("binding failed: " + err.Error()), nil
 			}
-			return actool.Text("✅ 证据已绑定到漏洞 " + itoa64(a.FindingID) +
-				"（" + a.Kind + "）。该截图将出现在漏洞中台附录与 Word 报告中。"), nil
+			return actool.Text("✅ Evidence bound to vulnerability " + itoa64(a.FindingID) +
+				" (" + a.Kind + "). The screenshot will appear in the vulnerability hub appendix and the Word report."), nil
 		})
 }
 

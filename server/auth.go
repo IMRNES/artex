@@ -274,11 +274,16 @@ func (s *Server) approver(r *http.Request) string {
 	return jwtSubject(tok, s.jwtKey)
 }
 
-// extractToken reads the JWT from Authorization: Bearer header,
+// extractToken reads the JWT from Authorization: Bearer <token>, the
 // artex_token cookie, or ?token= query param (for SSE connections).
+//
+// An empty Bearer value falls through to the cookie: 13 ported FORANG panels
+// send `Authorization: Bearer ${localStorage.getItem("forang_token") || ""}`,
+// and nothing ever writes that key, so they all send a bare "Bearer ". Returning
+// the empty string there rejected the request even though the cookie was valid.
 func extractToken(r *http.Request) string {
-	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-		return strings.TrimPrefix(h, "Bearer ")
+	if tok := bearerToken(r); tok != "" {
+		return tok
 	}
 	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
 		return c.Value
@@ -286,11 +291,23 @@ func extractToken(r *http.Request) string {
 	return r.URL.Query().Get("token")
 }
 
+// bearerToken returns the Authorization bearer value, or "" when the header is
+// absent or carries no token.
+func bearerToken(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if !strings.HasPrefix(h, "Bearer ") {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
+}
+
 // cookieAuthenticated reports whether extractToken takes the session from the
 // artex_token cookie. The browser attaches that cookie on its own, to requests
-// a foreign page makes as well; a bearer or query token is put there by the caller.
+// a foreign page makes as well; a bearer token is put there by the caller.
+// A bare "Bearer " carries no token and must not disable the same-origin check —
+// otherwise a foreign page could suppress CSRF protection with that header.
 func cookieAuthenticated(r *http.Request) bool {
-	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+	if bearerToken(r) != "" {
 		return false
 	}
 	c, err := r.Cookie("artex_token")

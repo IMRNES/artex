@@ -241,6 +241,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
 	// and again on every policy save (saveLLMRetryPolicy).
 	s.applyRetryPolicy()
+	// The goc2 connection (c2_url/c2_token) lives in the settings table, but the runtime
+	// default only refreshes on save. Without this call a saved token is forgotten on
+	// every restart, so the C2 panels report "no goc2 access token configured" until
+	// someone re-saves Settings. Safe before pg is wired: syncC2Settings no-ops then.
+	s.syncC2Settings()
 	// Every task uses a stable task router. An empty explicit chain is resolved by
 	// that router through Agent bindings and then the global provider, so adding a
 	// first chain to a running task takes effect on its very next LLM call.
@@ -352,6 +357,16 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
+	s.wireScopeResolver()     // task authorization scope injected into the judge (target list from the DB)
+	// Ported FORANG subsystems: construct the services their handlers dereference. Both
+	// constructors tolerate a nil DB (they fall back to in-memory defaults), so this is
+	// safe on a fresh install.
+	s.surveySvc = survey.NewService(m.pg, dataDir)
+	s.supervisor = NewSupervisor(m, s.engine)
+	// Ported FORANG subsystems need their startup initialisation: agent hooks,
+	// the internal loopback token, and the background loops/seeders. Without this
+	// they are reachable over HTTP but inert. Must run after supervisor exists.
+	s.wirePortedSubsystems()
 	return s
 }
 

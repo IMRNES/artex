@@ -1,7 +1,7 @@
 package server
 
-// llm_generate.go — 平台内 AI 生成入口（免杀变形 / webshell 生成）。
-// 复用平台 LLM 配置链：ActiveProfile → providerForProfile → 流式补全。
+// llm_generate.go — in-platform AI generation entry points (evasion mutation / webshell generation).
+// Reuses the platform LLM config chain: ActiveProfile → providerForProfile → streaming completion.
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 	"github.com/Autumn-27/norma/llm"
 )
 
-// llmGenProfileID 取用于生成的 LLM profile（可显式指定，缺省激活配置）。
+// llmGenProfileID picks the LLM profile used for generation (may be given explicitly; defaults to the active profile).
 func (s *Server) llmGenProfileID(requested int64) int64 {
 	if requested > 0 {
 		return requested
@@ -24,14 +24,14 @@ func (s *Server) llmGenProfileID(requested int64) int64 {
 	return 0
 }
 
-// llmGenerate 一次性生成（带代码围栏剥离）。maxTokens 按产物体积给足。
+// llmGenerate is a one-shot generation (with code-fence stripping). maxTokens is sized generously for the output volume.
 func (s *Server) llmGenerate(ctx context.Context, profileID int64, system, user string, maxTokens int) (string, error) {
 	pid := s.llmGenProfileID(profileID)
 	if pid == 0 {
-		return "", fmt.Errorf("未配置可用的生成模型（平台设置里激活一个 LLM 配置）")
+		return "", fmt.Errorf("no usable generation model configured (activate an LLM profile in platform settings)")
 	}
-	// 池故障转移：默认/指定 profile 空响应或报错时按池顺序切下一个
-	// （实测 glm anthropic 长代码生成偶发空流，qwen 可用——webshell/变形共用）。
+	// Pool failover: when the default/named profile returns an empty response or errors, switch to the next one in pool order
+	// (observed: glm anthropic long-code generation occasionally returns an empty stream while qwen works — shared by webshell/mutation).
 	ids := []int64{pid}
 	if pool, perr := s.m.pg.PoolProfiles(); perr == nil {
 		for _, p := range pool {
@@ -48,26 +48,26 @@ func (s *Server) llmGenerate(ctx context.Context, profileID int64, system, user 
 		}
 		if err != nil {
 			lastErr = err
-			log.Printf("[llm] 生成 profile %d 失败，尝试池转移: %v", id, err)
+			log.Printf("[llm] generation profile %d failed, trying pool failover: %v", id, err)
 		} else {
-			log.Printf("[llm] 生成 profile %d 空响应，尝试池转移", id)
+			log.Printf("[llm] generation profile %d returned an empty response, trying pool failover", id)
 		}
 	}
 	if lastErr != nil {
 		return "", lastErr
 	}
-	return "", fmt.Errorf("LLM 生成空响应（全部候选 profile）")
+	return "", fmt.Errorf("LLM returned an empty response (all candidate profiles)")
 }
 
-// llmGenerateOne 单 profile 生成（原 llmGenerate 主体）。
+// llmGenerateOne generates with a single profile (the former llmGenerate body).
 func (s *Server) llmGenerateOne(ctx context.Context, pid int64, system, user string, maxTokens int) (string, error) {
 	prov, _, ok := s.providerForProfile(pid)
 	if !ok {
-		return "", fmt.Errorf("生成模型 profile %d 不可用", pid)
+		return "", fmt.Errorf("generation model profile %d unavailable", pid)
 	}
-	// 硬墙钟兜底：norma qwen/openai 兼容层对无首包/长输出流可能无视 ctx 超时
-	// （实测骨架变形请求挂 6 小时+）——goroutine 产出 + select 双通道，墙钟到点
-	// 立即返回错误，挂死的流 goroutine 由 GC 自然回收（连接被服务端/网关断开）。
+	// Hard wall-clock backstop: the norma qwen/openai compatibility layer may ignore the ctx timeout for streams with no first chunk
+	// or long output (observed: skeleton mutation requests hanging for 6h+) — goroutine output + select on two channels; when the wall
+	// clock fires we return an error immediately and the stuck stream goroutine is reclaimed by GC (connection closed by server/gateway).
 	type genResult struct {
 		text string
 		err  error
@@ -91,16 +91,16 @@ func (s *Server) llmGenerateOne(ctx context.Context, pid int64, system, user str
 		}
 		done <- genResult{strings.TrimSpace(stripCodeFence(sb.String())), nil}
 	}()
-	wall := 4 * time.Minute // AI webshell ~1min；免杀骨架变形 ~1min；8min 是宽限
+	wall := 4 * time.Minute // AI webshell ~1min; evasion skeleton mutation ~1min; 8min is the allowance
 	select {
 	case r := <-done:
 		return r.text, r.err
 	case <-time.After(wall):
-		return "", fmt.Errorf("LLM 生成超硬墙钟 %s（流式无响应/挂死）", wall)
+		return "", fmt.Errorf("LLM generation exceeded the hard wall clock %s (stream unresponsive/stuck)", wall)
 	}
 }
 
-// stripCodeFence 剥 ```go / ```php 等围栏。
+// stripCodeFence strips ```go / ```php and similar fences.
 func stripCodeFence(text string) string {
 	t := strings.TrimSpace(text)
 	if !strings.HasPrefix(t, "```") {

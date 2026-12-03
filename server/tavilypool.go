@@ -1,9 +1,9 @@
 package server
 
-// tavilypool.go — Tavily 多 Key 号池（移植自哨兵 websearch 号池思想，适配 ARTEX 的
-// 单 key SDK 边界）：池在选择层生效——每次取 key 时按 /usage 剩余额度选最优，
-// 60s 缓存，坏 key（401/403）自动跳出本轮选择；SDK 内部的单次调用无法中途换 key
-// （这是与哨兵的差异，文档如实记录）。
+// tavilypool.go — Tavily multi-key pool (ported from the Sentinel websearch key-pool idea, adapted to ARTEX's
+// single-key SDK boundary): the pool acts at the selection layer — each key lookup picks the best remaining /usage quota,
+// cached for 60s, and bad keys (401/403) drop out of that round's selection; a single call inside the SDK cannot switch keys
+// midway (this is the difference from Sentinel, documented as-is).
 
 import (
 	"encoding/json"
@@ -23,9 +23,9 @@ type tavilyPoolKey struct {
 
 type tavilyPoolUsage struct {
 	at        time.Time
-	remaining float64 // -1 = 探测失败
-	limit     float64 // -1 = 无上限
-	dead      bool    // 401/403 等不可重试错误
+	remaining float64 // -1 = probe failed
+	limit     float64 // -1 = no upper limit
+	dead      bool    // non-retryable errors such as 401/403
 }
 
 func (s *Server) loadTavilyPool() []tavilyPoolKey {
@@ -44,7 +44,7 @@ func (s *Server) saveTavilyPool(pool []tavilyPoolKey) error {
 	return s.m.pg.SetSetting("tavily_pool", string(b))
 }
 
-// pickTavilyKey 余额最高优先（哨兵 pickKey 语义）；缓存 60s；失败 key 标 dead 跳出。
+// pickTavilyKey prefers the highest remaining quota (Sentinel pickKey semantics); cached for 60s; failed keys are marked dead and skipped.
 func (s *Server) pickTavilyKey() string {
 	pool := s.loadTavilyPool()
 	var usable []tavilyPoolKey
@@ -74,7 +74,7 @@ func (s *Server) pickTavilyKey() string {
 		if ok && u.dead {
 			continue
 		}
-		rem := 1e18 // 无缓存按最大优先（新 key 未探测）
+		rem := 1e18 // no cache means top priority (new key not yet probed)
 		if ok {
 			rem = u.remaining
 		}
@@ -87,7 +87,7 @@ func (s *Server) pickTavilyKey() string {
 	return cands[0].key
 }
 
-// refreshTavilyUsageLocked 并行探测各 key 的 /usage（8s 超时）。
+// refreshTavilyUsageLocked probes each key's /usage in parallel (8s timeout).
 func (s *Server) refreshTavilyUsageLocked(usable []tavilyPoolKey) {
 	s.tavilyUsageAt = time.Now()
 	var wg sync.WaitGroup
@@ -173,11 +173,11 @@ func (s *Server) tavilyPoolSet(w http.ResponseWriter, r *http.Request) {
 		Keys []tavilyPoolKey `json:"keys"`
 	}
 	if err := decode(w, r, &body); err != nil {
-		writeErr(w, 400, "请求体无效")
+		writeErr(w, 400, "invalid request body")
 		return
 	}
 	if len(body.Keys) > 20 {
-		writeErr(w, 400, "号池最多 20 个 Key")
+		writeErr(w, 400, "the pool holds at most 20 keys")
 		return
 	}
 	for i := range body.Keys {
@@ -190,7 +190,7 @@ func (s *Server) tavilyPoolSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.tavilyMu.Lock()
-	s.tavilyUsageAt = time.Time{} // 立即重探测
+	s.tavilyUsageAt = time.Time{} // re-probe immediately
 	s.tavilyMu.Unlock()
 	s.tavilyPoolGet(w, r)
 }
@@ -207,7 +207,7 @@ func (s *Server) tavilyPoolTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if key == "" {
-		writeErr(w, 400, "key 必填（或 id 对应的 Key 已保存）")
+		writeErr(w, 400, "key is required (or the Key saved for that id)")
 		return
 	}
 	u := s.probeTavilyUsage(key)

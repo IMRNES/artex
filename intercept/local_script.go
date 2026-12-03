@@ -1,9 +1,10 @@
 package intercept
 
-// local_script.go — Bash 执行本地脚本时的源码附带：裁判只看命令行
-// `python3 fetch_pages.py` 无法判断脚本副作用（只读 or 写删目标），只能
-// ASK 转人工。这里在构建审查输入时提取脚本路径，读出源码（限任务工作
-// 目录内）随 ReviewInput.local_script 下发给裁判。
+// local_script.go — attaches source when Bash runs a local script: from the command line alone
+// the reviewer sees `python3 fetch_pages.py` and cannot judge the script's side effects (read-only
+// vs. writing or deleting on the target), so it has to ASK a human. When building the review input
+// we extract the script path and read its source (confined to the task working directory), sending
+// it to the reviewer as ReviewInput.local_script.
 
 import (
 	"encoding/json"
@@ -14,12 +15,12 @@ import (
 )
 
 const (
-	scriptHeadLimit = 8 << 10 // 头部 8K（imports + 主逻辑通常在前）
-	scriptTailLimit = 4 << 10 // 尾部 4K（删除/清理循环常在末尾）
+	scriptHeadLimit = 8 << 10 // first 8K (imports and the main logic usually come first)
+	scriptTailLimit = 4 << 10 // last 4K (delete/cleanup loops usually sit at the end)
 	scriptTotalCap  = 32 << 10
 )
 
-// scriptRunners 命令行首程序 → 后续第一个非flag参数视为脚本路径。
+// scriptRunners maps the command-line program to a script path, taken as the first non-flag argument after it.
 var scriptRunners = map[string]bool{
 	"python": true, "python3": true, "python2": true,
 	"bash": true, "sh": true, "zsh": true, "dash": true,
@@ -27,26 +28,26 @@ var scriptRunners = map[string]bool{
 	"osascript": true, "pwsh": true,
 }
 
-// scriptExts 明确的脚本扩展名（无扩展名也可，靠 runner 判定）。
+// scriptExts lists explicit script extensions (an extensionless name works too; the runner decides).
 var scriptExts = map[string]bool{
 	".py": true, ".pyw": true, ".sh": true, ".bash": true, ".zsh": true,
 	".js": true, ".mjs": true, ".cjs": true, ".pl": true, ".pm": true,
 	".rb": true, ".php": true, ".ps1": true, ".lua": true,
 }
 
-// ExtractScriptPath 从 Bash 命令里提取被执行的本地脚本路径。
-// 匹配形态：`python3 x.py`、`bash ./x.sh`、`python3 -u dir/x.py args…`、
-// `node --flag x.js`。返回空串表示命令不以脚本文件方式执行。
+// ExtractScriptPath pulls the local script path being executed out of a Bash command.
+// Matches forms such as `python3 x.py`, `bash ./x.sh`, `python3 -u dir/x.py args…` and
+// `node --flag x.js`. An empty result means the command does not run a script file.
 func ExtractScriptPath(command string) string {
 	fields := splitFields(command)
 	if len(fields) < 2 {
 		return ""
 	}
-	// 剥掉 env / sudo 前缀
+	// strip env / sudo prefixes
 	i := 0
 	for i < len(fields) && (fields[i] == "env" || fields[i] == "sudo") {
 		i++
-		// env 可能带 VAR=val
+		// env may carry VAR=val
 		for i < len(fields) && strings.Contains(fields[i], "=") && !strings.HasPrefix(fields[i], "-") {
 			i++
 		}
@@ -54,7 +55,7 @@ func ExtractScriptPath(command string) string {
 	if i >= len(fields) || !scriptRunners[filepath.Base(fields[i])] {
 		return ""
 	}
-	// runner 之后的第一个非 flag 参数即脚本；-c/-m 的取值（内联代码/模块名）跳过
+	// the first non-flag argument after the runner is the script; -c/-m values (inline code, module names) are skipped
 	skipNext := false
 	for j := i + 1; j < len(fields); j++ {
 		f := fields[j]
@@ -63,25 +64,26 @@ func ExtractScriptPath(command string) string {
 			continue
 		}
 		if f == "-c" || f == "-m" || f == "-W" {
-			skipNext = true // 这些 flag 的下一个参数是代码/模块名，不是文件
+			skipNext = true // these flags take code/module names next, not files
 			continue
 		}
 		if strings.HasPrefix(f, "-") {
 			continue
 		}
 		if strings.Contains(f, "=") && !strings.Contains(f, "/") {
-			continue // 仍可能是 env 风格 KEY=VAL
+			continue // may still be an env-style KEY=VAL
 		}
 		if !looksLikeScript(filepath.Base(fields[i]), f) {
-			continue // 数字/裸词等不像脚本的参数（如 python3 -m http.server 8000 的端口）
+			continue // numbers and bare words that do not look like scripts (e.g. the port in python3 -m http.server 8000)
 		}
 		return f
 	}
 	return ""
 }
 
-// looksLikeScript 参数像不像被执行的脚本文件：有脚本扩展名直接认；无扩展名时
-// shell 系可跑裸名（bash runme），解释器系（python/node…）须带路径分隔符。
+// looksLikeScript judges whether an argument looks like a script file being run: a script
+// extension is accepted outright; without one, shell-family runners accept a bare name (bash runme)
+// while interpreter-family runners (python/node…) require a path separator.
 func looksLikeScript(runner, f string) bool {
 	if f == "" || isAllDigits(f) {
 		return false
@@ -91,13 +93,13 @@ func looksLikeScript(runner, f string) bool {
 	}
 	switch runner {
 	case "bash", "sh", "zsh", "dash":
-		return !strings.Contains(f, "://") // 裸名/路径都认；URL 不认
+		return !strings.Contains(f, "://") // bare names and paths pass; URLs do not
 	}
 	return strings.Contains(f, "/")
 }
 
-// AttachLocalScript 为 Bash 调用附带脚本源码（工作目录内才读；越界记 ReadError）。
-// 返回的 ref 恒非 nil（读不到也有 ReadError 说明），供裁判按信息不足处理。
+// AttachLocalScript attaches script source to a Bash call (read only inside the working directory; out-of-bounds sets ReadError).
+// The returned ref is never nil (an unreadable script carries a ReadError), so the reviewer can treat it as insufficient information.
 func AttachLocalScript(in *ReviewInput, arguments json.RawMessage) {
 	if in == nil || in.Tool != "Bash" {
 		return
@@ -114,11 +116,11 @@ func AttachLocalScript(in *ReviewInput, arguments json.RawMessage) {
 	}
 	ref := &LocalScriptRef{Path: raw}
 
-	// 解析绝对路径（相对 working_directory）
+	// resolve the absolute path (relative to working_directory)
 	p := raw
 	if !filepath.IsAbs(p) {
 		if in.WorkingDir == "" {
-			ref.ReadError = "相对路径且无 working_directory，无法读取"
+			ref.ReadError = "relative path with no working_directory; cannot read"
 			in.LocalScript = ref
 			return
 		}
@@ -126,35 +128,35 @@ func AttachLocalScript(in *ReviewInput, arguments json.RawMessage) {
 	}
 	abs, err := filepath.Abs(p)
 	if err != nil {
-		ref.ReadError = "路径解析失败"
+		ref.ReadError = "path resolution failed"
 		in.LocalScript = ref
 		return
 	}
-	// 越界防护：只读工作目录子树（防审查通道变任意文件读取口）
+	// containment: read only the working-directory subtree (stops the review channel becoming an arbitrary-file-read)
 	if in.WorkingDir != "" {
 		wdAbs, werr := filepath.Abs(in.WorkingDir)
 		if werr == nil && !strings.HasPrefix(abs+string(filepath.Separator), wdAbs+string(filepath.Separator)) && abs != wdAbs {
-			ref.ReadError = "脚本路径不在任务工作目录内，不附带内容（防审查通道读取任意文件）"
+			ref.ReadError = "script path is outside the task working directory; content not attached (prevents arbitrary file reads through the review channel)"
 			in.LocalScript = ref
 			return
 		}
 	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
-		ref.ReadError = "读取失败: " + err.Error()
+		ref.ReadError = "read failed: " + err.Error()
 		in.LocalScript = ref
 		return
 	}
 	if len(data) > scriptTotalCap {
-		data = nil // 超大脚本不附带（可能是数据文件被误判）
-		ref.ReadError = fmt.Sprintf("脚本超过 %d 字节，不附带（疑似数据文件或误判）", scriptTotalCap)
+		data = nil // an oversized script is not attached (a data file may have been misjudged)
+		ref.ReadError = fmt.Sprintf("script exceeds %d bytes; not attached (likely a data file or a misjudgement)", scriptTotalCap)
 		in.LocalScript = ref
 		return
 	}
 	if len(data) > scriptHeadLimit+scriptTailLimit {
 		head := data[:scriptHeadLimit]
 		tail := data[len(data)-scriptTailLimit:]
-		ref.Content = string(head) + "\n……[中略 " + fmt.Sprint(len(data)-scriptHeadLimit-scriptTailLimit) + " 字节]……\n" + string(tail)
+		ref.Content = string(head) + "\n……[omitted " + fmt.Sprint(len(data)-scriptHeadLimit-scriptTailLimit) + " bytes]……\n" + string(tail)
 		ref.Truncated = true
 	} else {
 		ref.Content = string(data)
@@ -162,7 +164,7 @@ func AttachLocalScript(in *ReviewInput, arguments json.RawMessage) {
 	in.LocalScript = ref
 }
 
-// splitFields 简易命令分词（引号包裹作为一个字段；不展开通配/变量）。
+// splitFields is simple command tokenising (quoted spans become one field; no glob or variable expansion).
 func splitFields(s string) []string {
 	var out []string
 	var cur strings.Builder

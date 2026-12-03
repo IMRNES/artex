@@ -1,7 +1,8 @@
 package server
 
-// truncateStr 按 rune 截断字符串到 max 长度（原实现曾放在 server/carriers.go，
-// 三端载体模块下线后迁到这里，pocs 验证输出仍依赖）。
+// truncateStr truncates a string to max runes (the implementation used to live in
+// server/carriers.go; it moved here when the three-carrier module was retired, and POC
+// validation output still depends on it).
 func truncateStr(s string, max int) string {
 	r := []rune(s)
 	if len(r) <= max {

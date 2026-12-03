@@ -1,14 +1,16 @@
 package server
 
-// netexit.go — 测试网络出口（内网/互联网分线路由）：
-//   网线直连内网测试入口时，Linux 路由表已让所有工具可达内网（direct 出口零配置）；
-//   平台不在内网时，可配 socks5/http 代理出口。每条出口可绑定网段规则——平台原生
-//   工具（端口扫描/目录扫描/指纹/Webshell）按「目标 IP 匹配网段 → 选出口」发包，
-//   与 agent Bash 的全局代理（HTTP_PROXY/ALL_PROXY）互补。
+// netexit.go — test network egress (split routing between intranet and internet):
+//   When a cable is plugged directly into the intranet test entry point, the Linux routing table
+//   already makes every tool reach the intranet (the direct exit needs no configuration); when the
+//   platform is not on the intranet, socks5/http proxy exits can be configured. Each exit can be
+//   bound to CIDR rules — platform-native tools (port scan / directory scan / fingerprint /
+//   Webshell) pick an exit by "match the target IP against the CIDRs", complementing the global
+//   proxy of the agent Bash (HTTP_PROXY/ALL_PROXY).
 //
-//   GET  /api/network/exits        出口+规则配置
-//   PUT  /api/network/exits        保存（校验 CIDR/代理 URL）
-//   POST /api/network/check        连通自检：对出口经其自身路径探测样例目标
+//   GET  /api/network/exits        exit + rule configuration
+//   PUT  /api/network/exits        save (validates CIDR / proxy URL)
+//   POST /api/network/check        connectivity self-check: probe a sample target from an exit over its own path
 
 import (
 	"context"
@@ -24,35 +26,37 @@ import (
 	"golang.org/x/net/proxy"
 )
 
-// insecureTLSConf 渗透目标常见自签证书的宽容 TLS 配置。
+// insecureTLSConf is a lenient TLS config for the self-signed certificates common on pentest targets.
 func insecureTLSConf() *tls.Config {
 	return &tls.Config{InsecureSkipVerify: true} //nolint:gosec
 }
 
-// NetExit 一个网络出口。Type: direct（本机直连，走系统路由——网线接内网口即通）/
-// socks5 / http（代理地址，Addr 形如 socks5://10.0.0.1:1080 或 http://user:pass@ip:port）。
+// NetExit is one network exit. Type: direct (local direct connection via the system routing
+// table — plugging the cable into the intranet port is enough) / socks5 / http (proxy address;
+// Addr looks like socks5://10.0.0.1:1080 or http://user:pass@ip:port).
 type NetExit struct {
 	Name string `json:"name"`
 	Type string `json:"type"` // direct | socks5 | http
-	Addr string `json:"addr"` // direct 留空；proxy 填完整 URL
+	Addr string `json:"addr"` // empty for direct; full URL for a proxy
 	Note string `json:"note"`
-	// ProbeHost/ProbePort 该出口的自检目标（独立保存；空 = direct 探公网 DNS，
-	// 代理出口探平台出口侧的连通性）。网线插好后填内网网关验证内网线。
+	// ProbeHost/ProbePort is this exit's self-check target (stored independently; empty = the direct
+	// exit probes public DNS, a proxy exit probes reachability from the platform's egress side).
+	// Once the cable is plugged in, fill in the intranet gateway to verify the intranet line.
 	ProbeHost string `json:"probe_host,omitempty"`
 	ProbePort int    `json:"probe_port,omitempty"`
 }
 
-// NetRoute 网段 → 出口。有序匹配：命中即用；都没中用默认出口（DefaultExit）。
+// NetRoute maps a CIDR to an exit. Ordered match: the first hit wins; if none match, the default exit (DefaultExit) is used.
 type NetRoute struct {
-	CIDR     string `json:"cidr"`      // 如 192.168.0.0/16
-	ExitName string `json:"exit_name"` // 对应 NetExit.Name
+	CIDR     string `json:"cidr"`      // e.g. 192.168.0.0/16
+	ExitName string `json:"exit_name"` // refers to NetExit.Name
 }
 
-// NetExitConfig 配置整体（settings KV，key=network_exits）。
+// NetExitConfig is the whole configuration (settings KV, key=network_exits).
 type NetExitConfig struct {
 	Exits       []NetExit  `json:"exits"`
 	Routes      []NetRoute `json:"routes"`
-	DefaultExit string     `json:"default_exit"` // 兜底出口名（一般=互联网出口）
+	DefaultExit string     `json:"default_exit"` // fallback exit name (usually the internet exit)
 }
 
 const netExitSettingKey = "network_exits"
@@ -60,19 +64,19 @@ const netExitSettingKey = "network_exits"
 func defaultNetExitConfig() NetExitConfig {
 	return NetExitConfig{
 		Exits: []NetExit{
-			{Name: "互联网", Type: "direct", Note: "默认出口：本机系统路由直连"},
-			{Name: "内网测试", Type: "direct", Note: "网线接内网测试入口后即通；平台不在内网时改为 socks5/http 代理"},
+			{Name: "Internet", Type: "direct", Note: "Default exit: direct connection via the local system routing table"},
+			{Name: "Intranet Test", Type: "direct", Note: "Works as soon as the cable is plugged into the intranet test entry point; switch to a socks5/http proxy when the platform is not on the intranet"},
 		},
 		Routes: []NetRoute{
-			{CIDR: "192.168.0.0/16", ExitName: "内网测试"},
-			{CIDR: "10.0.0.0/8", ExitName: "内网测试"},
-			{CIDR: "172.16.0.0/12", ExitName: "内网测试"},
+			{CIDR: "192.168.0.0/16", ExitName: "Intranet Test"},
+			{CIDR: "10.0.0.0/8", ExitName: "Intranet Test"},
+			{CIDR: "172.16.0.0/12", ExitName: "Intranet Test"},
 		},
-		DefaultExit: "互联网",
+		DefaultExit: "Internet",
 	}
 }
 
-// netExitConfig 读取（带 5s 缓存：扫描每个 host 都要查）。
+// netExitConfig reads the config (with a 5s cache: every scanned host looks it up).
 func (s *Server) netExitConfig() NetExitConfig {
 	s.netExitMu.Lock()
 	defer s.netExitMu.Unlock()
@@ -96,7 +100,7 @@ func (s *Server) invalidateNetExitCache() {
 	s.netExitMu.Unlock()
 }
 
-// findExit 按名取出口；找不到返回 nil。
+// findExit returns an exit by name; nil when not found.
 func (c NetExitConfig) findExit(name string) *NetExit {
 	for i := range c.Exits {
 		if c.Exits[i].Name == name {
@@ -106,15 +110,15 @@ func (c NetExitConfig) findExit(name string) *NetExit {
 	return nil
 }
 
-// validate 校验配置：CIDR 合法、路由出口存在、代理 URL 合法、默认出口存在。
+// validate checks the config: valid CIDRs, existing route exits, valid proxy URLs, existing default exit.
 func (c NetExitConfig) validate() error {
 	seen := map[string]bool{}
 	for _, e := range c.Exits {
 		if e.Name == "" {
-			return fmt.Errorf("出口名称不能为空")
+			return fmt.Errorf("exit name must not be empty")
 		}
 		if seen[e.Name] {
-			return fmt.Errorf("出口名称重复：%s", e.Name)
+			return fmt.Errorf("duplicate exit name: %s", e.Name)
 		}
 		seen[e.Name] = true
 		switch e.Type {
@@ -122,27 +126,27 @@ func (c NetExitConfig) validate() error {
 		case "socks5", "http", "https":
 			u, err := url.Parse(e.Addr)
 			if err != nil || u.Host == "" {
-				return fmt.Errorf("出口 %s 的代理地址不合法：%q", e.Name, e.Addr)
+				return fmt.Errorf("invalid proxy address for exit %s: %q", e.Name, e.Addr)
 			}
 		default:
-			return fmt.Errorf("出口 %s 类型必须是 direct/socks5/http", e.Name)
+			return fmt.Errorf("exit %s type must be direct/socks5/http", e.Name)
 		}
 	}
 	for _, r := range c.Routes {
 		if _, _, err := net.ParseCIDR(r.CIDR); err != nil {
-			return fmt.Errorf("网段不合法：%s", r.CIDR)
+			return fmt.Errorf("invalid CIDR: %s", r.CIDR)
 		}
 		if !seen[r.ExitName] {
-			return fmt.Errorf("网段 %s 指向的出口 %q 不存在", r.CIDR, r.ExitName)
+			return fmt.Errorf("CIDR %s references a nonexistent exit %q", r.CIDR, r.ExitName)
 		}
 	}
 	if c.DefaultExit != "" && !seen[c.DefaultExit] {
-		return fmt.Errorf("默认出口 %q 不存在", c.DefaultExit)
+		return fmt.Errorf("default exit %q does not exist", c.DefaultExit)
 	}
 	return nil
 }
 
-// MatchExit 按目标 host（IP 或域名）选出口。域名不匹配网段 → 默认出口。
+// MatchExit picks an exit for the target host (IP or domain name). A domain that matches no CIDR goes to the default exit.
 func (s *Server) MatchExit(host string) *NetExit {
 	cfg := s.netExitConfig()
 	if ip := net.ParseIP(host); ip != nil {
@@ -160,8 +164,8 @@ func (s *Server) MatchExit(host string) *NetExit {
 	return &NetExit{Name: "direct", Type: "direct"}
 }
 
-// ExitHTTPClient 按出口构造 HTTP 客户端（direct=系统路由直连；socks5/http=经代理）。
-// 调用方自行叠加 Timeout/InsecureSkipVerify。
+// ExitHTTPClient builds an HTTP client for an exit (direct = via the system routing table;
+// socks5/http = through the proxy). Callers layer Timeout/InsecureSkipVerify on top themselves.
 func ExitHTTPClient(e *NetExit, timeout time.Duration, insecureTLS bool) *http.Client {
 	tr := &http.Transport{}
 	if insecureTLS {
@@ -176,9 +180,10 @@ func ExitHTTPClient(e *NetExit, timeout time.Duration, insecureTLS bool) *http.C
 	return &http.Client{Timeout: timeout, Transport: tr}
 }
 
-// ExitDialContext 按出口返回 TCP 拨号函数（端口扫描用）。
-// direct → 系统路由（网线内网口即通）；socks5 → SOCKS5 拨号；http 代理不支持
-// 任意 TCP 拨号（仅 CONNECT），返回明确错误让扫描层提示改 socks5。
+// ExitDialContext returns a TCP dial function for an exit (used by port scans).
+// direct → system routing (works once the cable is in the intranet port); socks5 → SOCKS5 dialing;
+// an http proxy does not support arbitrary TCP dialing (CONNECT only), so it returns an explicit
+// error telling the scan layer to switch to socks5.
 func ExitDialContext(ctx context.Context, e *NetExit, timeout time.Duration) (func(ctx context.Context, network, addr string) (net.Conn, error), error) {
 	if e == nil || e.Type == "direct" {
 		d := &net.Dialer{Timeout: timeout}
@@ -187,7 +192,7 @@ func ExitDialContext(ctx context.Context, e *NetExit, timeout time.Duration) (fu
 	if e.Type == "socks5" {
 		u, err := url.Parse(e.Addr)
 		if err != nil || u.Host == "" {
-			return nil, fmt.Errorf("socks5 出口地址不合法")
+			return nil, fmt.Errorf("invalid socks5 exit address")
 		}
 		var auth *proxy.Auth
 		if u.User != nil {
@@ -205,11 +210,11 @@ func ExitDialContext(ctx context.Context, e *NetExit, timeout time.Duration) (fu
 			return d.Dial(network, addr)
 		}, nil
 	}
-	return nil, fmt.Errorf("出口 %s 是 http 代理：不支持端口扫描的任意 TCP 拨号，请为该网段配 socks5 出口或 direct", e.Name)
+	return nil, fmt.Errorf("exit %s is an http proxy: arbitrary TCP dialing for port scans is unsupported, configure a socks5 exit or direct for this CIDR", e.Name)
 }
 
-// exitProxyFor 目标 URL 应走的出口代理地址（direct 出口返回空串=直连）。
-// 供 webshell API / agent 注入回调统一使用。
+// exitProxyFor is the exit proxy address the target URL should use (the direct exit returns an
+// empty string = no proxy). Shared by the webshell API / agent injection callbacks.
 func (s *Server) exitProxyFor(targetURL string) string {
 	host := targetURL
 	if u, err := url.Parse(targetURL); err == nil && u.Host != "" {
@@ -247,8 +252,8 @@ func (s *Server) netExitsSet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": cfg})
 }
 
-// netExitCheck 连通自检：POST {exit_name, probe_host, probe_port}
-//   direct → 本机直连 TCP 探测；socks5/http → 经代理 TCP（socks5）或 HTTP GET（http）。
+// netExitCheck connectivity self-check: POST {exit_name, probe_host, probe_port}
+//   direct → local direct TCP probe; socks5/http → TCP through the proxy (socks5) or HTTP GET (http).
 func (s *Server) netExitCheck(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		ExitName  string `json:"exit_name"`
@@ -262,15 +267,15 @@ func (s *Server) netExitCheck(w http.ResponseWriter, r *http.Request) {
 	cfg := s.netExitConfig()
 	e := cfg.findExit(b.ExitName)
 	if e == nil {
-		writeErr(w, 404, "出口不存在")
+		writeErr(w, 404, "exit not found")
 		return
 	}
 	if b.ProbeHost == "" {
-		b.ProbeHost = e.ProbeHost // 出口保存的独立自检目标优先
+		b.ProbeHost = e.ProbeHost // the exit's own saved self-check target takes priority
 		b.ProbePort = e.ProbePort
 	}
 	if b.ProbeHost == "" {
-		b.ProbeHost = "223.5.5.5" // 兜底：公网 DNS TCP
+		b.ProbeHost = "223.5.5.5" // fallback: public DNS over TCP
 		if b.ProbePort == 0 {
 			b.ProbePort = 53
 		}
@@ -282,16 +287,16 @@ func (s *Server) netExitCheck(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 
 	if e.Type == "http" || e.Type == "https" {
-		// HTTP 代理：经代理 GET http://probe（80 端口）验证链路
+		// HTTP proxy: verify the path with a GET http://probe (port 80) through the proxy
 		client := ExitHTTPClient(e, 8*time.Second, true)
 		req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, "http://"+addr+"/", nil)
 		resp, err := client.Do(req)
 		if err != nil {
-			writeJSON(w, 200, map[string]any{"data": map[string]any{"ok": false, "error": "经代理探测失败: " + err.Error(), "ms": time.Since(start).Milliseconds()}})
+			writeJSON(w, 200, map[string]any{"data": map[string]any{"ok": false, "error": "probe through proxy failed: " + err.Error(), "ms": time.Since(start).Milliseconds()}})
 			return
 		}
 		resp.Body.Close()
-		writeJSON(w, 200, map[string]any{"data": map[string]any{"ok": true, "detail": fmt.Sprintf("经代理连通 %s（HTTP %d）", addr, resp.StatusCode), "ms": time.Since(start).Milliseconds()}})
+		writeJSON(w, 200, map[string]any{"data": map[string]any{"ok": true, "detail": fmt.Sprintf("reachable through proxy: %s (HTTP %d)", addr, resp.StatusCode), "ms": time.Since(start).Milliseconds()}})
 		return
 	}
 
@@ -302,17 +307,17 @@ func (s *Server) netExitCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	conn, err := dial(r.Context(), "tcp", addr)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"data": map[string]any{"ok": false, "error": "探测 " + addr + " 失败: " + err.Error(), "ms": time.Since(start).Milliseconds()}})
+		writeJSON(w, 200, map[string]any{"data": map[string]any{"ok": false, "error": "probe of " + addr + " failed: " + err.Error(), "ms": time.Since(start).Milliseconds()}})
 		return
 	}
 	conn.Close()
 	writeJSON(w, 200, map[string]any{"data": map[string]any{
-		"ok": true, "detail": fmt.Sprintf("出口 %s（%s）连通 %s，耗时 %dms", e.Name, e.Type, addr, time.Since(start).Milliseconds()),
+		"ok": true, "detail": fmt.Sprintf("exit %s (%s) reached %s in %dms", e.Name, e.Type, addr, time.Since(start).Milliseconds()),
 		"ms": time.Since(start).Milliseconds(),
 	}})
 }
 
-// sortedExitNames 供 UI 下拉。
+// sortedExitNames feeds the UI dropdown.
 func (c NetExitConfig) sortedExitNames() []string {
 	names := make([]string, 0, len(c.Exits))
 	for _, e := range c.Exits {

@@ -1,8 +1,9 @@
 package server
 
-// webshell_targets.go — Webshell 目标管理（参考 morelian 默连的目标列表/批量测活）：
-// 保存连接配置（分组/URL/密码/编码器/脚本类型/附加头），REST CRUD + 并发存活检测。
-// 密码/头只存服务端库；会话操作走 webshell_exec API 现场建连。
+// webshell_targets.go — Webshell target management (modelled on morelian's target list / batch
+// liveness check): stores connection config (group/URL/password/encoder/script type/extra headers),
+// REST CRUD + concurrent liveness detection. Password/headers live only in the server DB; session
+// operations connect on demand through the webshell_exec API.
 
 import (
 	"database/sql"
@@ -43,7 +44,7 @@ func (s *Server) wsTargetsList(w http.ResponseWriter, r *http.Request) {
 		Group       string `json:"group"`
 		Name        string `json:"name"`
 		URL         string `json:"url"`
-		HasPassword bool   `json:"has_password"` // 1949：列表不再回显密码明文（前端展示与执行均走 target_id）
+		HasPassword bool   `json:"has_password"` // 1949: the list no longer echoes the password in plaintext (the UI displays and executes via target_id)
 		Encoder     string `json:"encoder"`
 		ScriptType  string `json:"script_type"`
 		Note        string `json:"note"`
@@ -73,7 +74,7 @@ func (s *Server) wsTargetsList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": out})
 }
 
-// POST /api/tools/webshell/targets — 新建/更新（id>0 为更新）。
+// POST /api/tools/webshell/targets — create/update (id>0 means update).
 func (s *Server) wsTargetsSave(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		ID         int64  `json:"id"`
@@ -93,7 +94,7 @@ func (s *Server) wsTargetsSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(b.URL) == "" {
-		writeErr(w, 400, "url 必填")
+		writeErr(w, 400, "url is required")
 		return
 	}
 	if b.Group == "" {
@@ -106,34 +107,35 @@ func (s *Server) wsTargetsSave(w http.ResponseWriter, r *http.Request) {
 		b.ScriptType = "php"
 	}
 	if b.Headers != "" && !json.Valid([]byte(b.Headers)) {
-		writeErr(w, 400, "headers 需为 JSON 对象")
+		writeErr(w, 400, "headers must be a JSON object")
 		return
 	}
-	// 载荷形态要先校验再落库：存进去一个前端下拉里没有、后端也执行不了的值，
-	// 只会在真正连 shell 时才暴露，排查成本高。
+	// Validate the payload shape before persisting: storing a value that is absent from the UI
+	// dropdown and that the backend cannot execute only surfaces when actually connecting to the
+	// shell, which is expensive to diagnose.
 	if b.Carrier == "java" {
 		if b.ScriptType != "jsp" && b.ScriptType != "jspx" {
-			writeErr(w, 400, "Java 载体只支持 jsp/jspx 目标")
+			writeErr(w, 400, "the Java carrier only supports jsp/jspx targets")
 			return
 		}
 	} else if b.Carrier != "" && b.Carrier != "script" {
-		writeErr(w, 400, "未知 carrier: "+b.Carrier+"（可选空/script/java）")
+		writeErr(w, 400, "unknown carrier: "+b.Carrier+" (valid: empty/script/java)")
 		return
 	}
 	if d, derr := webshell.GetDisguise(b.Disguise); derr != nil {
 		writeErr(w, 400, derr.Error())
 		return
 	} else if d == nil {
-		b.Disguise = "" // none/off/空 统一归一成「不伪装」
+		b.Disguise = "" // none/off/empty all normalize to "no disguise"
 	}
 	if b.Carrier == "script" {
-		b.Carrier = "" // 归一化：空串即默认脚本载体
+		b.Carrier = "" // normalize: an empty string is the default script carrier
 	}
 	if b.ID > 0 {
-		// 密码留空 = 保持原密码（前端编辑表单不再回显密码，见列表脱敏）。
+		// An empty password = keep the existing one (the edit form no longer echoes it; see the redacted list).
 		var pwArg any
 		if strings.TrimSpace(b.Password) != "" {
-			pwArg = s.wsEncryptPassword(b.Password) // nil = SQL NULL = 保持原值
+			pwArg = s.wsEncryptPassword(b.Password) // nil = SQL NULL = keep the existing value
 		}
 		_, err := s.m.PG().Exec(`UPDATE webshell_targets SET group_name=$2,name=$3,url=$4,
 			password=CASE WHEN $5::text IS NULL THEN password ELSE $5 END,
@@ -171,7 +173,7 @@ func (s *Server) wsTargetsDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// POST /api/tools/webshell/targets/check — 批量存活检测（body {ids?:[]} 空=全部）。
+// POST /api/tools/webshell/targets/check — batch liveness check (body {ids?:[]}; empty = all).
 func (s *Server) wsTargetsCheck(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		IDs []int64 `json:"ids"`

@@ -1,14 +1,20 @@
 package server
 
-// gate.go — 隐身入口（移植自哨兵 gate.ts，MIT）：控制台一旦暴露公网/大网，测绘
-// 引擎（FOFA 等）抓取首页就能指纹入库。gate 的职责不是鉴权（那是 JWT 的事），
-// 而是让陌生人「不知道这里有个控制台」：
-//   - 启用后，除 /api/health 外，无有效 cookie 的一切请求（含登录页/API/SSE）
-//     一律返回裸 404——无重定向、无登录页、无指纹；
-//   - 每次启用生成随机 token（或操作员指定），访问 /<token> 种下 HMAC cookie
-//     并跳转 /，之后一切正常；
-//   - cookie 是 token 的 HMAC（域分隔），服务器零状态；轮换 token 即全量失效。
-// 默认关闭（内网部署无此威胁）；设置页开关/查看/轮换 token。
+// gate.go — stealth entry point (ported from the sentinel gate.ts, MIT): once the
+// console is exposed to the public internet or a large network, reconnaissance engines
+// (FOFA and the like) fingerprint it simply by fetching the home page. gate's job is
+// not authentication (that is JWT's job) but to keep strangers from knowing a console
+// is here at all:
+//   - Once enabled, every request without a valid cookie (login page / API / SSE
+//     included) returns a bare 404 except /api/health — no redirect, no login page,
+//     no fingerprint;
+//   - Each activation generates a random token (or the operator supplies one);
+//     visiting /<token> plants the HMAC cookie and redirects to /, after which
+//     everything works normally;
+//   - The cookie is an HMAC of the token (domain-separated), so the server is
+//     stateless; rotating the token invalidates all of them at once.
+// Off by default (an internal deployment has no such threat); the settings page
+// toggles, views and rotates the token.
 
 import (
 	"time"
@@ -19,6 +25,7 @@ import (
 	"encoding/hex"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"strings"
 )
@@ -26,12 +33,12 @@ import (
 const (
 	gateCookieName = "artex-gate"
 	gateHMACLabel  = "artex-gate-v1"
-	gateTokenLen   = 12 // 72 bits，URL 安全字符
+	gateTokenLen   = 12 // 72 bits of URL-safe characters
 )
 
-// gateEnabled / gateToken 存 settings；enabled 默认 false。
+// gateEnabled / gateToken live in settings; enabled defaults to false.
 func (s *Server) gateConfig() (enabled bool, token string) {
-	// 5s 缓存：gate 中间件对每个请求都会读，不能次次打 DB（审计修复：每请求 2 次 DB 读）。
+	// 5s cache: the gate middleware reads this on every request, so it must not hit the DB each time (audit fix: 2 DB reads per request).
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
 	if time.Since(s.gateCacheAt) < 5*time.Second {
@@ -50,7 +57,7 @@ func (s *Server) gateConfig() (enabled bool, token string) {
 	return enabled, token
 }
 
-// invalidateGateCache 供开关/轮换后立即生效（否则最多等 5s）。
+// invalidateGateCache makes toggles/rotations take effect immediately (otherwise wait up to 5s).
 func (s *Server) invalidateGateCache() {
 	s.gateMu.Lock()
 	s.gateCacheAt = time.Time{}
@@ -95,8 +102,8 @@ func newGateToken() string {
 	return string(b)
 }
 
-// gateCookieValue: HMAC-SHA256(serverKey, label|token) 的 hex。
-// cookie 不携带 token 本身；轮换 token 后旧 cookie 全部失效。
+// gateCookieValue: hex of HMAC-SHA256(serverKey, label|token).
+// The cookie does not carry the token itself; after rotation all old cookies become invalid.
 func (s *Server) gateCookieValue(token string) string {
 	mac := hmac.New(sha256.New, s.jwtKey)
 	mac.Write([]byte(gateHMACLabel + "|" + token))
@@ -112,14 +119,16 @@ func (s *Server) gateCookieValid(r *http.Request, token string) bool {
 	return subtle.ConstantTimeCompare([]byte(c.Value), []byte(want)) == 1
 }
 
-// gateMiddleware 包装整个 root handler。见文件头注释的语义。
+// gateMiddleware wraps the whole root handler. See the file header comment for the semantics.
 func (s *Server) gateMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 安全响应头（黑盒自审补齐，最外层覆盖静态/API/gate 全部响应）：
-		// XCTO 防 MIME 嗅探 / Referrer-Policy 防 token 经 Referrer 外送。
-		// XFO 不能全局 DENY——/function/c2 顶栏 iframe 内嵌同源 Classic 控制台
-		// （/api/tools/c2/classic/page），会直接拒绝加载。改用 CSP
-		// frame-ancestors：仅同源可嵌，外部站点仍无法 iframe 本平台。
+		// Security response headers (added by the black-box self-audit; the outermost
+		// layer covers static/API/gate responses alike):
+		// XCTO stops MIME sniffing / Referrer-Policy stops the token leaking via Referer.
+		// XFO cannot be a global DENY — the /function/c2 top bar embeds the same-origin
+		// Classic console in an iframe (/api/tools/c2/classic/page), which would be
+		// refused outright. Use CSP frame-ancestors instead: only same-origin may embed,
+		// and external sites still cannot iframe this platform.
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
@@ -133,7 +142,11 @@ func (s *Server) gateMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// 入口路径：种 cookie 后跳转。常量时间比较（与 cookie 校验同标准）防逐字符探测。
+		if s.gateInternalRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// Entry path: plant the cookie then redirect. Constant-time comparison (same standard as cookie validation) prevents character-by-character probing.
 		if subtle.ConstantTimeCompare([]byte(strings.Trim(r.URL.Path, "/")), []byte(token)) == 1 {
 			http.SetCookie(w, &http.Cookie{
 				Name:     gateCookieName,
@@ -146,12 +159,12 @@ func (s *Server) gateMiddleware(next http.Handler) http.Handler {
 			http.Redirect(w, r, "/", http.StatusFound)
 			return
 		}
-		// 其余一律裸 404：不带登录页、不带重定向、不带 Server 头指纹。
+		// Everything else gets a bare 404: no login page, no redirect, no Server header fingerprint.
 		http.NotFound(w, r)
 	})
 }
 
-// ---------- HTTP（这些路由本身在 gate 后面：能调到它们说明已过 gate 或 gate 关闭） ----------
+// ---------- HTTP (these routes sit behind gate: reaching them means gate was passed or is off) ----------
 
 func (s *Server) registerGateRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/gate", s.gateGet)
@@ -169,7 +182,7 @@ func (s *Server) gateSet(w http.ResponseWriter, r *http.Request) {
 		Rotate  bool  `json:"rotate"`
 	}
 	if err := decode(w, r, &body); err != nil {
-		writeErr(w, 400, "请求体无效")
+		writeErr(w, 400, "invalid request body")
 		return
 	}
 	enabled, token := s.gateConfig()
@@ -182,7 +195,7 @@ func (s *Server) gateSet(w http.ResponseWriter, r *http.Request) {
 		}
 		token = t
 		enabled = true
-		log.Printf("[gate] token 已轮换（旧 cookie 全部失效）")
+		log.Printf("[gate] token rotated (all old cookies are now invalid)")
 	case body.Enabled != nil:
 		t, err := s.setGateEnabled(*body.Enabled)
 		if err != nil {
@@ -191,11 +204,39 @@ func (s *Server) gateSet(w http.ResponseWriter, r *http.Request) {
 		}
 		enabled, token = *body.Enabled, t
 		if enabled {
-			log.Printf("[gate] 隐身入口已启用")
+			log.Printf("[gate] stealth entry point enabled")
 		} else {
-			log.Printf("[gate] 隐身入口已关闭")
+			log.Printf("[gate] stealth entry point disabled")
 		}
 	}
 	writeJSON(w, 200, map[string]any{"enabled": enabled, "token": token})
 }
 
+
+// gateInternalRequest recognises the local agent's loopback API calls and lets
+// them through. port_scan / dir_scan / fingerprint are implemented by the agent
+// calling the platform toolbox over loopback HTTP; once the gate is on those
+// requests carry no gate cookie and would get a bare 404, surfacing as
+// "scan failed to start: HTTP 404: 404 page not found".
+//
+// The test is deliberately strict: the peer must be loopback, must carry no
+// reverse-proxy/edge header (nginx always writes X-Forwarded-For/X-Real-IP,
+// Cloudflare writes CF-Connecting-IP), and the path must be under the toolbox
+// API prefix. Those endpoints still require the internal bearer token.
+func (s *Server) gateInternalRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	switch host {
+	case "127.0.0.1", "::1", "::ffff:127.0.0.1":
+	default:
+		return false
+	}
+	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "X-Forwarded-Proto"} {
+		if strings.TrimSpace(r.Header.Get(h)) != "" {
+			return false
+		}
+	}
+	return strings.HasPrefix(r.URL.Path, "/api/tools/")
+}

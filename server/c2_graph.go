@@ -1,13 +1,13 @@
 package server
 
-// c2_graph.go — C2 攻击链路图 + AI 驱动（参考 oktos GoalManagement + FORANG 探索图）：
-//   节点=beacon/cmd/asset/cred/lateral/ai_insight，边=executed/discovered/moved/escalated
-//   GET  /api/tools/c2/graph?session_id=     图数据（nodes+edges 树结构）
-//   POST /api/tools/c2/graph/node            添加节点（AI 或手动）
-//   POST /api/tools/c2/graph/edge            添加边
-//   DELETE /api/tools/c2/graph/{session_id}  清图
-//   POST /api/tools/c2/ai                    AI 驱动：自然语言 → 规划 → 执行 → 建节点
-//   GET  /api/tools/c2/ai/suggestions        AI 建议下一步（基于图上下文）
+// c2_graph.go — C2 attack chain graph + AI driving (inspired by oktos GoalManagement + the FORANG exploration graph):
+//   nodes=beacon/cmd/asset/cred/lateral/ai_insight, edges=executed/discovered/moved/escalated
+//   GET  /api/tools/c2/graph?session_id=     graph data (nodes+edges tree structure)
+//   POST /api/tools/c2/graph/node            add a node (AI or manual)
+//   POST /api/tools/c2/graph/edge            add an edge
+//   DELETE /api/tools/c2/graph/{session_id}  clear the graph
+//   POST /api/tools/c2/ai                    AI driving: natural language -> plan -> execute -> create nodes
+//   GET  /api/tools/c2/ai/suggestions        AI suggests the next step (based on graph context)
 
 import (
 	"context"
@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-// ensureC2GraphTables 幂等建表（在 schema.sql 之外兜底）。
+// ensureC2GraphTables creates tables idempotently (a fallback beyond schema.sql).
 func (s *Server) ensureC2GraphTables() {
 	_, _ = s.m.PG().Exec(`CREATE TABLE IF NOT EXISTS c2_graph_nodes (
 		id BIGSERIAL PRIMARY KEY,
@@ -40,28 +40,28 @@ func (s *Server) ensureC2GraphTables() {
 	)`)
 }
 
-// C2GraphNode 图节点。
+// C2GraphNode is a graph node.
 type C2GraphNode struct {
-	ID        int64           `json:"id"`
-	SessionID string          `json:"session_id"`
-	ParentID  *int64          `json:"parent_id"`
-	Type      string          `json:"node_type"`
-	Label     string          `json:"label"`
-	Detail    string          `json:"detail"`
-	Status    string          `json:"status"`
-	CreatedAt string          `json:"created_at"`
-	Children  []*C2GraphNode  `json:"children,omitempty"`
+	ID        int64          `json:"id"`
+	SessionID string         `json:"session_id"`
+	ParentID  *int64         `json:"parent_id"`
+	Type      string         `json:"node_type"`
+	Label     string         `json:"label"`
+	Detail    string         `json:"detail"`
+	Status    string         `json:"status"`
+	CreatedAt string         `json:"created_at"`
+	Children  []*C2GraphNode `json:"children,omitempty"`
 }
 
-// GET /api/tools/c2/graph?session_id= — 图数据（树结构 + 平铺边）。
+// GET /api/tools/c2/graph?session_id= — Graph data (tree structure + flat edges).
 func (s *Server) c2GraphGet(w http.ResponseWriter, r *http.Request) {
 	s.ensureC2GraphTables()
 	sid := r.URL.Query().Get("session_id")
 	if sid == "" {
-		writeErr(w, 400, "session_id 必填")
+		writeErr(w, 400, "session_id is required")
 		return
 	}
-	// 读全部节点
+	// Read all nodes
 	rows, err := s.m.PG().Query(`SELECT id, session_id, parent_id, node_type, label, detail, status, created_at
 		FROM c2_graph_nodes WHERE session_id=$1 ORDER BY id`, sid)
 	if err != nil {
@@ -90,7 +90,7 @@ func (s *Server) c2GraphGet(w http.ResponseWriter, r *http.Request) {
 			roots = append(roots, n)
 		}
 	}
-	// 组装树
+	// Assemble the tree
 	for _, n := range nodeMap {
 		if n.ParentID != nil {
 			if p, ok := nodeMap[*n.ParentID]; ok {
@@ -101,7 +101,7 @@ func (s *Server) c2GraphGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": roots})
 }
 
-// POST /api/tools/c2/graph/node — 添加节点（返回 id）。
+// POST /api/tools/c2/graph/node — Add a node (returns the id).
 func (s *Server) c2GraphNodeAdd(w http.ResponseWriter, r *http.Request) {
 	s.ensureC2GraphTables()
 	var b struct {
@@ -117,7 +117,7 @@ func (s *Server) c2GraphNodeAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b.SessionID == "" {
-		writeErr(w, 400, "session_id 必填")
+		writeErr(w, 400, "session_id is required")
 		return
 	}
 	if b.Type == "" {
@@ -137,7 +137,7 @@ func (s *Server) c2GraphNodeAdd(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"data": map[string]any{"id": id}})
 }
 
-// POST /api/tools/c2/graph/edge — 添加边。
+// POST /api/tools/c2/graph/edge — Add an edge.
 func (s *Server) c2GraphEdgeAdd(w http.ResponseWriter, r *http.Request) {
 	s.ensureC2GraphTables()
 	var b struct {
@@ -162,7 +162,7 @@ func (s *Server) c2GraphEdgeAdd(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// DELETE /api/tools/c2/graph/{session_id} — 清图。
+// DELETE /api/tools/c2/graph/{session_id} — Clear the graph.
 func (s *Server) c2GraphClear(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("session_id")
 	if sid == "" {
@@ -174,41 +174,41 @@ func (s *Server) c2GraphClear(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// ---- AI 驱动 ----
+// ---- AI driving ----
 
-// c2AISystemPrompt AI 驱动 C2 的系统提示词。
-const c2AISystemPrompt = `你是 C2 后渗透 AI 指挥官。根据当前攻击链路图上下文和用户指令，规划下一步行动。
+// c2AISystemPrompt is the system prompt for AI-driven C2.
+const c2AISystemPrompt = `You are a C2 post-exploitation AI commander. Based on the current attack chain graph context and the user instruction, plan the next actions.
 
-规则：
-1. 输出严格的 JSON 数组，每个元素是一条要执行的命令及其图节点信息：
-[{"cmd":"要执行的命令","label":"简短标签","type":"cmd|asset|cred|lateral|ai_insight","reason":"为什么执行这条"}]
-2. 最多 3 条命令（保守执行，不要一次全跑）
-3. 基于已有图节点（避免重复执行同样的侦察）
-4. 标签用中文，命令用英文
-5. 如果用户问的是分析性问题（不是要执行命令），输出空数组 []
+Rules:
+1. Output a strict JSON array, each element being a command to execute plus its graph node info:
+[{"cmd":"command to execute","label":"short label","type":"cmd|asset|cred|lateral|ai_insight","reason":"why this command is executed"}]
+2. At most 3 commands (execute conservatively, do not run everything at once)
+3. Build on existing graph nodes (avoid repeating the same reconnaissance)
+4. Labels in English, commands in English
+5. If the user is asking an analytical question (not requesting command execution), output an empty array []
 
-只输出 JSON，不要代码围栏、不要解释文本。`
+Output JSON only, no code fences and no explanatory text.`
 
-// POST /api/tools/c2/ai — AI 驱动：自然语言指令 → 规划 → 执行 → 建图节点。
+// POST /api/tools/c2/ai — AI driving: natural language instruction -> plan -> execute -> create graph nodes.
 func (s *Server) c2AIDrive(w http.ResponseWriter, r *http.Request) {
 	s.ensureC2GraphTables()
 	var b struct {
-		SessionID string `json:"session_id"`
-		Instruction string `json:"instruction"` // 自然语言指令
+		SessionID   string `json:"session_id"`
+		Instruction string `json:"instruction"` // natural language instruction
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.SessionID == "" || b.Instruction == "" {
-		writeErr(w, 400, "session_id 与 instruction 必填")
+		writeErr(w, 400, "session_id and instruction are required")
 		return
 	}
 
-	// AI 规划（注入知识库经验 + 图上下文）
+	// AI planning (injects knowledge base experience + graph context)
 	plan, err := s.c2AIPlanWithKB(b.SessionID, b.Instruction)
 	if err != nil {
-		writeErr(w, 502, "AI 规划失败: "+err.Error())
+		writeErr(w, 502, "AI planning failed: "+err.Error())
 		return
 	}
 
-	// 3) 执行并建节点
+	// 3) Execute and create nodes
 	type planItem struct {
 		Cmd    string `json:"cmd"`
 		Label  string `json:"label"`
@@ -217,21 +217,21 @@ func (s *Server) c2AIDrive(w http.ResponseWriter, r *http.Request) {
 	}
 	var items []planItem
 	if err := json.Unmarshal([]byte(plan), &items); err != nil {
-		// AI 输出不是 JSON——原样返回（分析性问题）
+		// AI output is not JSON — return it as-is (analytical question)
 		writeJSON(w, 200, map[string]any{"data": map[string]any{"ai_reply": plan, "executed": 0}})
 		return
 	}
 
-	// 找根节点（beacon 节点）或创建
+	// Find the root node (beacon node) or create it
 	rootID := s.c2GetOrCreateRoot(b.SessionID)
 
 	type execResult struct {
-		NodeID  int64  `json:"node_id"`
-		Cmd     string `json:"cmd"`
-		Label   string `json:"label"`
-		Output  string `json:"output"`
-		Reason  string `json:"reason"`
-		OK      bool   `json:"ok"`
+		NodeID int64  `json:"node_id"`
+		Cmd    string `json:"cmd"`
+		Label  string `json:"label"`
+		Output string `json:"output"`
+		Reason string `json:"reason"`
+		OK     bool   `json:"ok"`
 	}
 	results := []execResult{}
 
@@ -239,16 +239,16 @@ func (s *Server) c2AIDrive(w http.ResponseWriter, r *http.Request) {
 		if item.Cmd == "" {
 			continue
 		}
-		// 建节点（pending）
+		// Create the node (pending)
 		var nodeID int64
 		s.m.PG().QueryRow(`INSERT INTO c2_graph_nodes (session_id, parent_id, node_type, label, detail, status)
 			VALUES ($1,$2,$3,$4,'','running') RETURNING id`,
 			b.SessionID, &rootID, item.Type, item.Label).Scan(&nodeID)
 
-		// 执行
+		// Execute
 		output, err := s.c2ExecAndWait(r, b.SessionID, item.Cmd)
 
-		// 更新节点
+		// Update the node
 		status := "done"
 		out := truncateStr(output, 4000)
 		if err != nil {
@@ -260,7 +260,7 @@ func (s *Server) c2AIDrive(w http.ResponseWriter, r *http.Request) {
 
 		results = append(results, execResult{NodeID: nodeID, Cmd: item.Cmd, Label: item.Label, Output: out, Reason: item.Reason, OK: err == nil})
 		s.c2Audit(b.SessionID, "", "ai_exec", fmt.Sprintf("%s → %s", item.Label, item.Cmd))
-		// AI 分析输出 → 自动识别安全问题 → 提交漏洞中台
+		// AI analysis output -> automatically identify security issues -> submit to the vulnerability platform
 		go s.c2AnalyzeAndReport(context.Background(), b.SessionID, "", item.Cmd, out)
 	}
 
@@ -269,16 +269,16 @@ func (s *Server) c2AIDrive(w http.ResponseWriter, r *http.Request) {
 	}})
 }
 
-// c2GraphContext 获取图上下文摘要（已有节点列表，供 AI 决策）。
+// c2GraphContext builds a graph context summary (existing node list, for AI decisions).
 func (s *Server) c2GraphContext(sessionID string) string {
 	rows, err := s.m.PG().Query(`SELECT node_type, label, status, COALESCE(detail,'')
 		FROM c2_graph_nodes WHERE session_id=$1 ORDER BY id DESC LIMIT 20`, sessionID)
 	if err != nil {
-		return "（空图）"
+		return "(empty graph)"
 	}
 	defer rows.Close()
 	var sb strings.Builder
-	sb.WriteString("已有攻击链路节点（最新 20 条）：\n")
+	sb.WriteString("Existing attack chain nodes (latest 20):\n")
 	for rows.Next() {
 		var t, l, st, d string
 		if rows.Scan(&t, &l, &st, &d) == nil {
@@ -286,12 +286,12 @@ func (s *Server) c2GraphContext(sessionID string) string {
 		}
 	}
 	if sb.Len() < 30 {
-		sb.WriteString("（尚无节点——初始阶段）")
+		sb.WriteString("(no nodes yet — initial stage)")
 	}
 	return sb.String()
 }
 
-// c2AIPlan 调 LLM 规划命令。
+// c2AIPlan calls the LLM to plan commands.
 func (s *Server) c2AIPlan(graphCtx, instruction string) (string, error) {
 	profileID := s.reviewerProfileID()
 	if profileID == 0 {
@@ -301,17 +301,15 @@ func (s *Server) c2AIPlan(graphCtx, instruction string) (string, error) {
 	}
 	prov, _, ok := s.providerForProfile(profileID)
 	if !ok {
-		return "", fmt.Errorf("LLM 不可用")
+		return "", fmt.Errorf("LLM unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	userPrompt := fmt.Sprintf("当前图上下文：\n%s\n\n用户指令：%s\n\n请规划要执行的命令：", graphCtx, instruction)
+	userPrompt := fmt.Sprintf("Current graph context:\n%s\n\nUser instruction: %s\n\nPlan the commands to execute:", graphCtx, instruction)
 	return streamCollectText(ctx, prov, c2AISystemPrompt, userPrompt, defaultCollectMaxTokens)
 }
 
-
-
-// c2GetOrCreateRoot 获取或创建 beacon 根节点。
+// c2GetOrCreateRoot gets or creates the beacon root node.
 func (s *Server) c2GetOrCreateRoot(sessionID string) int64 {
 	var id int64
 	err := s.m.PG().QueryRow(`SELECT id FROM c2_graph_nodes WHERE session_id=$1 AND node_type='beacon' LIMIT 1`).Scan(&id)
@@ -319,12 +317,12 @@ func (s *Server) c2GetOrCreateRoot(sessionID string) int64 {
 		return id
 	}
 	s.m.PG().QueryRow(`INSERT INTO c2_graph_nodes (session_id, node_type, label, detail, status)
-		VALUES ($1,'beacon','Beacon 会话','初始接入点','done') RETURNING id`, sessionID).Scan(&id)
+		VALUES ($1,'beacon','Beacon session','initial access point','done') RETURNING id`, sessionID).Scan(&id)
 	return id
 }
 
-// c2GraphAction 手动面板动作入图（exec/插件/采集/定时任务/网络探测）。
-// 此前图只记 AI 自动驾驶路径——手动操作全不进图导致链路图恒空。
+// c2GraphAction records manual panel actions in the graph (exec/plugin/collection/scheduled task/network probe).
+// Previously the graph only recorded AI autopilot paths — manual operations never entered the graph, leaving the chain graph always empty.
 func (s *Server) c2GraphAction(sessionID, action, label, output string, ok bool) {
 	rootID := s.c2GetOrCreateRoot(sessionID)
 	status := "done"
@@ -336,19 +334,19 @@ func (s *Server) c2GraphAction(sessionID, action, label, output string, ok bool)
 		sessionID, rootID, action, truncateStr(label, 120), truncateStr(output, 4000), status)
 }
 
-// GET /api/tools/c2/ai/suggestions?session_id= — AI 建议下一步。
+// GET /api/tools/c2/ai/suggestions?session_id= — AI suggests the next step.
 func (s *Server) c2AISuggest(w http.ResponseWriter, r *http.Request) {
 	s.ensureC2GraphTables()
 	sid := r.URL.Query().Get("session_id")
 	if sid == "" {
-		writeErr(w, 400, "session_id 必填")
+		writeErr(w, 400, "session_id is required")
 		return
 	}
 	ctxText := s.c2GraphContext(sid)
-	prompt := fmt.Sprintf("%s\n\n请建议 3 条最有价值的下一步命令（格式同规则）：", ctxText)
+	prompt := fmt.Sprintf("%s\n\nSuggest the 3 most valuable next commands (same format as the rules):", ctxText)
 	result, err := s.c2AIPlan(ctxText, prompt)
 	if err != nil {
-		writeErr(w, 502, "AI 失败: "+err.Error())
+		writeErr(w, 502, "AI failed: "+err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"data": map[string]any{"suggestions": result}})

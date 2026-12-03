@@ -154,7 +154,7 @@ export default function PocsPage() {
                       <Badge variant={p.source === "ai" ? "secondary" : "outline"}>{p.source}</Badge>
                     </TableCell>
                     <TableCell className="max-w-[180px] truncate text-xs">
-                      {p.last_result ? `${p.last_target}：${p.last_result}` : "—"}
+                      {p.last_result ? `${p.last_target}: ${p.last_result}` : "—"}
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1">
@@ -229,7 +229,7 @@ function PocEditor({
             <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="RuoYi default credential check" />
           </div>
           <div className="space-y-1">
-            <Label>Fingerprint keywords（comma-separated）</Label>
+            <Label>Fingerprint keywords (comma-separated)</Label>
             <Input value={component} onChange={(e) => setComponent(e.target.value)} placeholder="ruoyi" />
           </div>
           <div className="space-y-1">

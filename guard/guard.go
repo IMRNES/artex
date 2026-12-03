@@ -137,6 +137,17 @@ func (g *Guard) gateScope(ctx context.Context) (intercept.TargetScope, bool) {
 	return scope, ok && g.gate != nil && scope.Enabled != nil && scope.Enabled()
 }
 
+// CleanupTaskResolver is injected by the server: taskID → whether it is a
+// "trace cleanup" task. Declared here, not in the server, to avoid an import
+// cycle (guard must not import server).
+var CleanupTaskResolver func(taskID int64) bool
+
+// CleanupFingerprintResolver is injected by the server: cleanup task → the
+// fingerprints of the test data its goal declares. A deletion that matches is
+// attributable to declared test data; one that does not still follows the
+// normal criteria.
+var CleanupFingerprintResolver func(taskID int64) []string
+
 // applyIntercept evaluates user-configured intercept rules against the tool call,
 // then the target gate. Both rules and the fallback judge receive the complete
 // tool input.
@@ -181,6 +192,40 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 		}
 	}
 	if dec.Action == "deny" {
+		// Cleanup-task downgrade: clearing test traces from the target site needs
+		// delete calls, which the delete-style rules deny outright. On a cleanup
+		// task a deny from an HTTP-delete rule is not final — it goes to the AI
+		// judge, and if the judge does not allow it, to a human approval queue
+		// (ask times out to deny). Destructive shell/database rules (rm -rf, DROP,
+		// TRUNCATE) stay hard-denied in every task: clearing test traces never
+		// needs a database format.
+		isHTTPDeleteRule := strings.Contains(dec.RuleName, "delete") && !strings.Contains(dec.RuleName, "Destructive")
+		taskID := intercept.TaskIDFromContext(ctx)
+		if isHTTPDeleteRule && CleanupTaskResolver != nil && CleanupTaskResolver(taskID) {
+			// The judge gets the fingerprints the task declared, so a deletion that
+			// matches them is attributable to declared test data and can be allowed.
+			jctx := ctx
+			if CleanupFingerprintResolver != nil {
+				if fps := CleanupFingerprintResolver(taskID); len(fps) > 0 {
+					jctx = intercept.WithCleanupFingerprints(jctx, fps)
+				}
+			}
+			if d, judged := g.interceptor.Judge(jctx, ev.ToolName, ev.Input); judged && d.Action == "allow" {
+				g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), d, ev.ToolName, ev.Input, "allowed")
+				return hook.Result{}
+			}
+			d2 := dec
+			d2.Action = "ask"
+			d2.RuleName = dec.RuleName + " (cleanup task: judge did not allow → human)"
+			d2.Message = "[Cleanup task] " + dec.Message + " — the AI judge did not allow this, so it needs a human: confirm this is the test data to be removed, then approve."
+			d2.TimeoutEnabled = true
+			d2.TimeoutSeconds = 300
+			d2.TimeoutAction = "deny"
+			if !g.interceptor.HandleAsk(ctx, intercept.ConvIDFromContext(ctx), d2, ev.ToolName, ev.Input) {
+				return g.block(ev.ToolName, systemBlockMessage("cleanup approval was not granted (denied or timed out)"), cmd)
+			}
+			return hook.Result{}
+		}
 		// Note: a deny hit does not block for approval; it directly logs a denied entry (visible on the history / task interception pages).
 		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
 		return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)

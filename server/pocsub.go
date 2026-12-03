@@ -1,10 +1,13 @@
 package server
 
-// pocsub.go â Nuclei POC è®¢éï¼ç§»æ¤èªå¨åµ poc-subscriptions.tsï¼MITï¼ï¼
-// è®¢éæº = ä¸ä¸ª zip URLï¼é»è®¤å®æ¹ nuclei-templates main åæ¯ï¼+ å¯éè®¤è¯å¤´ï¼
-// å®æ¶åæ­¥ï¼intervalHoursï¼0=ä»æå¨ï¼ï¼ææ¨¡æ¿ id å»é upsertãåªå¢ä¸å 
-// ï¼é²è¢«å«æçæºæ¸ç©ºåºï¼ï¼æ¯æ¬¡åæ­¥ï¼å«å¤±è´¥ï¼çä¸æ¡åå²ã
-// VM è®¿é® GitHub å¯è½åéï¼é»è®¤ URL èµ°éååç¼å¯æ¹ã
+// pocsub.go — Nuclei POC subscriptions (ported from the sentinel
+// poc-subscriptions.ts, MIT):
+// A subscription source = one zip URL (default: the official nuclei-templates main
+// branch) + an optional auth header; periodic sync (intervalHours, 0 = manual only);
+// upsert deduplicated by template id, insert-only, never delete (so a hijacked source
+// cannot empty the library); every sync (failures included) leaves one history entry.
+// VM access to GitHub may be restricted, so the default URL goes through a mirror
+// prefix that can be changed.
 
 import (
 	"archive/zip"
@@ -34,8 +37,8 @@ type pocSource struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	URL           string `json:"url"`
-	AuthHeader    string `json:"auth_header"` // å¯é "Header: value"
-	IntervalHours int    `json:"interval_hours"` // 0=ä»æå¨ï¼1-720
+	AuthHeader    string `json:"auth_header"` // optional "Header: value"
+	IntervalHours int    `json:"interval_hours"` // 0 = manual only; 1-720
 	LastSync      time.Time `json:"last_sync"`
 }
 
@@ -84,7 +87,7 @@ func (s *Server) appendPocHistory(id string, rec pocSyncRecord) {
 	_ = s.m.pg.SetSetting("poc_sync_history", string(b))
 }
 
-// startPocSubLoop æ¯åéæ£æ¥å°ææºï¼å¨åµ minute-ticker è¯­ä¹ï¼ã
+// startPocSubLoop checks for due sources every minute (sentinel minute-ticker semantics).
 func (s *Server) startPocSubLoop() {
 	go func() {
 		t := time.NewTicker(time.Minute)
@@ -113,17 +116,19 @@ var pocSeverityRe = regexp.MustCompile(`(?m)^\s*severity:\s*(\S+)`)
 var pocNameRe = regexp.MustCompile(`(?m)^\s*name:\s*["']?(.+?)["']?\s*$`)
 var pocTagRe = regexp.MustCompile(`(?m)^\s*-\s*(\S+)`)
 
-// SyncPocSource åæ­¥ä¸ä¸ªæºï¼ä¸è½½ â è§£æ yaml â ææ¨¡æ¿ id upsertã
+// SyncPocSource syncs one source: download -> parse yaml -> upsert by template id.
 func (s *Server) syncPocSource(id string) (pocSyncRecord, error) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[pocsub] sync %s panic: %v\n%s", id, r, debug.Stack())
 		}
 	}()
-	// 手动与定时可能并发触发同一源：在飞则跳过本轮。
-	// Lock/Unlock 紧邻（中间只有 map 读写）：持锁窗口内 panic 会把互斥锁永久
-	// 带进坟墓（nil map panic + recover 的组合曾把同步端点整个死锁），锁窗口
-	// 内不允许出现任何可 panic 的调用形状。
+	// Manual and scheduled syncs can trigger the same source concurrently: skip this
+	// round if one is already in flight.
+	// Lock/Unlock are adjacent (only map reads and writes in between): a panic inside
+	// the locked window carries the mutex to its grave permanently (the combination of
+	// a nil map panic + recover once deadlocked the whole sync endpoint), so no
+	// panicking call shape is allowed inside the locked window.
 	s.pocSyncMu.Lock()
 	if s.pocSyncInFlight == nil {
 		s.pocSyncInFlight = map[string]bool{}
@@ -134,7 +139,7 @@ func (s *Server) syncPocSource(id string) (pocSyncRecord, error) {
 	}
 	s.pocSyncMu.Unlock()
 	if inFlight {
-		return pocSyncRecord{At: time.Now(), Message: "同步已在进行中"}, nil
+		return pocSyncRecord{At: time.Now(), Message: "a sync is already in progress"}, nil
 	}
 	defer func() { s.pocSyncMu.Lock(); delete(s.pocSyncInFlight, id); s.pocSyncMu.Unlock() }()
 	rec := pocSyncRecord{At: time.Now()}
@@ -146,25 +151,25 @@ func (s *Server) syncPocSource(id string) (pocSyncRecord, error) {
 		}
 	}
 	if target == nil {
-		rec.Message = "源不存在"
-		return rec, fmt.Errorf("源不存在")
+		rec.Message = "source does not exist"
+		return rec, fmt.Errorf("source does not exist")
 	}
-	log.Printf("[pocsub] %s: 开始下载 %s", id, target.URL)
+	log.Printf("[pocsub] %s: starting download %s", id, target.URL)
 	body, err := pocFetch(target)
 	if err != nil {
-		rec.Message = "下载失败: " + err.Error()
+		rec.Message = "download failed: " + err.Error()
 		s.appendPocHistory(id, rec)
 		return rec, err
 	}
-	log.Printf("[pocsub] %s: 下载完成 %dKB，开始解析导入", id, len(body)/1024)
+	log.Printf("[pocsub] %s: download complete %dKB, starting parse and import", id, len(body)/1024)
 	added, updated, cerr := s.pocImportZip(body)
 	if cerr != nil {
-		rec.Message = "å¯¼å¥å¤±è´¥: " + cerr.Error()
+		rec.Message = "import failed: " + cerr.Error()
 		s.appendPocHistory(id, rec)
 		return rec, cerr
 	}
 	rec.OK, rec.Added, rec.Updated = true, added, updated
-	rec.Message = fmt.Sprintf("æ°å¢ %dï¼æ´æ° %d", added, updated)
+	rec.Message = fmt.Sprintf("%d added, %d updated", added, updated)
 	s.appendPocHistory(id, rec)
 	list := s.loadPocSources()
 	for i := range list {
@@ -189,7 +194,7 @@ func pocFetch(src *pocSource) ([]byte, error) {
 			req.Header.Set(strings.TrimSpace(src.AuthHeader[:i]), strings.TrimSpace(src.AuthHeader[i+1:]))
 		}
 	}
-	client := &http.Client{Timeout: 8 * time.Minute} // 审计修复：无超时会把慢速流挂到 ctx 上限
+	client := &http.Client{Timeout: 8 * time.Minute} // audit fix: without a timeout a slow stream hangs until the ctx deadline
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		resp, err := client.Do(req)
@@ -209,16 +214,18 @@ func pocFetch(src *pocSource) ([]byte, error) {
 			continue
 		}
 		if len(b) > pocMaxZipBytes {
-			return nil, fmt.Errorf("åç¼©åè¶è¿ %d MB ä¸é", pocMaxZipBytes>>20)
+			return nil, fmt.Errorf("archive exceeds the %d MB limit", pocMaxZipBytes>>20)
 		}
 		return b, nil
 	}
 	return nil, lastErr
 }
 
-// pocImportZip 解析 zip 内全部 .yaml/.yml，按模板 id upsert 进 pocs 表。
-// component 用 tags 首个；只增不删（哨兵语义）。
-// 限额（审计修复：zip 炸弹面）：最多 60000 条、累计 1GB 模板字节。
+// pocImportZip parses every .yaml/.yml in the zip and upserts into the pocs table by
+// template id.
+// component uses the first tag; insert-only, never delete (sentinel semantics).
+// Limits (audit fix for the zip-bomb surface): at most 60000 entries and 1GB of
+// cumulative template bytes.
 const pocImportMaxEntries = 60000
 const pocImportMaxBytes = 1 << 30
 
@@ -228,7 +235,7 @@ func (s *Server) pocImportZip(body []byte) (added, updated int, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	// 先收集、后 BulkUpsertTx 单事务落库：逐条 autocommit 曾是同步分钟级主因。
+	// Collect first, then land in one BulkUpsertTx transaction: per-row autocommit was the main reason syncs took minutes.
 	var rows []db.PocUpsertRow
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || (!strings.HasSuffix(f.Name, ".yaml") && !strings.HasSuffix(f.Name, ".yml")) {
@@ -236,7 +243,7 @@ func (s *Server) pocImportZip(body []byte) (added, updated int, err error) {
 		}
 		entries++
 		if entries > pocImportMaxEntries {
-			return added, updated, fmt.Errorf("zip 条目超过 %d 上限（疑似压缩炸弹），已中止", pocImportMaxEntries)
+			return added, updated, fmt.Errorf("zip has more than %d entries (possible compression bomb), aborted", pocImportMaxEntries)
 		}
 		rc, oerr := f.Open()
 		if oerr != nil {
@@ -246,7 +253,7 @@ func (s *Server) pocImportZip(body []byte) (added, updated int, err error) {
 		rc.Close()
 		totalBytes += len(content)
 		if totalBytes > pocImportMaxBytes {
-			return added, updated, fmt.Errorf("解包总量超过 1GB 上限，已中止")
+			return added, updated, fmt.Errorf("extracted total exceeds the 1GB limit, aborted")
 		}
 		tpl := ensureNucleiAuthorLocal(string(content))
 		id := firstMatch(pocIDRe, tpl)
@@ -273,7 +280,7 @@ func firstMatch(re *regexp.Regexp, s string) string {
 	return ""
 }
 
-// ensureNucleiAuthorLocal ä¸ server.ensureNucleiAuthor åä¹ï¼æ¬å°å¤ç¨ï¼ã
+// ensureNucleiAuthorLocal is equivalent to server.ensureNucleiAuthor (reused locally).
 var pocAuthorRe = regexp.MustCompile(`(?m)^author:`)
 
 func ensureNucleiAuthorLocal(tpl string) string {
@@ -307,10 +314,10 @@ func (s *Server) pocSourcesGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pocSourcesSet(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Sources []pocSource `json:"sources"`
-		EnsureOfficial bool `json:"ensure_official"` // ä¸é®åå»ºå®æ¹æº
+		EnsureOfficial bool `json:"ensure_official"` // create the official source in one click
 	}
 	if err := decode(w, r, &body); err != nil {
-		writeErr(w, 400, "è¯·æ±ä½æ æ")
+		writeErr(w, 400, "invalid request body")
 		return
 	}
 	if body.EnsureOfficial {
@@ -321,7 +328,7 @@ func (s *Server) pocSourcesSet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !found {
-			body.Sources = append(body.Sources, pocSource{ID: pocOfficialSourceID, Name: "å®æ¹ NucleiPOC", URL: pocOfficialSourceURL, IntervalHours: 168})
+			body.Sources = append(body.Sources, pocSource{ID: pocOfficialSourceID, Name: "Official NucleiPOC", URL: pocOfficialSourceURL, IntervalHours: 168})
 		}
 	}
 	if err := s.savePocSources(body.Sources); err != nil {

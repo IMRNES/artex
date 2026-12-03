@@ -1,9 +1,11 @@
 package agent
 
-// tools_kb.go — kb_search：知识库检索（移植自 AI-PENTEST agent/tools/knowledge_search.py）。
-// 检索对象：任务终态自动蒸馏的四章知识总结（执行概况/漏洞与可复用手法/经验教训/下次建议），
-// bigram 余弦 + 词面命中混合打分。让 agent 开新任务前先查过往同目标/同技术沉淀，
-// 复用已验证手法、避开已知弯路。
+// tools_kb.go — kb_search: knowledge-base retrieval (ported from AI-PENTEST agent/tools/knowledge_search.py).
+// The corpus is the four-chapter knowledge summary distilled automatically when a task reaches a
+// terminal state (execution overview / vulnerabilities and reusable techniques / lessons learned /
+// next-time advice), scored by a mix of bigram cosine and lexical hits. It lets the agent check what
+// accumulated on the same target or technique before starting a new task, reusing proven techniques
+// and avoiding known dead ends.
 
 import (
 	"context"
@@ -14,7 +16,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// kbSearcher 检索回调（server 注入，避免 agent 直接依赖 server 包）。
+// kbSearcher is the retrieval callback (injected by the server so the agent does not depend on the server package).
 var kbSearchHook func(query string, topK int) (results []KBHit, totalChunks int, err error)
 
 type KBHit struct {
@@ -24,17 +26,17 @@ type KBHit struct {
 	Text   string  `json:"text"`
 }
 
-// SetKBSearcher server 启动时注入检索内核。
+// SetKBSearcher injects the retrieval core at server startup.
 func SetKBSearcher(fn func(string, int) ([]KBHit, int, error)) {
 	kbSearchHook = fn
 }
 
 func (t *ToolSet) kbSearchTool() actool.CoreTool {
 	return readTool("kb_search",
-		"检索历史任务知识库（跨任务经验沉淀复用）。每个终态任务会自动蒸馏成知识总结：执行概况/漏洞与可复用手法（含目标、payload/POC）/经验教训/下次建议。使用场景：①开始测试新目标前先查同目标/同技术关键词，复用已验证手法；②遇到卡点时查类似场景的经验教训。检索词建议「目标特征 + 技术关键词」，如「nacos 未授权」「SQL注入 union」。",
+		"Search the historical task knowledge base (reusing lessons accumulated across tasks). Every task that reaches a terminal state is distilled into a knowledge summary: execution overview / vulnerabilities and reusable techniques (targets, payloads/POCs included) / lessons learned / next-time advice. Use it when: (1) before starting on a new target, search the same target or technique keywords to reuse proven techniques; (2) when stuck, look up lessons from similar situations. Query terms work best as \"target characteristic + technique keyword\", e.g. \"nacos unauthenticated\" or \"SQL injection union\".",
 		obj(map[string]any{
-			"query": str("检索词，建议含目标特征 + 技术关键词"),
-			"top_k": intp("返回条数 3-10，默认 5"),
+			"query": str("query terms; include a target characteristic plus a technique keyword"),
+			"top_k": intp("result count 3-10, default 5"),
 		}, "query"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -42,43 +44,43 @@ func (t *ToolSet) kbSearchTool() actool.CoreTool {
 				TopK  int    `json:"top_k"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
-				return actool.Errorf("参数解析失败: " + err.Error()), nil
+				return actool.Errorf("failed to parse arguments: " + err.Error()), nil
 			}
 			if strings.TrimSpace(a.Query) == "" {
-				return actool.Errorf("query 必填"), nil
+				return actool.Errorf("query is required"), nil
 			}
 			if kbSearchHook == nil {
-				return actool.Errorf("知识库检索不可用（未接通）"), nil
+				return actool.Errorf("knowledge-base retrieval is unavailable (not wired up)"), nil
 			}
 			hits, total, err := kbSearchHook(a.Query, a.TopK)
 			if err != nil {
-				return actool.Errorf("检索失败: " + err.Error()), nil
+				return actool.Errorf("retrieval failed: " + err.Error()), nil
 			}
 			if len(hits) == 0 {
-				return actool.Text(fmt.Sprintf("知识库无相关沉淀（检索词：%s；索引 chunk 数 %d）。", a.Query, total)), nil
+				return actool.Text(fmt.Sprintf("Nothing relevant in the knowledge base (query: %s; indexed chunks: %d).", a.Query, total)), nil
 			}
 			var b strings.Builder
-			fmt.Fprintf(&b, "知识库命中 %d 条（相关度降序）：\n", len(hits))
+			fmt.Fprintf(&b, "%d knowledge-base hits (most relevant first):\n", len(hits))
 			for i, h := range hits {
 				text := h.Text
 				if len(text) > 1500 {
-					text = text[:1500] + "…(截断)"
+					text = text[:1500] + "…(truncated)"
 				}
-				fmt.Fprintf(&b, "\n---- [%d] 任务#%d %s（score %.3f）----\n%s\n", i+1, h.TaskID, h.Title, h.Score, text)
+				fmt.Fprintf(&b, "\n---- [%d] task #%d %s (score %.3f) ----\n%s\n", i+1, h.TaskID, h.Title, h.Score, text)
 			}
 			return actool.Text(b.String()), nil
 		})
 }
 
-// ---- 字典中心工具（知识库二期）：沉淀 + 复用 ----
+// ---- Dictionary-centre tools (knowledge-base phase two): accumulate + reuse ----
 
-// dictHooks server 注入的字典读写回调（解耦 agent 与 server 包）。
+// dictHooks is the dictionary read/write callback injected by the server (decoupling the agent from the server package).
 var dictHooks struct {
 	add    func(kind, value, note string) error
 	query  func(kind, q string, limit int) ([]DictEntry, error)
 }
 
-// DictEntry 字典条目（agent 侧视图）。
+// DictEntry is a dictionary entry (the agent-side view).
 type DictEntry struct {
 	Kind     string `json:"kind"`
 	Value    string `json:"value"`
@@ -88,20 +90,20 @@ type DictEntry struct {
 	LastStatus int `json:"last_status"`
 }
 
-// SetDictHooks server 启动时注入。
+// SetDictHooks injects the hooks at server startup.
 func SetDictHooks(add func(kind, value, note string) error, query func(kind, q string, limit int) ([]DictEntry, error)) {
 	dictHooks.add = add
 	dictHooks.query = query
 }
 
-// dictAddTool 测试中沉淀字典：发现有效路径/可用凭据/敏感参数时记录，跨任务复用。
+// dictAddTool accumulates into the dictionary during testing: record effective paths, usable credentials and sensitive parameters for reuse across tasks.
 func (t *ToolSet) dictAddTool() actool.CoreTool {
 	return writeTool("dict_add",
-		"把测试中验证有效的条目沉淀进字典中心（跨任务复用）。kind：path(Web 路径/目录/API 统一)/user(用户名)/pass(密码)/param(敏感参数名)/subdomain(子域)。使用场景：①发现未授权可访问的路径（如 /actuator/env）→ path；②拿到有效凭据（弱口令/默认口令/泄露凭据）→ user+pass；③发现敏感参数（debug/file/url 等可利用参数）→ param。",
+		"Add an entry proven effective during testing to the dictionary centre (reused across tasks). kind: path (web path/directory/API, treated uniformly) / user (username) / pass (password) / param (sensitive parameter name) / subdomain. Use it when: (1) you find an unauthenticated accessible path (e.g. /actuator/env) → path; (2) you obtain usable credentials (weak, default or leaked) → user+pass; (3) you find a sensitive parameter (an exploitable one such as debug/file/url) → param.",
 		obj(map[string]any{
-			"kind":  str("类别：path / user / pass / param / subdomain"),
-			"value": str("条目值（path 类不带前导斜杠更佳，自动规整）"),
-			"note":  str("可选：一句话说明（如：nacos 默认口令，2024 常见）"),
+			"kind":  str("category: path / user / pass / param / subdomain"),
+			"value": str("entry value (for path, omitting the leading slash is preferred; it is normalised automatically)"),
+			"note":  str("optional: a one-line note (e.g. nacos default credential, common in 2024)"),
 		}, "kind", "value"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -110,26 +112,26 @@ func (t *ToolSet) dictAddTool() actool.CoreTool {
 				Note  string `json:"note"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
-				return actool.Errorf("参数解析失败: " + err.Error()), nil
+				return actool.Errorf("failed to parse arguments: " + err.Error()), nil
 			}
 			if dictHooks.add == nil {
-				return actool.Errorf("字典中心不可用（未接通）"), nil
+				return actool.Errorf("the dictionary centre is unavailable (not wired up)"), nil
 			}
 			if err := dictHooks.add(a.Kind, a.Value, a.Note); err != nil {
-				return actool.Errorf("沉淀失败: " + err.Error()), nil
+				return actool.Errorf("failed to store the entry: " + err.Error()), nil
 			}
-			return actool.Text("✅ 已沉淀到字典中心（" + a.Kind + "）：" + a.Value), nil
+			return actool.Text("✅ Stored in the dictionary centre (" + a.Kind + "): " + a.Value), nil
 		})
 }
 
-// dictQueryTool 查询字典：拿候选路径去测 / 拿用户名密码候选做登录尝试。
+// dictQueryTool queries the dictionary: candidate paths to test, candidate credentials for login attempts.
 func (t *ToolSet) dictQueryTool() actool.CoreTool {
 	return readTool("dict_query",
-		"查询字典中心（跨任务沉淀 + 内置种子）。kind：path(路径/目录/API)/user/pass/param/subdomain；q 可选模糊过滤。使用场景：①指纹识别后查相关路径（q=nacos）逐个验证；②登录点测试前查 user/pass 字典组合候选（配合 repeater_send 或自行构造请求）；③Fuzz 参数名时取 param 候选。返回按历史命中次数降序。",
+		"Query the dictionary centre (cross-task accumulation plus built-in seeds). kind: path (path/directory/API) / user / pass / param / subdomain; q is an optional fuzzy filter. Use it when: (1) after fingerprinting, look up related paths (q=nacos) and verify them one by one; (2) before testing a login endpoint, pull user/pass candidates (pair with repeater_send or build the request yourself); (3) when fuzzing parameter names, take param candidates. Results are ordered by historical hit count, descending.",
 		obj(map[string]any{
-			"kind":  str("类别：path / user / pass / param / subdomain"),
-			"q":     str("可选：模糊过滤（值/说明/上下文）"),
-			"limit": intp("返回条数，默认 30，最大 100"),
+			"kind":  str("category: path / user / pass / param / subdomain"),
+			"q":     str("optional: fuzzy filter (value/note/context)"),
+			"limit": intp("result count, default 30, maximum 100"),
 		}, "kind"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -138,23 +140,23 @@ func (t *ToolSet) dictQueryTool() actool.CoreTool {
 				Limit int    `json:"limit"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
-				return actool.Errorf("参数解析失败: " + err.Error()), nil
+				return actool.Errorf("failed to parse arguments: " + err.Error()), nil
 			}
 			if dictHooks.query == nil {
-				return actool.Errorf("字典中心不可用（未接通）"), nil
+				return actool.Errorf("the dictionary centre is unavailable (not wired up)"), nil
 			}
 			if a.Limit <= 0 || a.Limit > 100 {
 				a.Limit = 30
 			}
 			entries, err := dictHooks.query(a.Kind, a.Q, a.Limit)
 			if err != nil {
-				return actool.Errorf("查询失败: " + err.Error()), nil
+				return actool.Errorf("query failed: " + err.Error()), nil
 			}
 			if len(entries) == 0 {
-				return actool.Text("字典中心该类别暂无匹配（kind=" + a.Kind + " q=" + a.Q + "）。"), nil
+				return actool.Text("No matches in that dictionary category (kind=" + a.Kind + " q=" + a.Q + ")."), nil
 			}
 			var b strings.Builder
-			fmt.Fprintf(&b, "字典 %s 命中 %d 条（按历史命中降序）：\n", a.Kind, len(entries))
+			fmt.Fprintf(&b, "Dictionary %s: %d hits (by historical hit count, descending):\n", a.Kind, len(entries))
 			for i, e := range entries {
 				v := e.Value
 				if a.Kind == "path" {
@@ -162,9 +164,9 @@ func (t *ToolSet) dictQueryTool() actool.CoreTool {
 				}
 				fmt.Fprintf(&b, "%d. %s", i+1, v)
 				if e.HitCount > 1 {
-					fmt.Fprintf(&b, "（命中 %d 次", e.HitCount)
+					fmt.Fprintf(&b, " (hit %d times", e.HitCount)
 					if e.LastStatus > 0 {
-						fmt.Fprintf(&b, "，最近 %d", e.LastStatus)
+						fmt.Fprintf(&b, ", last %d", e.LastStatus)
 					}
 					b.WriteString("）")
 				}

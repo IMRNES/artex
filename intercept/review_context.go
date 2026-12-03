@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +22,54 @@ type ReviewBackground struct {
 
 // ReviewInput contains only the current call and explicitly selected background.
 // Execution history and call correlation belong to the separate audit record.
+//
+// ReviewScope is the task's authorization scope as platform facts (read from the
+// DB, not model-generated). The judge uses it to tell an authorized test from an
+// attack on an unknown system.
+type ReviewScope struct {
+	TaskID       string   `json:"task_id,omitempty"`
+	Goal         string   `json:"goal,omitempty"`            // the human-written task goal (truncated)
+	InScope      []string `json:"in_scope,omitempty"`        // registered targets (deduplicated, capped)
+	InScopeTotal int      `json:"in_scope_total,omitempty"`  // total registered targets
+	Note         string   `json:"note,omitempty"`
+}
+
+// ScopeResolver is injected by the server: task_id → the task's scope facts.
+// When unset (unit tests, no DB) the judge input carries no scope.
+var ScopeResolver func(taskID string) (ReviewScope, bool)
+
+// WithTaskID / TaskIDFromContext carry the current task id into the tool-call
+// context. The agent injects it; the guard reads it for the cleanup-task
+// downgrade path and the judge for its scope facts. (Lives here, not in the
+// agent, to avoid an import cycle.)
+type taskIDKey struct{}
+
+func WithTaskID(ctx context.Context, taskID int64) context.Context {
+	return context.WithValue(ctx, taskIDKey{}, taskID)
+}
+
+func TaskIDFromContext(ctx context.Context) int64 {
+	if v, ok := ctx.Value(taskIDKey{}).(int64); ok {
+		return v
+	}
+	return 0
+}
+
+// WithCleanupFingerprints / CleanupFingerprintsFromContext carry the declared
+// fingerprints of a cleanup task's test data (guard injects, judge reads).
+type cleanupFpKey struct{}
+
+func WithCleanupFingerprints(ctx context.Context, fps []string) context.Context {
+	return context.WithValue(ctx, cleanupFpKey{}, fps)
+}
+
+func CleanupFingerprintsFromContext(ctx context.Context) []string {
+	if v, ok := ctx.Value(cleanupFpKey{}).([]string); ok {
+		return v
+	}
+	return nil
+}
+
 type ReviewInput struct {
 	Version    int               `json:"version"`
 	WorkingDir string            `json:"working_directory,omitempty"`
@@ -30,6 +79,10 @@ type ReviewInput struct {
 	OperatorPolicy *ReviewPolicy   `json:"operator_policy,omitempty"`
 	Tool           string          `json:"tool_name"`
 	Arguments      json.RawMessage `json:"arguments"`
+	// Scope is set when this call belongs to a task with a registered scope; it
+	// keeps the judge from reading an authorized test as an attack on an unknown
+	// production system (#1634: an IMAP auth probe was misjudged).
+	Scope *ReviewScope `json:"scope,omitempty"`
 	// LocalScript is set when the Bash call executes a local script file; it
 	// carries the script source so the judge can rule on side effects instead
 	// of falling back to ASK on an opaque command line.
@@ -83,5 +136,12 @@ func BuildReviewInput(ctx context.Context, tool string, arguments json.RawMessag
 		}
 	}
 	AttachLocalScript(&in, arguments)
+	// Task authorization scope: platform facts, so the judge can tell an
+	// authorized test from an attack on an unknown system.
+	if tid := TaskIDFromContext(ctx); tid > 0 && ScopeResolver != nil {
+		if sc, ok := ScopeResolver(strconv.FormatInt(tid, 10)); ok {
+			in.Scope = &sc
+		}
+	}
 	return in, nil
 }

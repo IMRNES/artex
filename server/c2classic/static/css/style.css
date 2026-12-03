@@ -114,7 +114,7 @@ body {
   margin: 1px 6px; transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 .agent-card:hover { background: var(--bg-hover); }
-/* 选中态：高对比底色 + 主题色边条 + 主机名着色 + "当前"徽标，一眼锁定操作对象 */
+/* Selected state: high-contrast background + accent left border + coloured hostname + a "CURRENT" badge, so the target is unmistakable */
 .agent-card.selected {
   background: var(--accent-dim);
   border-left-color: var(--accent);
@@ -122,7 +122,7 @@ body {
 }
 .agent-card.selected .agent-hostname { color: var(--accent); }
 .agent-card.selected::after {
-  content: "当前"; float: right;
+  content: "CURRENT"; float: right;
   font-size: 9px; font-weight: 700; color: var(--accent);
   border: 1px solid var(--accent); border-radius: 8px; padding: 0 5px;
   line-height: 14px; margin-top: 2px;
@@ -140,7 +140,7 @@ body {
 .note-btn { background: none; border: none; color: var(--text-3); cursor: pointer; font-size: 13px; padding: 2px 4px; opacity: .7; transition: opacity var(--dur), color var(--dur); }
 .note-btn:hover { opacity: 1; color: var(--accent); }
 
-/* 控制台工具组（与 agent 操作区分的全局入口） */
+/* Console tools group (global entry points kept apart from agent actions) */
 #sidebar-tools {
   border-top: 1px solid var(--border);
   padding: 10px 0 6px;

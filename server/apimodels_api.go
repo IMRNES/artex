@@ -1,6 +1,6 @@
 package server
 
-// apimodels_api.go — 业务建模 HTTP API：列表/详情/下载 OpenAPI/删除。
+// apimodels_api.go — business modelling HTTP API: list/detail/download OpenAPI/delete.
 
 import (
 	"net/http"
@@ -32,7 +32,7 @@ func (s *Server) apiModelGet(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	m, err := s.m.pg.ApiModels().Get(id)
 	if err != nil {
-		writeErr(w, 404, "记录不存在")
+		writeErr(w, 404, "record does not exist")
 		return
 	}
 	writeJSON(w, 200, m)
@@ -42,7 +42,7 @@ func (s *Server) apiModelDownload(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	m, err := s.m.pg.ApiModels().Get(id)
 	if err != nil {
-		writeErr(w, 404, "记录不存在")
+		writeErr(w, 404, "record does not exist")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

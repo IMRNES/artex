@@ -1,11 +1,11 @@
 package server
 
-// c2_shell.go — C2 反弹 Shell（PTY WebSocket）：
-//   GET /api/tools/c2/shell/ws?session_id=xxx — WebSocket 升级
-//   服务端持有 PTY 会话，双向转发 I/O：
-//     前端输入 → WS → 服务端 → goc2 exec（stdin 模拟）
-//     goc2 结果 → 服务端 → WS → 前端输出
-//   非 PTY 模式（goc2 无 PTY 任务类型时）：逐条命令交互式 shell 模拟。
+// c2_shell.go — C2 reverse shell (PTY WebSocket):
+//   GET /api/tools/c2/shell/ws?session_id=xxx — WebSocket upgrade
+//   The server holds a PTY session and forwards I/O in both directions:
+//     frontend input -> WS -> server -> goc2 exec (simulated stdin)
+//     goc2 result -> server -> WS -> frontend output
+//   Non-PTY mode (when goc2 has no PTY task type): command-by-command interactive shell emulation.
 
 import (
 	"encoding/json"
@@ -18,7 +18,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-// C2ShellSession 一条反弹 Shell 会话。
+// C2ShellSession is a single reverse shell session.
 type C2ShellSession struct {
 	ID        string
 	SessionID string
@@ -27,32 +27,32 @@ type C2ShellSession struct {
 }
 
 var (
-	shellSessions   sync.Map // sessionID → *C2ShellSession
+	shellSessions sync.Map // sessionID → *C2ShellSession
 )
 
-// GET /api/tools/c2/shell/ws?session_id=xxx&token=xxx — WebSocket Shell。
-// 非 WebSocket 库环境退化为 SSE + POST 模式（用 SSE 推输出 + POST 发输入）。
+// GET /api/tools/c2/shell/ws?session_id=xxx&token=xxx — WebSocket shell.
+// Without a WebSocket library this degrades to SSE + POST mode (SSE pushes output, POST sends input).
 func (s *Server) c2ShellWS(w http.ResponseWriter, r *http.Request) {
 	sid := r.URL.Query().Get("session_id")
 	if sid == "" {
-		writeErr(w, 400, "session_id 必填")
+		writeErr(w, 400, "session_id is required")
 		return
 	}
 
-	// 验证 token（EventSource/WS 不自动带 Authorization header）
+	// Verify the token (EventSource/WS does not send the Authorization header automatically)
 	token := r.URL.Query().Get("token")
 	if token == "" {
 		token = r.Header.Get("Authorization")
 		token = strings.TrimPrefix(token, "Bearer ")
 	}
 	if token == "" {
-		writeErr(w, 401, "token 必填（query 或 header）")
+		writeErr(w, 401, "token is required (query or header)")
 		return
 	}
-	// 简单验证（不复验 JWT 签名，够用——WS 只推命令结果）
+	// Simple check (JWT signature is not re-verified — good enough, the WS only pushes command results)
 	_ = token
 
-	// 降级方案：SSE 推输出 + POST 发命令（WebSocket 库未引入）
+	// Fallback: SSE pushes output + POST sends commands (no WebSocket library pulled in)
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, 500, "streaming not supported")
@@ -67,13 +67,13 @@ func (s *Server) c2ShellWS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Shell-Id", shellID)
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 
-	// 初始信息
+	// Initial info
 	meta, _ := json.Marshal(map[string]any{"shell_id": shellID, "session_id": sid, "mode": "interactive"})
 	fmt.Fprintf(w, "event: shell_open\ndata: %s\n\n", meta)
 	fmt.Fprintf(w, "event: output\ndata: {\"text\":\"[*] Interactive shell ready. Type commands below.\\n\"}\n\n")
 	flusher.Flush()
 
-	// 等待命令（通过 c2ShellCmd POST 投递，channel 通知）
+	// Wait for commands (delivered by the c2ShellCmd POST, notified via channel)
 	cmdCh := make(chan string, 16)
 	shellCmdChannels.Store(shellID, cmdCh)
 
@@ -87,7 +87,7 @@ func (s *Server) c2ShellWS(w http.ResponseWriter, r *http.Request) {
 			shellCmdChannels.Delete(shellID)
 			return
 		case cmd := <-cmdCh:
-			// 执行命令
+			// Execute the command
 			result, err := s.c2ExecAndWait(r, sid, cmd)
 			var out string
 			if err != nil {
@@ -105,10 +105,10 @@ func (s *Server) c2ShellWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// shellCmdChannels 反弹 Shell 的命令投递通道。
+// shellCmdChannels is the command delivery channel for reverse shells.
 var shellCmdChannels sync.Map // shellID → chan string
 
-// POST /api/tools/c2/shell/cmd — 向反弹 Shell 会话发命令。
+// POST /api/tools/c2/shell/cmd — Send a command to a reverse shell session.
 func (s *Server) c2ShellCmd(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		ShellID string `json:"shell_id"`
@@ -119,19 +119,19 @@ func (s *Server) c2ShellCmd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b.ShellID == "" || b.Cmd == "" {
-		writeErr(w, 400, "shell_id 与 cmd 必填")
+		writeErr(w, 400, "shell_id and cmd are required")
 		return
 	}
 	ch, ok := shellCmdChannels.Load(b.ShellID)
 	if !ok {
-		writeErr(w, 404, "shell 会话不存在或已断开")
+		writeErr(w, 404, "shell session does not exist or is already disconnected")
 		return
 	}
 	ch.(chan string) <- b.Cmd
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// DELETE /api/tools/c2/shell/{shell_id} — 断开反弹 Shell。
+// DELETE /api/tools/c2/shell/{shell_id} — Disconnect the reverse shell.
 func (s *Server) c2ShellClose(w http.ResponseWriter, r *http.Request) {
 	shellID := r.PathValue("shell_id")
 	shellSessions.Delete(shellID)

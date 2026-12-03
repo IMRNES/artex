@@ -1,8 +1,9 @@
 package server
 
-// repeater.go — 工具箱 · Repeater HTTP API。
-// 发送/截图是长操作：采用任务制——POST 启动即返回 job_id，后台执行，
-// GET 轮询结果，POST stop 真取消（context 级，卡住的连接立即断）。
+// repeater.go — Toolbox · Repeater HTTP API.
+// Send/screenshot are long operations, so they use a job model: POST starts the job and returns a
+// job_id immediately, it runs in the background, GET polls for the result, and POST stop really
+// cancels it (at the context level, so a stuck connection is dropped immediately).
 
 import (
 	"context"
@@ -48,7 +49,7 @@ var repJobs = struct {
 	m map[string]*repJob
 }{m: map[string]*repJob{}}
 
-// POST /api/tools/repeater/stop 之外每次启动顺带清理已完成超过 30 分钟的任务。
+// Every start also garbage-collects jobs finished more than 30 minutes ago, in addition to POST /api/tools/repeater/stop.
 func repJobsGC() {
 	repJobs.Lock()
 	defer repJobs.Unlock()
@@ -88,18 +89,18 @@ func repOptionsFrom(body map[string]any) repeater.Options {
 func decodeBodyMap(w http.ResponseWriter, r *http.Request) (map[string]any, bool) {
 	var body map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, 400, "请求体无效: "+err.Error())
+		writeErr(w, 400, "invalid request body: "+err.Error())
 		return nil, false
 	}
 	raw, _ := body["raw"].(string)
 	if raw == "" {
-		writeErr(w, 400, "raw 必填：完整原始请求报文")
+		writeErr(w, 400, "raw is required: the complete raw request message")
 		return nil, false
 	}
 	return body, true
 }
 
-// startRepJob 启动 send/capture 任务并返回 job_id。
+// startRepJob starts a send/capture job and returns its job_id.
 func (s *Server) startRepJob(kind string, body map[string]any) string {
 	raw, _ := body["raw"].(string)
 	note, _ := body["note"].(string)
@@ -124,8 +125,9 @@ func (s *Server) startRepJob(kind string, body map[string]any) string {
 		if j.Ctx.Err() == context.Canceled {
 			return
 		}
-		// 二进制响应体改写为 hex 预览（移植自 AI-PENTEST：避免 JSON 序列化把非法
-		// UTF-8 打成 U+FFFD 后前端显示乱码）。[]byte(s) 无损取回原始字节。
+		// Binary response bodies are rewritten as hex previews (ported from AI-PENTEST: keeps JSON
+		// serialization from turning invalid UTF-8 into U+FFFD and showing mojibake in the UI).
+		// []byte(s) recovers the original bytes losslessly.
 		repSanitizeBodies(res)
 		if kind == "send" {
 			j.mu.Lock()
@@ -133,7 +135,7 @@ func (s *Server) startRepJob(kind string, body map[string]any) string {
 			j.mu.Unlock()
 			return
 		}
-		// capture：渲染取证页 + 截图
+		// capture: render the evidence page + take a screenshot
 		sent := res.Final.RequestSent
 		resp := res.Final.StatusLine
 		if res.Final.Headers != "" {
@@ -143,7 +145,7 @@ func (s *Server) startRepJob(kind string, body map[string]any) string {
 			resp += "\r\n\r\n" + res.Final.Body
 		}
 		if res.Final.Err != "" {
-			resp += "\n\n[发送/读取错误] " + res.Final.Err
+			resp += "\n\n[send/read error] " + res.Final.Err
 		}
 		outDir := filepath.Join(s.m.dir, "evidence", "repeater")
 		_ = os.MkdirAll(outDir, 0o755)
@@ -158,7 +160,7 @@ func (s *Server) startRepJob(kind string, body map[string]any) string {
 			Capture:  time.Now(),
 		})
 		if err := os.WriteFile(htmlPath, []byte(html), 0o644); err != nil {
-			j.finish("error", "写取证页失败: "+err.Error())
+			j.finish("error", "failed to write evidence page: "+err.Error())
 			return
 		}
 		size, err := repeater.CaptureScreenshotCtx(j.Ctx, htmlPath, pngPath, 1600, 1000)
@@ -166,7 +168,7 @@ func (s *Server) startRepJob(kind string, body map[string]any) string {
 			j.mu.Lock()
 			j.Html = htmlPath
 			j.mu.Unlock()
-			j.finish("error", "截图失败: "+err.Error())
+			j.finish("error", "screenshot failed: "+err.Error())
 			return
 		}
 		j.mu.Lock()
@@ -179,7 +181,7 @@ func (s *Server) startRepJob(kind string, body map[string]any) string {
 	return id
 }
 
-// POST /api/tools/repeater/send — 启动发送任务。
+// POST /api/tools/repeater/send — start a send job.
 func (s *Server) repeaterSend(w http.ResponseWriter, r *http.Request) {
 	body, ok := decodeBodyMap(w, r)
 	if !ok {
@@ -188,7 +190,7 @@ func (s *Server) repeaterSend(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"job_id": s.startRepJob("send", body)})
 }
 
-// POST /api/tools/repeater/capture — 启动 发送+取证页+截图 任务。
+// POST /api/tools/repeater/capture — start a send + evidence page + screenshot job.
 func (s *Server) repeaterCapture(w http.ResponseWriter, r *http.Request) {
 	body, ok := decodeBodyMap(w, r)
 	if !ok {
@@ -197,14 +199,14 @@ func (s *Server) repeaterCapture(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"job_id": s.startRepJob("capture", body)})
 }
 
-// GET /api/tools/repeater/job/{id} — 轮询任务状态与结果。
+// GET /api/tools/repeater/job/{id} — poll job status and result.
 func (s *Server) repeaterJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	repJobs.Lock()
 	j := repJobs.m[id]
 	repJobs.Unlock()
 	if j == nil {
-		writeErr(w, 404, "任务不存在或已过期")
+		writeErr(w, 404, "job not found or expired")
 		return
 	}
 	j.mu.Lock()
@@ -224,20 +226,20 @@ func (s *Server) repeaterJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
-// POST /api/tools/repeater/stop — 取消运行中的任务（context 级真取消）。
+// POST /api/tools/repeater/stop — cancel a running job (real cancellation at the context level).
 func (s *Server) repeaterStop(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		JobID string `json:"job_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.JobID == "" {
-		writeErr(w, 400, "job_id 必填")
+		writeErr(w, 400, "job_id is required")
 		return
 	}
 	repJobs.Lock()
 	j := repJobs.m[body.JobID]
 	repJobs.Unlock()
 	if j == nil {
-		writeErr(w, 404, "任务不存在或已过期")
+		writeErr(w, 404, "job not found or expired")
 		return
 	}
 	j.Cancel()
@@ -249,8 +251,8 @@ func (s *Server) repeaterStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "state": "stopped"})
 }
 
-// repSanitizeBodies 把结果里的二进制响应体改写为 hex 预览文本（每跳 + 最终跳）。
-// 判定：非法 UTF-8 或不可打印控制字符占比 > 8%。
+// repSanitizeBodies rewrites binary response bodies in the result as hex preview text (every hop
+// plus the final hop). Criterion: invalid UTF-8, or more than 8% unprintable control characters.
 func repSanitizeBodies(res *repeater.Result) {
 	if res == nil {
 		return
@@ -294,7 +296,7 @@ func isMostlyText(s string) bool {
 	if total == 0 {
 		return true
 	}
-	// 非法 UTF-8：utf8.ValidString 判整体；控制字符按占比
+	// invalid UTF-8: utf8.ValidString checks the whole string; control characters by ratio
 	if !utf8.ValidString(s) && float64(bad)/float64(total) > 0.02 {
 		return false
 	}

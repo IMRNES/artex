@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// 反编译小程序源码 zip：app.json + 一个带 API 域名和硬编码密钥的 js。
+// A decompiled mini-program source zip: app.json plus one js file carrying an API domain and a hardcoded secret.
 func TestParseMiniSourceZip(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "decompiled.zip")

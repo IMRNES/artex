@@ -1,9 +1,11 @@
 package agent
 
-// tools_survey.go — 资产测绘 agent 工具（FOFA/Quake/Hunter，移植自哨兵 asset-tool.ts，MIT）。
-// 三个独立工具而非一个 query 参数：三家语法不同，统一入口会静默查空。
-// 输出格式照抄：命中头行 + 编号记录（banner 截 400）+ 尾注（空结果提示/翻页/
-// 配额/证据路径），全文 12000 字符截断。未配置/未验证的平台直接报错引导配置。
+// tools_survey.go — the asset-survey agent tools (FOFA/Quake/Hunter, ported from the sentinel's
+// asset-tool.ts, MIT). Three separate tools rather than one query parameter: the three use
+// different syntaxes, and a unified entry point would silently return nothing. The output format is
+// copied as-is: a hit-count header line + numbered records (banner truncated to 400) + trailing
+// notes (empty-result hint/pagination/quota/evidence path), the whole text truncated at 12000
+// characters. A platform that is unconfigured or unverified errors out and points at the settings.
 
 import (
 	"context"
@@ -15,34 +17,34 @@ import (
 	"github.com/Autumn-27/artex/survey"
 )
 
-// SetSurveyService wires the asset-survey service (nil = tools report 未配置).
+// SetSurveyService wires the asset-survey service (nil = the tools report "not configured").
 func (t *ToolSet) SetSurveyService(svc *survey.Service) { t.surveySvc = svc }
 
 func (t *ToolSet) surveyTool(p survey.Platform) actool.CoreTool {
 	return readTool(string(p)+"_search",
-		fmt.Sprintf("%s 资产测绘：按 %s 自己的语法查询公网资产（域名/IP/端口/标题/服务/指纹），返回归一化记录并落证据。语法示例：%s。翻页用 page。", survey.Label(p), survey.Label(p), survey.Syntax(p)),
+		fmt.Sprintf("%s asset survey: query public assets (domain/IP/port/title/service/fingerprint) using %s's own syntax; returns normalised records and writes evidence. Syntax example: %s. Use page to paginate.", survey.Label(p), survey.Label(p), survey.Syntax(p)),
 		obj(map[string]any{
-			"query": str(fmt.Sprintf("%s 语法的查询语句，如 ip=\"1.1.1.1\" / domain=\"example.com\"", survey.Label(p))),
-			"page":  intp("页码，从 1 开始，默认 1"),
-			"size":  intp("每页条数，默认 20，最大 100"),
+			"query": str(fmt.Sprintf("a query in %s syntax, e.g. ip=\"1.1.1.1\" / domain=\"example.com\"", survey.Label(p))),
+			"page":  intp("page number, starting at 1, default 1"),
+			"size":  intp("results per page, default 20, maximum 100"),
 		}, "query"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.surveySvc == nil {
-				return actool.Errorf("资产测绘服务不可用"), nil
+				return actool.Errorf("the asset-survey service is unavailable"), nil
 			}
 			var a struct {
 				Query string
 				Page, Size int
 			}
 			if err := json.Unmarshal(in, &a); err != nil || strings.TrimSpace(a.Query) == "" {
-				return actool.Errorf("query 必填（空查询不支持，语法见工具说明）"), nil
+				return actool.Errorf("query is required (empty queries are not supported; see the tool description for the syntax)"), nil
 			}
 			res, err := t.surveySvc.Search(ctx, p, strings.TrimSpace(a.Query), a.Page, a.Size)
 			if err != nil {
-				return actool.Errorf("查询失败: " + err.Error() + "；若提示令牌或额度问题，请让操作员在「设置-资产测绘」检查"), nil
+				return actool.Errorf("query failed: " + err.Error() + "; if it mentions a token or quota problem, ask the operator to check Settings → Asset survey"), nil
 			}
 			var sb strings.Builder
-			fmt.Fprintf(&sb, "%s 查询 %s 第 %d 页（每页 %d）：命中 %d 条，本页 %d 条\n",
+			fmt.Fprintf(&sb, "%s query %s, page %d (%d per page): %d hits, %d on this page\n",
 				survey.Label(p), res.Query, res.Page, res.Size, res.Total, res.Count)
 			for i, r := range res.Records {
 				fmt.Fprintf(&sb, "\n%d. %s:%s\n", i+1, r.IP, r.Port)
@@ -65,15 +67,15 @@ func (t *ToolSet) surveyTool(p survey.Platform) actool.CoreTool {
 			}
 			sb.WriteString("\n")
 			if res.Count == 0 {
-				fmt.Fprintf(&sb, "（本页无结果。空结果 ≠ 目标不存在；检查语法：%s；换更宽的条件或去掉限定再试）\n", survey.Syntax(p))
+				fmt.Fprintf(&sb, "(No results on this page. An empty result does not mean the target is absent; check the syntax: %s; try a broader query or drop a restriction)\n", survey.Syntax(p))
 			} else if int64(res.Page*res.Size) < res.Total {
-				fmt.Fprintf(&sb, "还有更多结果：用 page=%d 取下一页\n", res.Page+1)
+				fmt.Fprintf(&sb, "More results available: fetch the next page with page=%d\n", res.Page+1)
 			}
 			if res.Quota != "" {
-				fmt.Fprintf(&sb, "额度：%s\n", res.Quota)
+				fmt.Fprintf(&sb, "Quota: %s\n", res.Quota)
 			}
 			if res.EvidencePath != "" {
-				fmt.Fprintf(&sb, "原始响应已写入：%s\n", res.EvidencePath)
+				fmt.Fprintf(&sb, "Raw response written to: %s\n", res.EvidencePath)
 			}
 			return actool.Text(vulnPreview(sb.String(), 12000)), nil
 		})

@@ -3,7 +3,7 @@
 // c2-shell-panel.tsx — C2 Reverse Shell panel: SSE output streaming + POST command submission (interactive)
 // c2-agent-builder.tsx — Agent Generatorpanel: parameters → API → download
 import React from "react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { TerminalIcon, XIcon, PackageIcon, DownloadIcon, CogIcon, ShieldIcon } from "lucide-react";
 
 // ---------- Reverse Shell ----------
@@ -134,9 +134,9 @@ const AGENT_FORMATS: { value: string; label: string }[] = [
   { value: "linux_elf", label: "Linux x64 ELF" },
   { value: "linux_elf_g", label: "Linux x64 ELF (debug build)" },
   { value: "linux_arm64", label: "Linux ARM64 ELF" },
-  { value: "darwin_amd64", label: "macOS Intel（x64）" },
-  { value: "darwin_arm64", label: "macOS Apple Silicon（ARM64）" },
-  { value: "shellcode", label: "Shellcode（donut）" },
+  { value: "darwin_amd64", label: "macOS Intel (x64)" },
+  { value: "darwin_arm64", label: "macOS Apple Silicon (ARM64)" },
+  { value: "shellcode", label: "Shellcode (donut)" },
 ];
 
 export function C2AgentBuilder() {
@@ -160,9 +160,17 @@ export function C2AgentBuilder() {
         id: l.id, name: l.name, host: l.host, port: l.port, protocol: l.protocol ?? "",
       }));
       setListeners(list);
+      setErr("");
       if (list.length > 0 && !listenerId) setListenerId(list[0].id);
     } catch (e) {
-      setErr("Failed to load listeners: " + (e instanceof Error ? e.message : String(e)));
+      // 503 means the teamserver connection is unconfigured, not down. Say which, and point
+      // at the fix: the operator otherwise reads "unreachable" and hunts a server that was
+      // never wired up.
+      const status = e instanceof ApiError ? e.status : 0;
+      const detail = e instanceof Error ? e.message : String(e);
+      setErr(status === 503
+        ? `No C2 teamserver configured. Set the goc2 URL and admin token in the C2 console's Settings, then reopen this panel. (${detail})`
+        : `Failed to load listeners: ${detail}`);
     }
   }, [listenerId]);
 
