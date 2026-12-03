@@ -28,9 +28,9 @@ type ReviewBackground struct {
 // attack on an unknown system.
 type ReviewScope struct {
 	TaskID       string   `json:"task_id,omitempty"`
-	Goal         string   `json:"goal,omitempty"`            // the human-written task goal (truncated)
-	InScope      []string `json:"in_scope,omitempty"`        // registered targets (deduplicated, capped)
-	InScopeTotal int      `json:"in_scope_total,omitempty"`  // total registered targets
+	Goal         string   `json:"goal,omitempty"`           // the human-written task goal (truncated)
+	InScope      []string `json:"in_scope,omitempty"`       // registered targets (deduplicated, capped)
+	InScopeTotal int      `json:"in_scope_total,omitempty"` // total registered targets
 	Note         string   `json:"note,omitempty"`
 }
 

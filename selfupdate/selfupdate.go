@@ -13,9 +13,9 @@
 //
 // A complete upgrade spans three process starts:
 //
-//	1. the old server receives /api/update/apply → download and verify → stage artex.new → exit 75
-//	2. the script relaunches the old version → Bootstrap finds artex.new → verify + smoke test → swap → exit 75
-//	3. the script relaunches, now the new version → Bootstrap records one attempt → clears the marker once startup succeeds
+//  1. the old server receives /api/update/apply → download and verify → stage artex.new → exit 75
+//  2. the script relaunches the old version → Bootstrap finds artex.new → verify + smoke test → swap → exit 75
+//  3. the script relaunches, now the new version → Bootstrap records one attempt → clears the marker once startup succeeds
 //
 // Any failure reverts to the old version: if step 2 fails verification the staged file is deleted
 // and the old version keeps running; if step 3 misses the marker three times in a row (it crashes

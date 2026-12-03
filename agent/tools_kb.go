@@ -76,18 +76,18 @@ func (t *ToolSet) kbSearchTool() actool.CoreTool {
 
 // dictHooks is the dictionary read/write callback injected by the server (decoupling the agent from the server package).
 var dictHooks struct {
-	add    func(kind, value, note string) error
-	query  func(kind, q string, limit int) ([]DictEntry, error)
+	add   func(kind, value, note string) error
+	query func(kind, q string, limit int) ([]DictEntry, error)
 }
 
 // DictEntry is a dictionary entry (the agent-side view).
 type DictEntry struct {
-	Kind     string `json:"kind"`
-	Value    string `json:"value"`
-	Note     string `json:"note"`
-	Context  string `json:"context"`
-	HitCount int    `json:"hit_count"`
-	LastStatus int `json:"last_status"`
+	Kind       string `json:"kind"`
+	Value      string `json:"value"`
+	Note       string `json:"note"`
+	Context    string `json:"context"`
+	HitCount   int    `json:"hit_count"`
+	LastStatus int    `json:"last_status"`
 }
 
 // SetDictHooks injects the hooks at server startup.

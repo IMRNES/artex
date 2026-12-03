@@ -24,46 +24,46 @@ import (
 const (
 	// MaxArtifactBytes caps any single artifact (300MB, mirrors AI-PENTEST).
 	MaxArtifactBytes = 300 << 20
-	maxTextFile      = 2 << 20   // per-file text cap fed into regex pass
-	maxTextTotal     = 24 << 20  // total text budget per artifact
-	maxFiles         = 3000      // file listing cap
-	maxEndpoints     = 5000      // endpoint cap
-	maxSecrets       = 200       // secret cap
+	maxTextFile      = 2 << 20  // per-file text cap fed into regex pass
+	maxTextTotal     = 24 << 20 // total text budget per artifact
+	maxFiles         = 3000     // file listing cap
+	maxEndpoints     = 5000     // endpoint cap
+	maxSecrets       = 200      // secret cap
 )
 
 // Endpoint is one normalized backend API call.
 type Endpoint struct {
-	Method        string   `json:"method"`
-	Scheme        string   `json:"scheme"`
-	Host          string   `json:"host"`
-	Path          string   `json:"path"`
-	QueryKeys     []string `json:"query_keys,omitempty"`
-	BodyKeys      []string `json:"body_keys,omitempty"`
-	AuthHeaders   []string `json:"auth_headers,omitempty"`
-	ContentType   string   `json:"content_type,omitempty"`
-	SampleRequest string   `json:"sample_request,omitempty"`
-	SampleResponse string  `json:"sample_response,omitempty"`
-	Source        string   `json:"source,omitempty"`
-	HitCount      int      `json:"hit_count"`
+	Method         string   `json:"method"`
+	Scheme         string   `json:"scheme"`
+	Host           string   `json:"host"`
+	Path           string   `json:"path"`
+	QueryKeys      []string `json:"query_keys,omitempty"`
+	BodyKeys       []string `json:"body_keys,omitempty"`
+	AuthHeaders    []string `json:"auth_headers,omitempty"`
+	ContentType    string   `json:"content_type,omitempty"`
+	SampleRequest  string   `json:"sample_request,omitempty"`
+	SampleResponse string   `json:"sample_response,omitempty"`
+	Source         string   `json:"source,omitempty"`
+	HitCount       int      `json:"hit_count"`
 }
 
 // Analysis is the structured result of parsing one artifact.
 type Analysis struct {
-	Carrier    string   `json:"carrier"`
-	Format     string   `json:"format"`
-	AppID      string   `json:"appid,omitempty"`
-	Package    string   `json:"package,omitempty"`
-	BundleID   string   `json:"bundle_id,omitempty"`
-	VersionName string  `json:"versionName,omitempty"`
-	Pages      []string `json:"pages,omitempty"`
-	Subpackages []string `json:"subpackages,omitempty"`
-	Permissions []string `json:"permissions,omitempty"`
-	Domains    []string `json:"domains"`
-	Endpoints  []Endpoint `json:"endpoints"`
-	Secrets    []Secret `json:"secrets"`
-	RiskHints  []string `json:"risk_hints"`
-	Files      []FileInfo `json:"files,omitempty"`
-	Stats      Stats    `json:"stats"`
+	Carrier     string     `json:"carrier"`
+	Format      string     `json:"format"`
+	AppID       string     `json:"appid,omitempty"`
+	Package     string     `json:"package,omitempty"`
+	BundleID    string     `json:"bundle_id,omitempty"`
+	VersionName string     `json:"versionName,omitempty"`
+	Pages       []string   `json:"pages,omitempty"`
+	Subpackages []string   `json:"subpackages,omitempty"`
+	Permissions []string   `json:"permissions,omitempty"`
+	Domains     []string   `json:"domains"`
+	Endpoints   []Endpoint `json:"endpoints"`
+	Secrets     []Secret   `json:"secrets"`
+	RiskHints   []string   `json:"risk_hints"`
+	Files       []FileInfo `json:"files,omitempty"`
+	Stats       Stats      `json:"stats"`
 }
 
 // Secret is one hardcoded credential hit.
@@ -101,11 +101,11 @@ var (
 	reDataBlk  = regexp.MustCompile(`data\s*:\s*\{([^}]{0,800})\}`)
 	reJSONKey  = regexp.MustCompile(`([A-Za-z_$][\w$]*)\s*:`)
 
-	reAKID  = regexp.MustCompile(`\b(LTAI[0-9A-Za-z]{12,24})\b`)
-	reAKSK  = regexp.MustCompile(`(?i)\b(access[_-]?key[_-]?secret|secret[_-]?key|sk-[A-Za-z0-9]{20,})\b['"]?\s*[:=]\s*['"]([A-Za-z0-9/+=_-]{16,64})['"]`)
-	reJWTS  = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}`)
-	rePGSQL = regexp.MustCompile(`(?i)(postgres(?:ql)?|mysql|mongodb(?:\+srv)?)://[^\s'"<>]{6,}`)
-	reAPIKey= regexp.MustCompile(`(?i)\b(api[_-]?key|app[_-]?secret|appkey)\b['"]?\s*[:=]\s*['"]([A-Za-z0-9_-]{16,64})['"]`)
+	reAKID   = regexp.MustCompile(`\b(LTAI[0-9A-Za-z]{12,24})\b`)
+	reAKSK   = regexp.MustCompile(`(?i)\b(access[_-]?key[_-]?secret|secret[_-]?key|sk-[A-Za-z0-9]{20,})\b['"]?\s*[:=]\s*['"]([A-Za-z0-9/+=_-]{16,64})['"]`)
+	reJWTS   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}`)
+	rePGSQL  = regexp.MustCompile(`(?i)(postgres(?:ql)?|mysql|mongodb(?:\+srv)?)://[^\s'"<>]{6,}`)
+	reAPIKey = regexp.MustCompile(`(?i)\b(api[_-]?key|app[_-]?secret|appkey)\b['"]?\s*[:=]\s*['"]([A-Za-z0-9_-]{16,64})['"]`)
 )
 
 func isTextName(name string) bool {
@@ -679,8 +679,8 @@ type harFile struct {
 				} `json:"postData"`
 			} `json:"request"`
 			Response struct {
-				Status    int    `json:"status"`
-				Content   struct {
+				Status  int `json:"status"`
+				Content struct {
 					MimeType string `json:"mimeType"`
 					Text     string `json:"text"`
 				} `json:"content"`

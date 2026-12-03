@@ -149,13 +149,13 @@ type ToolSet struct {
 	// exists in the live capture store during prove_goal. Planner.Plan wires it
 	// from the finding recorder; nil or any error fails closed.
 	trafficProofChecker func(ctx context.Context, trafficID string) (bool, error)
-	as                  *db.AssetStore   // asset store (optional; nil = asset tools not available)
-	cs                  *db.CompanyStore // company store (optional)
-	pocs                *db.PocStore     // POC store (optional; nil = poc tools unavailable)
-	vulns               *db.VulnStore    // vulnerability store (optional; nil = vuln tools unavailable)
-	surveySvc           *survey.Service  // asset survey (optional; nil = survey tools unavailable)
+	as                  *db.AssetStore    // asset store (optional; nil = asset tools not available)
+	cs                  *db.CompanyStore  // company store (optional)
+	pocs                *db.PocStore      // POC store (optional; nil = poc tools unavailable)
+	vulns               *db.VulnStore     // vulnerability store (optional; nil = vuln tools unavailable)
+	surveySvc           *survey.Service   // asset survey (optional; nil = survey tools unavailable)
 	apimodels           *db.ApiModelStore // business modelling (optional; nil = api_model tools unavailable)
-	droidDir            string           // on-disk directory for the droid file tools (screenshot/pull/push/install)
+	droidDir            string            // on-disk directory for the droid file tools (screenshot/pull/push/install)
 	ts                  *db.ExplorationStore
 	factTraffic         FactTrafficLookup // proxy capture store for fact classification; nil = activity-only
 	worker              string

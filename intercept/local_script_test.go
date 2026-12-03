@@ -23,12 +23,12 @@ func TestExtractScriptPath(t *testing.T) {
 		{"node --experimental-modules tool.js", "tool.js"},
 		{"env API=1 python3 a.py", "a.py"},
 		{"sudo python3 a.py", "a.py"},
-		{"python3 -c 'print(1)'", ""},                    // -c inline code is not a file
-		{"curl -s http://x/ | bash", ""},                 // a pipe does not count
+		{"python3 -c 'print(1)'", ""},                     // -c inline code is not a file
+		{"curl -s http://x/ | bash", ""},                  // a pipe does not count
 		{"python3", ""},                                   // no script argument
-		{"echo python3 a.py", ""},                        // the runner is not first
-		{"python3 -m http.server 8000", ""},            // -m takes a module name, not a file
-		{"./custom-runner a.py", ""},                     // custom runners are not recognised
+		{"echo python3 a.py", ""},                         // the runner is not first
+		{"python3 -m http.server 8000", ""},               // -m takes a module name, not a file
+		{"./custom-runner a.py", ""},                      // custom runners are not recognised
 		{"python3 'my script.py' --flag", "my script.py"}, // quoted, with a space
 	}
 	for _, c := range cases {

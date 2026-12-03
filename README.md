@@ -10,10 +10,10 @@
 Self-hosted multi-agent offensive security. A planner explores, workers run real tools,
 and every finding stays bound to the assets and HTTP traffic that prove it.
 
-[![Release](https://img.shields.io/github/v/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
-[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
-[![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
+[![Release](https://img.shields.io/github/v/release/IMRNES/artex?label=release&color=6b34db)](https://github.com/IMRNES/artex/releases)
+[![License](https://img.shields.io/github/license/IMRNES/artex?color=6b34db)](LICENSE)
+[![CI](https://github.com/IMRNES/artex/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/IMRNES/artex/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/github/go-mod/go-version/IMRNES/artex?color=6b34db)](go.mod)
 
 [Quick start](#quick-start) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Install](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
 
@@ -43,10 +43,10 @@ justify it, and every autonomous action passes through scope rules, approval gat
 ## Quick start
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/IMRNES/artex.git
+cd artex
 cp .env.example .env            # set POSTGRES_PASSWORD (and optionally an LLM key)
-docker compose up -d --build    # builds from this checkout, starts PostgreSQL
+docker compose up -d            # pulls the CI-built image, starts PostgreSQL
 ```
 
 Open **http://localhost:8787**. On the first visit `/setup` asks for the one-time setup token
@@ -56,10 +56,10 @@ printed at startup:
 docker compose logs artex | grep "Setup token"
 ```
 
-> Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
-> Registry at `ghcr.io/baarai/artex` from the next tagged release; v0.7.0 predates the publish
-> step. For pulling the prebuilt image and all other installation paths (script, binaries,
-> source, release archives), see [Installation](#installation).
+> Every push to `main` publishes `ghcr.io/imrnes/artex:sha-<commit>` and `:latest`; each `v*` tag
+> also publishes `:v<version>` and `:<version>`. The image is built in GitHub Actions, so a host
+> only ever pulls. For all installation paths (script, Compose, binaries, source, release
+> archives), see [Installation](#installation).
 
 ---
 
@@ -316,14 +316,14 @@ worker remains confined to the intent it claimed.
 ### Option 1: one-click install script (recommended)
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/IMRNES/artex.git
+cd artex
 ./install.sh
 ```
 
-The script detects or installs Docker, then offers **① all-Docker** (writes `.env`, runs
-`docker compose up -d --build`) or **② local build and run** (generates `config.json`, builds the
-embedded binary, starts it).
+The script detects or installs Docker, then offers **① all-Docker** (writes `.env`, pulls the
+prebuilt image and starts the stack) or **② local build and run** (generates `config.json`, builds
+the embedded binary from source, starts it).
 
 Open **http://localhost:8787**; `/setup` asks for the one-time setup token printed at startup
 (`docker compose logs artex | grep "Setup token"`).
@@ -332,41 +332,42 @@ The UI listens on `127.0.0.1` by default. To reach it from another machine (or f
 ARTEX runs inside WSL), set `ARTEX_BIND_ADDR=0.0.0.0` in `.env` (the setup token still protects the
 first-run claim), or keep loopback and use a reverse proxy or SSH tunnel.
 
-### Option 2: Docker (Compose checkout build or prebuilt GHCR image)
+### Option 2: Docker (prebuilt image)
 
-Build from a checkout with Docker Compose:
+The image is built and published by CI; nothing is compiled locally. Every push to `main` publishes
+`ghcr.io/imrnes/artex:sha-<commit>` and `:latest`, and each `v*` tag publishes `:v<version>` and
+`:<version>` as well. A tag is immutable, so pinning one makes a deploy reproducible and rollback a
+matter of naming the previous tag.
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
-cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
-docker compose up -d --build
-# → http://localhost:8787
+curl -fsSLO https://raw.githubusercontent.com/IMRNES/artex/main/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/IMRNES/artex/main/.env.example
+cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
+docker compose pull
+docker compose up -d
+# → http://localhost:8787  (docker compose logs artex | grep "Setup token")
 ```
 
-The checkout build needs the Docker **buildx** plugin (BuildKit). Docker Desktop and
-get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) may not. If
-`docker buildx version` fails, install `docker-buildx-plugin` or `docker-buildx`, or on macOS
-`brew install docker-buildx`. Without it the build stops at the first stage with
-`failed to parse platform`.
-
-The release workflow publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to GitHub
-Container Registry on each `v*` tag, with tags `:latest`, `:v<version>`, and `:<version>`.
-v0.7.0 predates that step, so there is no `artex` package yet: until the next tagged release,
-use the checkout build above, and `docker-compose.ghcr.yml` and the `docker pull` below will
-fail with `denied`. GHCR packages start private; after the first publish the package visibility
-must be set to Public, and the release workflow verifies that the image pulls anonymously and
-fails the job otherwise.
-
-Once the image is published, the standalone container requires an existing PostgreSQL database
-reachable from the container.
-Set the `ARTEX_PG_*` variables below. The example uses Docker Desktop's
-`host.docker.internal` to reach PostgreSQL on the host. On native Linux Docker Engine, add
-`--add-host=host.docker.internal:host-gateway` to `docker run` for a host database, or use
-the reachable hostname of your database server.
+Update the stack without a git checkout:
 
 ```bash
-docker pull ghcr.io/baarai/artex:latest
+ARTEX_IMAGE_TAG=sha-<commit> docker compose pull
+ARTEX_IMAGE_TAG=sha-<commit> docker compose up -d
+```
+
+Pin a version with `ARTEX_IMAGE_TAG=v0.7.1` in `.env` (or `sha-<commit>`); unset uses `latest`. The
+Compose file persists `./data` and `./keys` and mounts a host `./skills` directory over the built-in
+`/app/skills`, so a skill can be edited without rebuilding the image; remove that mount to use the
+baked-in copy.
+
+Running the container directly instead of through Compose requires an existing PostgreSQL database
+reachable from the container. Set the `ARTEX_PG_*` variables below. The example uses Docker
+Desktop's `host.docker.internal` to reach PostgreSQL on the host. On native Linux Docker Engine, add
+`--add-host=host.docker.internal:host-gateway` to `docker run` for a host database, or use the
+reachable hostname of your database server.
+
+```bash
+docker pull ghcr.io/imrnes/artex:latest
 
 mkdir -p data keys
 docker run -d --name artex \
@@ -382,46 +383,17 @@ docker run -d --name artex \
   -e ARTEX_JWT_KEY_DIR=/app/keys \
   -v "$PWD/data:/app/data" \
   -v "$PWD/keys:/app/keys" \
-  ghcr.io/baarai/artex:latest
+  ghcr.io/imrnes/artex:latest
 # → http://localhost:8787  (docker logs artex | grep "Setup token")
 ```
 
-In `docker-compose.yml` and `docker-compose.ghcr.yml`, `POSTGRES_PASSWORD` is passed to ARTEX as
-its own variable. The server percent-encodes it into the connection URL, so a password may contain
-`/`, `?`, `%`, `@`, `:` or spaces. In `.env`, quote a value that contains `#`, and write `$$` for a
-literal `$`. The `ARTEX_PG_*` variables take the password raw; quote it in a shell.
+In `docker-compose.yml`, `POSTGRES_PASSWORD` is passed to ARTEX as its own variable. The server
+percent-encodes it into the connection URL, so a password may contain `/`, `?`, `%`, `@`, `:` or
+spaces. In `.env`, quote a value that contains `#`, and write `$$` for a literal `$`. The
+`ARTEX_PG_*` variables take the password raw; quote it in a shell.
 
 The image includes a scanner toolchain (`nmap`, `nuclei`, `httpx`, `katana`, `ffuf`, `dalfox`,
-`sqlmap`, `ripgrep`, `curl`, `npm`, …) and built-in `/app/skills`. The GHCR Compose file below
-persists `./keys` and `./data`; it does not mount a host `skills/` directory, so the image's
-built-in skills are used.
-
-#### Compose stack from the prebuilt image
-
-`docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
-checkout build. The image is not published yet: v0.7.0 predates the GHCR publish step, so use the
-checkout build above until the next tagged release. Once the first image is published, download
-the file and `.env.example` once:
-
-```bash
-curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.ghcr.yml
-curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/.env.example
-cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
-# → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs artex | grep "Setup token")
-```
-
-Update the stack without a git checkout:
-
-```bash
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
-```
-
-Pin a version with `ARTEX_IMAGE_TAG=v0.7.1` in `.env` (or `0.7.1`); unset uses `latest`. To use
-custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
-volumes, which overrides the built-in `/app/skills`.
+`sqlmap`, `ripgrep`, `curl`, `npm`, …) and built-in `/app/skills`.
 
 For remote MCP you can choose `http` (Streamable HTTP) or `sse` (legacy SSE) in system settings.
 Legacy SSE servers usually establish the event stream with `GET /sse` and receive JSON-RPC over
@@ -429,7 +401,7 @@ Legacy SSE servers usually establish the event stream with `GET /sse` and receiv
 
 ### Option 3: prebuilt binaries (Releases)
 
-Download the zip for your platform from [Releases](https://github.com/BaaRai/ARTEX/releases). It
+Download the zip for your platform from [Releases](https://github.com/IMRNES/artex/releases). It
 contains `artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`:
 
 ```bash
@@ -449,7 +421,7 @@ neither.
 
 ```bash
 sha256sum -c SHA256SUMS                           # add --ignore-missing if you downloaded only some zips
-gh attestation verify <zip> --repo BaaRai/ARTEX   # built by this repository's release workflow
+gh attestation verify <zip> --repo IMRNES/artex   # built by this repository's release workflow
 ```
 
 ### Option 4: build the single binary from source
@@ -623,7 +595,7 @@ service, the `depends_on` block, and the `pgdata` volume from `docker-compose.ym
 ```yaml
 services:
   artex:
-    image: ghcr.io/baarai/artex:latest
+    image: ghcr.io/imrnes/artex:latest
     security_opt:
       - "no-new-privileges:true"
     environment:
@@ -819,32 +791,29 @@ Your data is unaffected: `./data`, the `pgdata` volume and `./skills` are not pa
 #### Option 1: one-click update script
 
 ```bash
-cd ARTEX
+cd artex
 ./update.sh
 ```
 
-The script optionally `git pull`s, then offers **① Docker update** (`docker compose build artex` →
-`docker compose up -d artex`) or **② local build update** (rebuild the frontend static assets, then
-recompile `./artex`; restart the process for it to take effect).
+The script optionally `git pull`s, then offers **① Docker update** (`docker compose pull artex` →
+`docker compose up -d artex`, no local build) or **② local build update** (rebuild the frontend
+static assets, then recompile `./artex`; restart the process for it to take effect).
 
-#### Option 2: Docker (Compose or GHCR image)
+#### Option 2: Docker (prebuilt image)
 
 ```bash
-cd ARTEX
-git pull
-docker compose build artex
+docker compose pull artex
 docker compose up -d artex
 docker image prune -f            # optional
 ```
 
-If running the prebuilt `ghcr.io/baarai/artex` container directly, pull the new tag (`docker pull
-ghcr.io/baarai/artex:latest` or a pinned `:v<version>`) and recreate the container with the same
-`/app/data` and `/app/keys` mounts. If you run the prebuilt Compose stack, the update is:
+Pin a specific build with `ARTEX_IMAGE_TAG=sha-<commit>` or `ARTEX_IMAGE_TAG=v<version>`; unset
+follows `latest`. To go back to the previous image, name the previous tag — the tags are immutable,
+so this needs no rebuild.
 
-```bash
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
-```
+If running the container directly instead of through Compose, pull the new tag (`docker pull
+ghcr.io/imrnes/artex:latest` or a pinned one) and recreate the container with the same
+`/app/data` and `/app/keys` mounts.
 
 #### Option 3: prebuilt binaries
 

@@ -13,11 +13,11 @@ import (
 
 // FindingUpgrade is the upgrade field set for one finding.
 type FindingUpgrade struct {
-	Cvss        float64        `json:"cvss"`
-	CvssVector  string         `json:"cvss_vector"`
-	Packet      string         `json:"packet"`
-	Repro       string         `json:"repro"`
-	Remediation string         `json:"remediation"`
+	Cvss        float64           `json:"cvss"`
+	CvssVector  string            `json:"cvss_vector"`
+	Packet      string            `json:"packet"`
+	Repro       string            `json:"repro"`
+	Remediation string            `json:"remediation"`
 	Review      *db.FindingReview `json:"review,omitempty"`
 }
 

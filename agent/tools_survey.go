@@ -13,8 +13,8 @@ import (
 	"fmt"
 	"strings"
 
-	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/artex/survey"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // SetSurveyService wires the asset-survey service (nil = the tools report "not configured").
@@ -33,7 +33,7 @@ func (t *ToolSet) surveyTool(p survey.Platform) actool.CoreTool {
 				return actool.Errorf("the asset-survey service is unavailable"), nil
 			}
 			var a struct {
-				Query string
+				Query      string
 				Page, Size int
 			}
 			if err := json.Unmarshal(in, &a); err != nil || strings.TrimSpace(a.Query) == "" {

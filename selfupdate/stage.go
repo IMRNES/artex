@@ -57,7 +57,8 @@ func Stage(ctx context.Context, c *http.Client, rel *Release, currentVersion str
 		return err
 	}
 
-	// The new forang-* naming wins; when absent, fall back to the historical artex-* (up to v0.5.21, for rollbacks).
+	// artex-* is what this repository's build.sh emits; forang-* is the naming of the
+	// line it was ported from, kept as a fallback for an install carried over from it.
 	name := AssetName(rel.TagName, runtime.GOOS, runtime.GOARCH)
 	asset, ok := rel.FindAsset(name)
 	if !ok {
@@ -81,7 +82,7 @@ func Stage(ctx context.Context, c *http.Client, rel *Release, currentVersion str
 		return fmt.Errorf("%s does not list %s; refusing to install an unverified binary", sumsAsset, name)
 	}
 
-// Temp files all land in the target directory so the final rename is atomic within one filesystem
+	// Temp files all land in the target directory so the final rename is atomic within one filesystem
 	// (a cross-device rename fails, and /tmp is often a separate mount).
 	zipPath := p.New + ".zip.part"
 	binPath := p.New + ".part"
@@ -233,7 +234,7 @@ func get(ctx context.Context, c *http.Client, rawURL string) (io.ReadCloser, err
 	if err := checkURL(req.URL); err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "forang-selfupdate")
+	req.Header.Set("User-Agent", "artex-selfupdate")
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, err
@@ -247,16 +248,16 @@ func get(ctx context.Context, c *http.Client, rawURL string) (io.ReadCloser, err
 
 // extractBinary pulls the executable out of the release package.
 //
-// The in-package layout is forang-<version>-<os>-<arch>/forang (from v0.5.22; historical packages
-// up to v0.5.21 used artex-*). Matching is by **base name** rather than a full path: the version
-// appears once in the package name and one wrong character fails the whole upgrade, so base-name
-// lookup survives edits better. Two passes: forang first for new packages, artex second as a
-// fallback for historical packages when rolling back.
+// The in-package layout is artex-<version>-<os>-<arch>/artex, and forang-<version>-<os>-<arch>/forang
+// for packages from the line this fork was ported from. Matching is by **base name** rather than a
+// full path: the version appears once in the package name and one wrong character fails the whole
+// upgrade, so base-name lookup survives edits better. Two passes: artex first, forang second as a
+// fallback for a package carried over from the other line.
 func extractBinary(zipPath, dst string) error {
-	want := "forang"
-	legacyWant := "artex"
+	want := "artex"
+	legacyWant := "forang"
 	if runtime.GOOS == "windows" {
-		want, legacyWant = "forang.exe", "artex.exe"
+		want, legacyWant = "artex.exe", "forang.exe"
 	}
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -310,7 +311,7 @@ func extractBinary(zipPath, dst string) error {
 // checkWritable confirms the directory is writable up front. Without it, a non-root run or a binary
 // in a system directory only fails at the moment of the swap, after tens of MB have downloaded.
 func checkWritable(dir string) error {
-	probe, err := os.CreateTemp(dir, ".forang-update-probe-*")
+	probe, err := os.CreateTemp(dir, ".artex-update-probe-*")
 	if err != nil {
 		return fmt.Errorf("program directory %s is not writable, so automatic update is unavailable (check permissions or upgrade manually): %w", dir, err)
 	}

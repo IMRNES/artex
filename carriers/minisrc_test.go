@@ -18,9 +18,9 @@ func TestParseMiniSourceZip(t *testing.T) {
 	}
 	w := zip.NewWriter(f)
 	files := map[string]string{
-		"app.json":            `{"pages":["pages/index/index"],"entryPagePath":"pages/index/index"}`,
-		"utils/request.js":    "const BASE='https://api.demo-university.example.cn/v1/login';\nwx.request({url:BASE,method:'POST'})",
-		"utils/config.js":     "module.exports={secret_key:'AbCdEf1234567890abcdef12'}",
+		"app.json":             `{"pages":["pages/index/index"],"entryPagePath":"pages/index/index"}`,
+		"utils/request.js":     "const BASE='https://api.demo-university.example.cn/v1/login';\nwx.request({url:BASE,method:'POST'})",
+		"utils/config.js":      "module.exports={secret_key:'AbCdEf1234567890abcdef12'}",
 		"pages/index/index.js": "Page({data:{}})",
 	}
 	for name, body := range files {

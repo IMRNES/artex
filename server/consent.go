@@ -56,10 +56,10 @@ func split2(s, sep string) [2]string {
 func (s *Server) authConsentGet(w http.ResponseWriter, r *http.Request) {
 	user, at, ok := s.consentAccepted()
 	writeJSON(w, 200, map[string]any{
-		"shape":    consentShape,
-		"hash":     consentHash(),
-		"text":     consentTextZh,
-		"accepted": ok,
+		"shape":       consentShape,
+		"hash":        consentHash(),
+		"text":        consentTextZh,
+		"accepted":    ok,
 		"accepted_by": user,
 		"accepted_at": at,
 	})
@@ -68,7 +68,9 @@ func (s *Server) authConsentGet(w http.ResponseWriter, r *http.Request) {
 // POST /api/auth/consent — record the confirmation (no JWT needed: this happens before login; being able to reach this machine counts as
 // the deployer themselves / a trusted internal network, consistent with Sentinel — the value of the acknowledgement is the record, not the block).
 func (s *Server) authConsentPost(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Acknowledged bool `json:"acknowledged"` }
+	var body struct {
+		Acknowledged bool `json:"acknowledged"`
+	}
 	if err := decode(w, r, &body); err != nil || !body.Acknowledged {
 		writeErr(w, 400, "acknowledged=true is required")
 		return

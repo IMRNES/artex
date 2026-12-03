@@ -17,7 +17,6 @@ package server
 // toggles, views and rotates the token.
 
 import (
-	"time"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -28,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const (
@@ -211,7 +211,6 @@ func (s *Server) gateSet(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"enabled": enabled, "token": token})
 }
-
 
 // gateInternalRequest recognises the local agent's loopback API calls and lets
 // them through. port_scan / dir_scan / fingerprint are implemented by the agent

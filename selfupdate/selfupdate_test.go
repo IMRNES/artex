@@ -325,12 +325,12 @@ func TestExtractBinaryFindsNestedEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	zw := zip.NewWriter(f)
-	// The real release package layout: forang-<version>-<os>-<arch>/forang (from v0.5.22), plus decoy files.
+	// The real release package layout: artex-<version>-<os>-<arch>/artex, plus decoy files.
 	for name, body := range map[string]string{
-		"forang-0.5.22-linux-amd64/README.md":           "readme",
-		"forang-0.5.22-linux-amd64/skills/a.md":         "skill",
-		"pkg/forang" + exe:              "#!/bin/sh\nexit 0\n",
-		"forang-0.5.22-linux-amd64/config.example.json": "{}",
+		"artex-0.5.22-linux-amd64/README.md":           "readme",
+		"artex-0.5.22-linux-amd64/skills/a.md":         "skill",
+		"pkg/artex" + exe:                              "#!/bin/sh\nexit 0\n",
+		"artex-0.5.22-linux-amd64/config.example.json": "{}",
 	} {
 		w, err := zw.Create(name)
 		if err != nil {
@@ -406,16 +406,17 @@ func TestCheckURLRejectsNonGitHub(t *testing.T) {
 }
 
 func TestAssetNameMatchesBuildScript(t *testing.T) {
-	// build.sh's package_binary uses forang-<version>-<os>-<arch>.zip (from v0.5.22; historical assets
-	// up to v0.5.21 were artex-*), with the v prefix dropped from the version. One wrong character here
-	// and one-click update finds no asset on any platform.
-	if got := AssetName("v0.3.8", "linux", "amd64"); got != "forang-0.3.8-linux-amd64.zip" {
+	// build.sh's package_binary uses artex-<version>-<os>-<arch>.zip, with the v prefix dropped
+	// from the version. One wrong character here and one-click update finds no asset on any
+	// platform. forang-* is the naming of the line this fork was ported from, still accepted
+	// as a fallback.
+	if got := AssetName("v0.3.8", "linux", "amd64"); got != "artex-0.3.8-linux-amd64.zip" {
 		t.Errorf("AssetName = %q", got)
 	}
-	if got := AssetName("0.3.8", "windows", "amd64"); got != "forang-0.3.8-windows-amd64.zip" {
+	if got := AssetName("0.3.8", "windows", "amd64"); got != "artex-0.3.8-windows-amd64.zip" {
 		t.Errorf("AssetName = %q", got)
 	}
-	if got := LegacyAssetName("v0.5.21", "linux", "amd64"); got != "artex-0.5.21-linux-amd64.zip" {
+	if got := LegacyAssetName("v0.5.21", "linux", "amd64"); got != "forang-0.5.21-linux-amd64.zip" {
 		t.Errorf("LegacyAssetName = %q", got)
 	}
 }
@@ -463,7 +464,7 @@ func TestSettleIsNoopWithoutMarker(t *testing.T) {
 	}
 }
 
-// TestExtractBinaryLegacyName is the fallback: a historical package (inner name artex) up to v0.5.21 also extracts.
+// TestExtractBinaryLegacyName is the fallback: a package from the forang line (inner name forang) also extracts.
 func TestExtractBinaryLegacyName(t *testing.T) {
 	exe := ""
 	if runtime.GOOS == "windows" {
@@ -476,7 +477,7 @@ func TestExtractBinaryLegacyName(t *testing.T) {
 		t.Fatal(err)
 	}
 	zw := zip.NewWriter(f)
-	w, _ := zw.Create("pkg/artex" + exe)
+	w, _ := zw.Create("pkg/forang" + exe)
 	_, _ = w.Write([]byte("#!/bin/sh\nlegacy-ok\n"))
 	_ = zw.Close()
 	f.Close()
@@ -490,7 +491,7 @@ func TestExtractBinaryLegacyName(t *testing.T) {
 	}
 }
 
-// TestExtractBinaryPrefersNewName must pick forang when both names are present (guards against a future dual-name package).
+// TestExtractBinaryPrefersNewName must pick artex when both names are present (guards against a dual-name package).
 func TestExtractBinaryPrefersNewName(t *testing.T) {
 	exe := ""
 	if runtime.GOOS == "windows" {
@@ -503,10 +504,10 @@ func TestExtractBinaryPrefersNewName(t *testing.T) {
 		t.Fatal(err)
 	}
 	zw := zip.NewWriter(f)
-	w, _ := zw.Create("pkg/artex" + exe)
+	w, _ := zw.Create("pkg/forang" + exe)
 	_, _ = w.Write([]byte("legacy-body"))
-	// The old name is deliberately placed first: a forang hit is final regardless of order
-	w2, _ := zw.Create("pkg/forang" + exe)
+	// The old name is deliberately placed first: an artex hit is final regardless of order
+	w2, _ := zw.Create("pkg/artex" + exe)
 	_, _ = w2.Write([]byte("new-body"))
 	_ = zw.Close()
 	f.Close()
@@ -516,6 +517,6 @@ func TestExtractBinaryPrefersNewName(t *testing.T) {
 		t.Fatalf("extractBinary: %v", err)
 	}
 	if got := readAll(t, dst); got != "new-body" {
-		t.Errorf("the forang naming should win, got %q", got)
+		t.Errorf("the artex naming should win, got %q", got)
 	}
 }

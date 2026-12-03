@@ -152,12 +152,12 @@ func (s *Server) startPortedLoops() {
 		return on
 	}
 
-	s.startFindingReviewLoop()       // findings hub: LLM reviewer drains the queued queue
-	s.wireDoctrineResolver()         // command doctrine doc:<id> reuses the preset pipeline
-	s.startKBDistillLoop()           // knowledge distillation of terminal tasks
-	s.startPocSubLoop()              // POC subscription sync
-	s.startNotifyHealthLoop()        // notification channel health probe (every 6h)
-	s.StartProxySubscriptionLoop()   // egress proxy subscription polling
-	s.StartFeishuWS(s.ctx)           // Feishu long connection (card approval)
-	go s.cleanupOrphanContainers()   // startup sweep of ownerless task containers
+	s.startFindingReviewLoop()     // findings hub: LLM reviewer drains the queued queue
+	s.wireDoctrineResolver()       // command doctrine doc:<id> reuses the preset pipeline
+	s.startKBDistillLoop()         // knowledge distillation of terminal tasks
+	s.startPocSubLoop()            // POC subscription sync
+	s.startNotifyHealthLoop()      // notification channel health probe (every 6h)
+	s.StartProxySubscriptionLoop() // egress proxy subscription polling
+	s.StartFeishuWS(s.ctx)         // Feishu long connection (card approval)
+	go s.cleanupOrphanContainers() // startup sweep of ownerless task containers
 }

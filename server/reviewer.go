@@ -188,7 +188,7 @@ func (s *Server) reviewFinding(id int64) {
 	}
 	var verdict struct {
 		Av, Ac, Pr, Ui, S, C, I, A string
-		Read                       string // none/partial/total
+		Read                       string   // none/partial/total
 		Write, Down, Cross         flexBool // the prompt requires all three to be true/false
 		Dubious                    flexBool
 		Reason                     string

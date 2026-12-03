@@ -9,16 +9,16 @@ package server
 // Same core as the agent tools c2_beacons/c2_exec.
 
 import (
-	"time"
-	"path/filepath"
-	"os"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/c2client"
 )

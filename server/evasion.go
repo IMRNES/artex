@@ -11,9 +11,9 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"embed"
 	"encoding/binary"
 	"encoding/json"
-	"embed"
 	"fmt"
 	"log"
 	"net"
@@ -61,9 +61,9 @@ func (s *Server) c2LoaderGenerateAPI(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		ListenerID any    `json:"listener_id"` // frontend may send a number or string
 		Technique  string `json:"technique"`
-		Format     string `json:"format"`      // payload format: linux_elf, linux_bin, windows_pe, bin, amd64_exe
-		Server     string `json:"server"`      // optional: callback address override
-		AIPoly     bool   `json:"ai_poly"`     // AI source-level polymorphic mutation (LLM semantics-preserving rewrite + compile verification)
+		Format     string `json:"format"`  // payload format: linux_elf, linux_bin, windows_pe, bin, amd64_exe
+		Server     string `json:"server"`  // optional: callback address override
+		AIPoly     bool   `json:"ai_poly"` // AI source-level polymorphic mutation (LLM semantics-preserving rewrite + compile verification)
 		LLMProfile int64  `json:"llm_profile"`
 	}
 	if err := decodeJSON(w, r, &b); err != nil {
@@ -203,7 +203,7 @@ func (s *Server) c2LoaderGenerateAPI(w http.ResponseWriter, r *http.Request) {
 				// Data block declaration fallback: the LLM occasionally deletes the declaration too (observed on 3KB skeleton batches) —
 				// reference present but declaration missing → add a minimal empty declaration (the splice below replaces it wholesale)
 				if !strings.Contains(mutated, "var _ipv4Data") {
-					mutated = strings.Replace(mutated, "func main()", 
+					mutated = strings.Replace(mutated, "func main()",
 						"var _ipv4Data = []string{}\n\nfunc main()", 1)
 				}
 				// Insert the data block declaration before func main() (the LLM keeps the reference but not the declaration — observed consistently)
@@ -212,8 +212,8 @@ func (s *Server) c2LoaderGenerateAPI(w http.ResponseWriter, r *http.Request) {
 					log.Printf("[evasion] AI mutation attempt %d product has no func main(), discarding", attempt)
 					continue
 				}
-					// Splice back (v3): delete the _ipv4Data declaration in any shape (single line/multi-line/with the DATA placeholder —
-					// the old regex only matched the multi-line anchor, and a silent mismatch on a single-line placeholder once produced a 1.7MB empty skeleton), then insert the original data block before func main().
+				// Splice back (v3): delete the _ipv4Data declaration in any shape (single line/multi-line/with the DATA placeholder —
+				// the old regex only matched the multi-line anchor, and a silent mismatch on a single-line placeholder once produced a 1.7MB empty skeleton), then insert the original data block before func main().
 				reDeclAny := regexp.MustCompile(`(?s)var _ipv4Data = \[\]string\{[^}]*\}`)
 				stripped := reDeclAny.ReplaceAllString(mutated, "")
 				ins2 := strings.Index(stripped, "func main()")

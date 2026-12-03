@@ -34,15 +34,16 @@ RECOVER
 update_docker(){
   command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 \
     || die "docker / docker compose not detected; install and deploy with ./install.sh first"
-  docker buildx version >/dev/null 2>&1 \
-    || die "docker buildx not detected; the image build needs it (see the Docker section of the README)"
   [ -f .env ] || die ".env not found; run ./install.sh first to complete the initial deployment"
 
   # Touch only artex: postgres is pinned to 16-alpine and does not need upgrading along
   # (pulling it wastes bandwidth, and a major version bump risks compatibility). artex
   # declares depends_on postgres, so an up with the service name starts pg if needed and leaves a running one untouched.
-  info "Building the image from this checkout (artex only)…"
-  docker compose build artex
+  #
+  # The image comes from GHCR, built by CI. There is no local build: a Go toolchain
+  # and a multi-gigabyte build cache do not belong on a host that only runs the result.
+  info "Pulling the published image (artex only)…"
+  docker compose pull artex
   info "Recreating artex (schema migrates automatically on restart)…"
   docker compose up -d artex
   ok "Update complete → http://localhost:8787"

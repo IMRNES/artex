@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	actool "github.com/Autumn-27/norma/tool"
 	pgdb "github.com/Autumn-27/artex/db"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // SetPocStore wires the POC store (nil = poc tools unavailable).

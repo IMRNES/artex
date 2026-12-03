@@ -1,9 +1,11 @@
 // Package survey — public asset survey (FOFA / 360 Quake / QiAnXin Hunter).
 // Ported from Full-Chain-Sentinel-System asset-platforms.ts + asset-config.ts (MIT);
 // API parameters, auth, pagination and rate-limit semantics are copied verbatim:
-//   FOFA   GET /api/v1/search/all?key=&qbase64=<standard base64>&size=&page=&fields=<fixed list>
-//   Quake  POST /api/v3/search/quake_service  Header X-QuakeToken, body {query,start,size} (start-offset pagination)
-//   Hunter GET /openApi/search?api-key=&search=<base64URL unpadded>&page=&page_size=<snapped to [1,10,20,50,100]>&is_web=1
+//
+//	FOFA   GET /api/v1/search/all?key=&qbase64=<standard base64>&size=&page=&fields=<fixed list>
+//	Quake  POST /api/v3/search/quake_service  Header X-QuakeToken, body {query,start,size} (start-offset pagination)
+//	Hunter GET /openApi/search?api-key=&search=<base64URL unpadded>&page=&page_size=<snapped to [1,10,20,50,100]>&is_web=1
+//
 // Common mechanics: a serial queue per platform; retryable errors (q3005/rate/429) back off
 // 1.5s then 4s, two retries; raw responses land in evidence; queries (failures included) go to
 // the log; config lives in settings (enabled+key+baseUrl+status gating, so only a usable
@@ -68,20 +70,20 @@ type Result struct {
 
 // Config is a single platform configuration (the survey.<platform> settings key, as JSON).
 type Config struct {
-	Enabled  bool   `json:"enabled"`
-	Key      string `json:"key"`
-	BaseURL  string `json:"base_url"`
-	StatusOK bool   `json:"status_ok"`
-	StatusAt int64  `json:"status_at"` // unix ms; 0 = never verified
-	StatusErr string `json:"status_error"`
+	Enabled     bool   `json:"enabled"`
+	Key         string `json:"key"`
+	BaseURL     string `json:"base_url"`
+	StatusOK    bool   `json:"status_ok"`
+	StatusAt    int64  `json:"status_at"` // unix ms; 0 = never verified
+	StatusErr   string `json:"status_error"`
 	StatusQuota string `json:"status_quota"`
 }
 
 // Service is the survey service: config, clients, query log and evidence.
 type Service struct {
-	db  *db.DB
-	dir string // evidence root (the platform working directory)
-	mu  map[Platform]*sync.Mutex
+	db   *db.DB
+	dir  string // evidence root (the platform working directory)
+	mu   map[Platform]*sync.Mutex
 	http *http.Client
 }
 
@@ -186,7 +188,10 @@ func endpoint(official string, base string) string {
 
 var retryableRe = regexp.MustCompile(`q3005|频率|过于频繁|too many|rate.?limit|429`) // 频率/过于频繁 match upstream Chinese rate-limit messages
 
-type platformError struct{ msg string; retryable bool }
+type platformError struct {
+	msg       string
+	retryable bool
+}
 
 func (e *platformError) Error() string { return e.msg }
 
@@ -301,9 +306,9 @@ func (s *Service) searchFofa(ctx context.Context, c Config, query string, page, 
 		return nil, &platformError{msg: err.Error(), retryable: true}
 	}
 	var raw struct {
-		Error   bool     `json:"error"`
-		Errmsg  string   `json:"errmsg"`
-		Size    int      `json:"size"`
+		Error   bool       `json:"error"`
+		Errmsg  string     `json:"errmsg"`
+		Size    int        `json:"size"`
 		Results [][]string `json:"results"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
@@ -351,16 +356,16 @@ func (s *Service) searchQuake(ctx context.Context, c Config, query string, page,
 		return nil, &platformError{msg: "token invalid or expired (Quake returned a login redirect)", retryable: false}
 	}
 	var raw struct {
-		Code    any `json:"code"`
+		Code    any    `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
 			Total int64 `json:"total"`
 			List  []struct {
-				IP, Port  any
+				IP, Port              any
 				Hostname, Domain, Org string
-				Time  string
-				Location struct{ CountryCn, ProvinceCn, CityCn string }
-				Service struct {
+				Time                  string
+				Location              struct{ CountryCn, ProvinceCn, CityCn string }
+				Service               struct {
 					Response, Name, Version string
 				}
 				Components []struct{ ProductNameCn, ProductNameEn string }
@@ -428,13 +433,13 @@ func (s *Service) searchHunter(ctx context.Context, c Config, query string, page
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
-			Total   int64 `json:"total"`
-			ConsumeQuota int64 `json:"consume_quota"`
-			RestQuota    int64 `json:"rest_quota"`
+			Total        int64    `json:"total"`
+			ConsumeQuota int64    `json:"consume_quota"`
+			RestQuota    int64    `json:"rest_quota"`
 			SyntaxPrompt []string `json:"syntax_prompt"`
-			Arr []struct {
-				IP, Port any
-				Domain, URL, WebTitle, HeaderServer, Protocol, OS string
+			Arr          []struct {
+				IP, Port                                                                any
+				Domain, URL, WebTitle, HeaderServer, Protocol, OS                       string
 				Company, Isp, AsOrg, Country, Province, City, UpdatedAt, Banner, Header string
 			} `json:"arr"`
 		} `json:"data"`
@@ -572,12 +577,12 @@ func (s *Service) probeQuake(ctx context.Context, c Config) (bool, string, error
 		return false, "", fmt.Errorf("token invalid or expired (Quake returned a login redirect)")
 	}
 	var raw struct {
-		Code any `json:"code"`
+		Code    any    `json:"code"`
 		Message string `json:"message"`
-		Data struct {
+		Data    struct {
 			MonthRemainingCredit float64 `json:"month_remaining_credit"`
-			Credit float64 `json:"credit"`
-			Baned bool `json:"baned"`
+			Credit               float64 `json:"credit"`
+			Baned                bool    `json:"baned"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
@@ -602,11 +607,11 @@ func (s *Service) probeHunter(ctx context.Context, c Config) (bool, string, erro
 		return false, "", err
 	}
 	var raw struct {
-		Code int `json:"code"`
+		Code    int    `json:"code"`
 		Message string `json:"message"`
-		Data struct {
-			RestFreePoint float64 `json:"rest_free_point"`
-			DayFreePoint float64 `json:"day_free_point"`
+		Data    struct {
+			RestFreePoint   float64 `json:"rest_free_point"`
+			DayFreePoint    float64 `json:"day_free_point"`
 			RestEquityPoint float64 `json:"rest_equity_point"`
 		} `json:"data"`
 	}
@@ -692,6 +697,6 @@ FROM survey_queries WHERE ($1='' OR platform=$1) ORDER BY id DESC LIMIT $2`, pla
 
 // Syntax returns platform syntax hints (used in tool descriptions).
 func Syntax(p Platform) string { return syntax[p] }
-func Label(p Platform) string { return labels[p] }
+func Label(p Platform) string  { return labels[p] }
 
 var _ = sql.ErrNoRows

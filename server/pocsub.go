@@ -11,8 +11,8 @@ package server
 
 import (
 	"archive/zip"
-	"github.com/Autumn-27/artex/db"
 	"context"
+	"github.com/Autumn-27/artex/db"
 
 	"encoding/json"
 	"fmt"
@@ -20,25 +20,25 @@ import (
 	"log"
 	"net/http"
 	"regexp"
-	"strings"
 	"runtime/debug"
+	"strings"
 	"time"
 )
 
 const (
-	pocOfficialSourceID   = "official"
-	pocOfficialSourceURL  = "https://github.com/projectdiscovery/nuclei-templates/archive/refs/heads/main.zip"
-	pocMaxZipBytes        = 200 << 20
-	pocFetchTimeout       = 10 * time.Minute
-	pocHistoryLimit       = 5
+	pocOfficialSourceID  = "official"
+	pocOfficialSourceURL = "https://github.com/projectdiscovery/nuclei-templates/archive/refs/heads/main.zip"
+	pocMaxZipBytes       = 200 << 20
+	pocFetchTimeout      = 10 * time.Minute
+	pocHistoryLimit      = 5
 )
 
 type pocSource struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	URL           string `json:"url"`
-	AuthHeader    string `json:"auth_header"` // optional "Header: value"
-	IntervalHours int    `json:"interval_hours"` // 0 = manual only; 1-720
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	URL           string    `json:"url"`
+	AuthHeader    string    `json:"auth_header"`    // optional "Header: value"
+	IntervalHours int       `json:"interval_hours"` // 0 = manual only; 1-720
 	LastSync      time.Time `json:"last_sync"`
 }
 
@@ -313,8 +313,8 @@ func (s *Server) pocSourcesGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) pocSourcesSet(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Sources []pocSource `json:"sources"`
-		EnsureOfficial bool `json:"ensure_official"` // create the official source in one click
+		Sources        []pocSource `json:"sources"`
+		EnsureOfficial bool        `json:"ensure_official"` // create the official source in one click
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, "invalid request body")

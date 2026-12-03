@@ -45,9 +45,9 @@ type State struct {
 //
 // Three situations:
 //
-//	1. a staged artex.new exists → verify + smoke test; on success swap and request a restart, otherwise discard and keep running the old version
-//	2. only the marker file remains → a swap just happened, so count one attempt; enough consecutive failures trigger a rollback
-//	3. nothing at all → a normal start
+//  1. a staged artex.new exists → verify + smoke test; on success swap and request a restart, otherwise discard and keep running the old version
+//  2. only the marker file remains → a swap just happened, so count one attempt; enough consecutive failures trigger a rollback
+//  3. nothing at all → a normal start
 func Bootstrap() (Action, State) {
 	if os.Getenv(smokeEnv) != "" {
 		return Continue, State{}

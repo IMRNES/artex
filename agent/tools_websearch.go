@@ -29,8 +29,8 @@ func NewTavilyExtractTool(key string) actool.CoreTool {
 		}, "urls"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				URLs []string `json:"urls"`
-				ExtractDepth string `json:"extract_depth"`
+				URLs         []string `json:"urls"`
+				ExtractDepth string   `json:"extract_depth"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil || len(a.URLs) == 0 {
 				return actool.Errorf("urls is required (1-10 http(s) addresses)"), nil
@@ -64,7 +64,7 @@ func NewTavilyExtractTool(key string) actool.CoreTool {
 			defer resp.Body.Close()
 			var raw struct {
 				Results []struct{ URL, RawContent string } `json:"results"`
-				Failed  []struct{ URL, Error string } `json:"failed_results"`
+				Failed  []struct{ URL, Error string }      `json:"failed_results"`
 			}
 			if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&raw); err != nil {
 				return actool.Errorf("failed to parse the response (is the key valid?)"), nil

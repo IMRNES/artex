@@ -13,40 +13,40 @@ import (
 // EnhancedDashboard is the platform-wide live state.
 type EnhancedDashboard struct {
 	// Core metrics
-	ActiveTasks   int   `json:"active_tasks"`
-	TotalFindings int   `json:"total_findings"`
-	CriticalFinds int   `json:"critical_finds"`
-	HighFinds     int   `json:"high_finds"`
+	ActiveTasks   int `json:"active_tasks"`
+	TotalFindings int `json:"total_findings"`
+	CriticalFinds int `json:"critical_finds"`
+	HighFinds     int `json:"high_finds"`
 
 	// C2 console
-	C2Online      bool        `json:"c2_online"`
-	C2Sessions    int         `json:"c2_sessions"`
-	C2Autopilot   bool        `json:"c2_autopilot"`
-	C2Tunnels     int         `json:"c2_tunnels"`
+	C2Online    bool `json:"c2_online"`
+	C2Sessions  int  `json:"c2_sessions"`
+	C2Autopilot bool `json:"c2_autopilot"`
+	C2Tunnels   int  `json:"c2_tunnels"`
 
 	// Webshell
 	WebshellTargets int `json:"webshell_targets"`
 	WebshellAlive   int `json:"webshell_alive"`
 
 	// Knowledge base
-	KBTotal    int `json:"kb_total"`
-	KBChunks   int `json:"kb_chunks"`
-	DictTotal  int `json:"dict_total"`
+	KBTotal   int `json:"kb_total"`
+	KBChunks  int `json:"kb_chunks"`
+	DictTotal int `json:"dict_total"`
 
 	// AI/LLM
-	LLMProfiles    int    `json:"llm_profiles"`
-	LLMCallsToday   int    `json:"llm_calls_today"`
-	TokenInput      int64  `json:"token_input"`
-	TokenOutput     int64  `json:"token_output"`
-	C2AICalls       int    `json:"c2_ai_calls"`
-	C2AutoFindings  int    `json:"c2_auto_findings"`
+	LLMProfiles    int   `json:"llm_profiles"`
+	LLMCallsToday  int   `json:"llm_calls_today"`
+	TokenInput     int64 `json:"token_input"`
+	TokenOutput    int64 `json:"token_output"`
+	C2AICalls      int   `json:"c2_ai_calls"`
+	C2AutoFindings int   `json:"c2_auto_findings"`
 
 	// Assets
 	TotalAssets int `json:"total_assets"`
 
 	// Toolbox
-	RepeaterHistory  int `json:"repeater_history"`
-	ScanJobs          int `json:"scan_jobs"`
+	RepeaterHistory int `json:"repeater_history"`
+	ScanJobs        int `json:"scan_jobs"`
 
 	// Timestamps
 	Timestamp string `json:"timestamp"`

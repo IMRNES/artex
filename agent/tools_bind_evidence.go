@@ -6,10 +6,10 @@ package agent
 // table — this is the step that puts a screenshot into a report.
 
 import (
-	"strconv"
 	"context"
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -69,5 +69,3 @@ func (t *ToolSet) bindFindingEvidence() actool.CoreTool {
 }
 
 func itoa64(n int64) string { return strconv.FormatInt(n, 10) }
-
-

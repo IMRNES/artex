@@ -94,21 +94,9 @@ install_docker_linux(){
   fi
 }
 
-# The Dockerfile uses --platform=$BUILDPLATFORM, which needs BuildKit. Without the
-# buildx plugin Compose only warns, falls back to the legacy builder and fails on
-# the first FROM with 'failed to parse platform'.
-ensure_buildx(){
-  docker buildx version >/dev/null 2>&1 && return
-  case "$(uname -s)" in
-    Darwin) die "docker buildx not detected; the image build needs it. Docker Desktop includes it; with Homebrew's docker CLI (e.g. Colima) run 'brew install docker-buildx' and register the plugin as its caveats describe" ;;
-    *)      die "docker buildx not detected; the image build needs it. Install docker-buildx-plugin (Docker's repo) or docker-buildx (distro repo) and retry" ;;
-  esac
-}
-
 # ── 1) All-Docker ───────────────────────────────
 install_docker(){
   ensure_docker
-  ensure_buildx
   if [ ! -f .env ]; then
     cp .env.example .env 2>/dev/null || true
     local pw key
@@ -121,8 +109,9 @@ install_docker(){
   else
     info "reusing existing .env"
   fi
-  info "building the image from this checkout and starting..."
-  docker compose up -d --build
+  info "pulling the published image and starting..."
+  docker compose pull artex
+  docker compose up -d
   ok "started → http://localhost:8787"
   info "view logs: docker compose logs -f artex"
 }

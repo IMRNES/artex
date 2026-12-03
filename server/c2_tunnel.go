@@ -18,13 +18,13 @@ package server
 //   The front end visualises the chain topology
 
 import (
-	"strings"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,22 +33,22 @@ import (
 type TunnelState struct {
 	mu sync.Mutex
 	// SOCKS5 server
-	SocksPort    int    `json:"socks_port"`
-	SocksPID     int    `json:"socks_pid"`
-	SocksRunning bool   `json:"socks_running"`
+	SocksPort    int  `json:"socks_port"`
+	SocksPID     int  `json:"socks_pid"`
+	SocksRunning bool `json:"socks_running"`
 	// Active tunnels (one per beacon)
 	Tunnels []TunnelEntry `json:"tunnels"`
 }
 
 // TunnelEntry is one tunnel (reversed from a beacon to the platform).
 type TunnelEntry struct {
-	SessionID   string `json:"session_id"`
-	Hostname    string `json:"hostname"`
-	InternalIP  string `json:"internal_ip"`
-	RemotePort  int    `json:"remote_port"`  // socat listen port on the target host
-	Status      string `json:"status"`       // connecting / active / failed
-	Chain       []string `json:"chain"`      // chain path (more than one entry when multi-hop)
-	CreatedAt   string `json:"created_at"`
+	SessionID  string   `json:"session_id"`
+	Hostname   string   `json:"hostname"`
+	InternalIP string   `json:"internal_ip"`
+	RemotePort int      `json:"remote_port"` // socat listen port on the target host
+	Status     string   `json:"status"`      // connecting / active / failed
+	Chain      []string `json:"chain"`       // chain path (more than one entry when multi-hop)
+	CreatedAt  string   `json:"created_at"`
 }
 
 var tunnelState = &TunnelState{SocksPort: 11080}
@@ -168,10 +168,10 @@ func (s *Server) c2TunnelDeploy(r *http.Request, sessionID, hostname, internalIP
 // POST /api/tools/c2/tunnel/start — start a tunnel.
 func (s *Server) c2TunnelStart(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		SessionID string `json:"session_id"`
-		Hostname  string `json:"hostname"`
-		InternalIP string `json:"internal_ip"`
-		SocksPort int    `json:"socks_port"` // optional, defaults to 11080
+		SessionID   string   `json:"session_id"`
+		Hostname    string   `json:"hostname"`
+		InternalIP  string   `json:"internal_ip"`
+		SocksPort   int      `json:"socks_port"`   // optional, defaults to 11080
 		ParentChain []string `json:"parent_chain"` // multi-hop: the parent chain
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.SessionID == "" {
@@ -195,9 +195,9 @@ func (s *Server) c2TunnelStart(w http.ResponseWriter, r *http.Request) {
 			// SOCKS5 failed but the target side is already deployed — suggest running gost manually
 			writeJSON(w, 200, map[string]any{"data": map[string]any{
 				"socks_running": false,
-				"remote_port": remotePort,
-				"tunnels": tunnelState.Tunnels,
-				"message": fmt.Sprintf("target-side socat :%d is deployed. SOCKS5 failed to start (%s) — run manually: gost -L socks5://:%d", remotePort, err.Error(), b.SocksPort),
+				"remote_port":   remotePort,
+				"tunnels":       tunnelState.Tunnels,
+				"message":       fmt.Sprintf("target-side socat :%d is deployed. SOCKS5 failed to start (%s) — run manually: gost -L socks5://:%d", remotePort, err.Error(), b.SocksPort),
 			}})
 			return
 		}
@@ -208,10 +208,10 @@ func (s *Server) c2TunnelStart(w http.ResponseWriter, r *http.Request) {
 	tunnelState.mu.Lock()
 	defer tunnelState.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"data": map[string]any{
-		"socks_port": tunnelState.SocksPort,
+		"socks_port":    tunnelState.SocksPort,
 		"socks_running": tunnelState.SocksRunning,
-		"remote_port": remotePort,
-		"tunnels": tunnelState.Tunnels,
+		"remote_port":   remotePort,
+		"tunnels":       tunnelState.Tunnels,
 		"message": fmt.Sprintf("SOCKS5 :%d is up and target-side socat :%d is deployed — point a browser/proxy tool at 127.0.0.1:%d to pivot into the internal network",
 			tunnelState.SocksPort, remotePort, tunnelState.SocksPort),
 	}})

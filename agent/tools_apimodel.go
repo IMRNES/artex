@@ -13,8 +13,8 @@ import (
 	"fmt"
 	"strings"
 
-	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/artex/db"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // SetApiModels wires the api-model store (nil = tools unavailable).
@@ -31,9 +31,9 @@ func (t *ToolSet) apiModelSubmitTool() actool.CoreTool {
 			"openapi":    map[string]any{"type": "object", "description": `an OpenAPI 3.x document object, e.g. {"openapi":"3.0.3","info":{...},"paths":{...}}`},
 			"paths":      map[string]any{"type": "object", "description": `sharded by path: {"/api/users":{"get":{"summary":...,"parameters":...,"responses":{...}}}}`},
 			"components": map[string]any{"type": "object", "description": "sharded by section: {\"schemas\":{\"User\":{...}}}"},
-			"entities":   map[string]any{"type": "array", "description": "business entities and relations (replaced entirely)", "items": obj(map[string]any{
+			"entities": map[string]any{"type": "array", "description": "business entities and relations (replaced entirely)", "items": obj(map[string]any{
 				"name": str("entity name, e.g. user/order"), "description": str("the business meaning"),
-				"fields": map[string]any{"type": "array", "items": obj(map[string]any{"name": str("field name"), "type": str("type, e.g. string/array<Order>"), "description": str("the business meaning")})},
+				"fields":    map[string]any{"type": "array", "items": obj(map[string]any{"name": str("field name"), "type": str("type, e.g. string/array<Order>"), "description": str("the business meaning")})},
 				"relations": map[string]any{"type": "array", "items": obj(map[string]any{"target": str("the related entity name"), "kind": str("relation, e.g. 1:N/belongs-to/contains")})},
 			})},
 			"target": str("modelling target: the site root address or host"),
@@ -46,7 +46,7 @@ func (t *ToolSet) apiModelSubmitTool() actool.CoreTool {
 			}
 			var a struct {
 				Openapi, Paths, Components, Entities json.RawMessage
-				Target, Title, Note string
+				Target, Title, Note                  string
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf("failed to parse arguments: " + err.Error()), nil

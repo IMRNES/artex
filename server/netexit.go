@@ -253,7 +253,8 @@ func (s *Server) netExitsSet(w http.ResponseWriter, r *http.Request) {
 }
 
 // netExitCheck connectivity self-check: POST {exit_name, probe_host, probe_port}
-//   direct → local direct TCP probe; socks5/http → TCP through the proxy (socks5) or HTTP GET (http).
+//
+//	direct → local direct TCP probe; socks5/http → TCP through the proxy (socks5) or HTTP GET (http).
 func (s *Server) netExitCheck(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		ExitName  string `json:"exit_name"`

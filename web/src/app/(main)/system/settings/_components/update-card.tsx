@@ -274,7 +274,7 @@ export function UpdateCard() {
             Under Docker an update replaces only the program, not the playwright / nmap toolchain in the image,
             <span className="font-mono"> docker compose up -d </span>
             and recreating the container reverts to the image's bundled version. To upgrade the image too, run
-            <span className="font-mono">  docker compose pull forang &amp;&amp; docker compose up -d forang</span>.
+            <span className="font-mono"> docker compose pull artex &amp;&amp; docker compose up -d artex</span>.
           </p>
         )}
 

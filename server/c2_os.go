@@ -15,7 +15,6 @@ import (
 	"unicode/utf16"
 )
 
-
 // psOneLiner wraps a PowerShell script as -EncodedCommand (base64 UTF-16LE). When -Command "..."
 // is passed straight through cmd /C, $var is eaten by PowerShell's command-line expansion (measured
 // in practice); sending it encoded avoids quoting and variable-escaping problems entirely.

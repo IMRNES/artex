@@ -96,7 +96,7 @@ type kbTaskInfo struct {
 // kbFinding is one vulnerability from the distillation data source. The Target field carries the raw request packet (packet column).
 type kbFinding struct {
 	Vulnclass, Summary, Severity, Target, Evidence string
-	Cvss                                         float64
+	Cvss                                           float64
 }
 
 // distillTask collects a task's knowledge data → LLM distillation → UPSERT kb_summaries + chunk index.
@@ -393,7 +393,7 @@ func kbBow(text string) map[int]float64 {
 	}
 	m := map[int]float64{}
 	for i := 0; i+1 < len(r); i++ {
-		dim := int(crc32.ChecksumIEEE([]byte(string(r[i : i+2]))) % kbBowDim)
+		dim := int(crc32.ChecksumIEEE([]byte(string(r[i:i+2]))) % kbBowDim)
 		m[dim]++
 	}
 	var norm float64
@@ -408,8 +408,6 @@ func kbBow(text string) map[int]float64 {
 	}
 	return m
 }
-
-
 
 // indexKBSummary chunks a summary into kb_chunks (rebuild style: old chunks are deleted first).
 func (s *Server) indexKBSummary(taskID int64, summaryMD string) {

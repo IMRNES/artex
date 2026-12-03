@@ -12,8 +12,9 @@ import (
 
 // Repo is the release source. Hardcoded rather than configurable: a configurable update source is
 // a remote-code-execution channel for anyone who can edit the config, and a pentest platform cannot
-// afford that hole. The FORANG fork's source is F0ran9/forang (upstream is Autumn-27/artex).
-const Repo = "F0ran9/forang"
+// afford that hole. This fork publishes from IMRNES/artex; the FORANG line it was ported from is
+// F0ran9/forang, whose assets keep the older forang-* naming (see LegacyAssetName).
+const Repo = "IMRNES/artex"
 
 // latestURL is GitHub's "latest stable release" endpoint, which skips prereleases and drafts automatically.
 const latestURL = "https://api.github.com/repos/" + Repo + "/releases/latest"
@@ -95,7 +96,7 @@ func FetchLatest(ctx context.Context, c *http.Client) (*Release, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "forang-selfupdate")
+	req.Header.Set("User-Agent", "artex-selfupdate")
 
 	resp, err := c.Do(req)
 	if err != nil {
@@ -124,15 +125,16 @@ func FetchLatest(ctx context.Context, c *http.Client) (*Release, error) {
 }
 
 // AssetName returns the release asset name for this platform, matching build.sh's package_binary:
-// forang-<version>-<os>-<arch>.zip (the version carries no v prefix). Historical assets up to
-// v0.5.21 were named artex-*; see LegacyAssetName, the fallback when rolling back to an old version.
+// artex-<version>-<os>-<arch>.zip (the version carries no v prefix).
 func AssetName(tag, goos, goarch string) string {
-	return fmt.Sprintf("forang-%s-%s-%s.zip", strings.TrimPrefix(tag, "v"), goos, goarch)
+	return fmt.Sprintf("artex-%s-%s-%s.zip", strings.TrimPrefix(tag, "v"), goos, goarch)
 }
 
-// LegacyAssetName is the historical asset naming up to v0.5.21 (looked up as a fallback when rolling back).
+// LegacyAssetName is the naming used by the FORANG line this fork was ported from
+// (forang-<version>-<os>-<arch>.zip). Looked up as a fallback so an install carried
+// over from that line can still take a one-click update.
 func LegacyAssetName(tag, goos, goarch string) string {
-	return fmt.Sprintf("artex-%s-%s-%s.zip", strings.TrimPrefix(tag, "v"), goos, goarch)
+	return fmt.Sprintf("forang-%s-%s-%s.zip", strings.TrimPrefix(tag, "v"), goos, goarch)
 }
 
 // FindAsset finds an asset in a Release by name.
