@@ -74,6 +74,14 @@ say "── pre-flight ──"
 say "commit : $sha"
 say "image  : $IMAGE_REPO:$tag"
 
+# The package is private today, so the pull needs a credential on this host.
+# Warn rather than fail: the check must not block a deploy once the package is
+# public and anonymous pulls work.
+if ! grep -qs 'ghcr.io' "${DOCKER_CONFIG:-$HOME/.docker}/config.json"; then
+  say "WARNING: no ghcr.io credential in ${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+  say "         the pull will fail unless the package is public; run 'docker login ghcr.io'"
+fi
+
 # The compose file travels with the commit: a deploy that changes the service
 # definition (new volume, new env var) applies it without anyone editing the box.
 say "── compose ──"
