@@ -356,6 +356,56 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  # The three images the sandbox topology runs, built from the same commit as
+  # the console. They used to be built on the host (compose `build:`), which
+  # this deployment does not do: the box pulls, it never compiles. They are
+  # small (a static binary on debian-slim), so they ride in the same run as the
+  # console image and are pinned by the same commit tag.
+  #
+  # artex-worker and artex-egress-proxy are not started by compose — the runner
+  # creates per-task containers from them — but the host must have them locally,
+  # so they are published too and compose names them by tag.
+  sandbox:
+    name: Sandbox image ${{ matrix.name }}
+    needs: [version]
+    if: github.event_name != 'pull_request' && (needs.version.result == 'success' || needs.version.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: runner,       dockerfile: Dockerfile.runner,       repo: artex-runner }
+          - { name: worker,       dockerfile: Dockerfile.worker,       repo: artex-worker }
+          - { name: egress-proxy, dockerfile: Dockerfile.egress-proxy, repo: artex-egress-proxy }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        env:
+          # Lowercase: GHCR rejects an uppercase owner, and metadata-action is
+          # the only step here that would have normalised it for us.
+          REF: ghcr.io/${{ github.repository_owner }}/${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          ref=$(echo "$REF" | tr '[:upper:]' '[:lower:]')
+          docker buildx build \
+            --file "${{ matrix.dockerfile }}" \
+            --platform linux/amd64 \
+            --build-arg ARTEX_VERSION=${{ needs.version.outputs.number || github.sha }} \
+            --tag "$ref:sha-$GITHUB_SHA" \
+            --tag "$ref:latest" \
+            --provenance=true \
+            --push .
+
   # Adds the version and `latest` tags to the image the docker job pushed, as a
   # server-side manifest copy: no rebuild, no pull, no push of 6 GB of layers.
   #
@@ -405,7 +455,7 @@ jobs:
   # runs /opt/artex/deploy.sh with the tag this run published.
   deploy:
     name: Deploy
-    needs: [ci, docker]
+    needs: [ci, docker, sandbox]
     # Every push to main deploys — that is the whole point of the pipeline. The
     # tag is cut by the version job in this same run, so a merge needs no second
     # action from anyone. `ci` is a need rather than only an `if` so that a red

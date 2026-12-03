@@ -18,6 +18,13 @@ APP=/opt/artex
 COMPOSE=$APP/docker-compose.deploy.yml
 STATE=$APP/.deployed-tag
 IMAGE_REPO=ghcr.io/imrnes/artex
+# The sandbox topology: the console refuses to run a task without a healthy
+# runner (ARTEX_SANDBOX=required), and the runner creates per-task containers
+# from the worker and egress-proxy images. All three are built by CI from the
+# same commit, so they are pinned by the same tag as the console.
+RUNNER_IMAGE=ghcr.io/imrnes/artex-runner
+WORKER_IMAGE=ghcr.io/imrnes/artex-worker
+EGRESS_IMAGE=ghcr.io/imrnes/artex-egress-proxy
 RAW=https://raw.githubusercontent.com/IMRNES/artex
 HEALTH=http://127.0.0.1:8787/api/health
 
@@ -39,6 +46,7 @@ wait_healthy() {
 }
 
 [ -f "$APP/.env" ] || die "no $APP/.env"
+
 
 case "${1:-}" in
   --status)
@@ -94,15 +102,40 @@ mv "$COMPOSE.new" "$COMPOSE"
 prev=$(current_tag)
 say "previous: ${prev:-none}"
 
+# The runner authenticates the console with a shared secret, and compose treats
+# it as required. Generate it once on the host rather than asking anyone to
+# invent one: both containers read the same value from the same file, and a
+# token that never leaves the box is the point. Only on a real deploy — a
+# --status or --rollback must not rewrite .env.
+if ! grep -qE '^ARTEX_RUNNER_TOKEN=.+' "$APP/.env"; then
+  say "generating ARTEX_RUNNER_TOKEN in $APP/.env"
+  printf 'ARTEX_RUNNER_TOKEN=%s\n' "$(head -c 32 /dev/urandom | base64 | tr -d '/+=')" >> "$APP/.env"
+fi
+
 say "── pull ──"
 # Pull first, so a registry failure leaves the running container untouched.
-ARTEX_IMAGE_TAG=$tag compose pull artex || die "pull failed for $tag"
+export ARTEX_IMAGE_TAG=$tag
+export ARTEX_RUNNER_IMAGE=$RUNNER_IMAGE:$tag
+export ARTEX_WORKER_IMAGE=$WORKER_IMAGE:$tag
+export ARTEX_EGRESS_PROXY_IMAGE=$EGRESS_IMAGE:$tag
+compose pull artex artex-runner || die "pull failed for $tag"
+# The worker and egress-proxy are behind the `build-only` profile, so compose
+# will not pull them: the runner names them when it creates a task container,
+# and Docker would then fail with "No such image". Pull them by hand.
+docker pull "$ARTEX_WORKER_IMAGE" || die "pull failed for $ARTEX_WORKER_IMAGE"
+docker pull "$ARTEX_EGRESS_PROXY_IMAGE" || die "pull failed for $ARTEX_EGRESS_PROXY_IMAGE"
 
 say "── up ──"
-if ! ARTEX_IMAGE_TAG=$tag compose up -d artex; then
+# The runner is started by name rather than as a dependency of artex: a
+# dependency that is unhealthy keeps artex from starting at all, and this way
+# the log says which of the two failed.
+if ! compose up -d artex-runner artex; then
   say "up failed; restoring ${prev:-nothing}"
   if [ -n "$prev" ]; then
-    ARTEX_IMAGE_TAG=$prev compose up -d artex || true
+    ARTEX_RUNNER_IMAGE=$RUNNER_IMAGE:$prev \
+    ARTEX_WORKER_IMAGE=$WORKER_IMAGE:$prev \
+    ARTEX_EGRESS_PROXY_IMAGE=$EGRESS_IMAGE:$prev \
+    ARTEX_IMAGE_TAG=$prev compose up -d artex-runner artex || true
   fi
   exit 1
 fi
@@ -113,7 +146,10 @@ if ! wait_healthy; then
   docker logs --tail 60 artex-artex-1 2>&1 || true
   if [ -n "$prev" ]; then
     say "rolling back to $prev"
-    ARTEX_IMAGE_TAG=$prev compose up -d artex || true
+    ARTEX_RUNNER_IMAGE=$RUNNER_IMAGE:$prev \
+    ARTEX_WORKER_IMAGE=$WORKER_IMAGE:$prev \
+    ARTEX_EGRESS_PROXY_IMAGE=$EGRESS_IMAGE:$prev \
+    ARTEX_IMAGE_TAG=$prev compose up -d artex-runner artex || true
     wait_healthy || say "WARNING: the rollback did not answer either"
   fi
   exit 1
@@ -131,6 +167,13 @@ say "── prune ──"
 # because they are tagged rather than dangling.
 keep="$tag"
 [ -n "$prev" ] && keep="$keep|$prev"
+# The companion images are small, but they accumulate one per deploy just the
+# same; the same keep set applies to each repository.
+for repo in "$RUNNER_IMAGE" "$WORKER_IMAGE" "$EGRESS_IMAGE"; do
+  docker images --format '{{.Repository}}:{{.Tag}}' "$repo" \
+    | grep -vE ":(latest|${keep})$" \
+    | while read -r ref; do say "removing $ref"; docker rmi "$ref" >/dev/null 2>&1 || true; done || true
+done
 # `|| true` on the pipeline: grep exits 1 when nothing matches, which is the
 # normal case on a first deploy with nothing to prune. Under `set -o pipefail`
 # that would fail a deploy that has already succeeded and is serving traffic.
