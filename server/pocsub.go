@@ -89,12 +89,13 @@ func (s *Server) appendPocHistory(id string, rec pocSyncRecord) {
 
 // startPocSubLoop checks for due sources every minute (sentinel minute-ticker semantics).
 func (s *Server) startPocSubLoop() {
+	ctx := s.ctx // captured once; see startKBDistillLoop
 	go func() {
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()
 		for {
 			select {
-			case <-s.ctx.Done():
+			case <-ctx.Done():
 				return
 			case <-t.C:
 				for _, src := range s.loadPocSources() {

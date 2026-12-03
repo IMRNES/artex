@@ -39,12 +39,15 @@ Hard requirements:
 
 // startKBDistillLoop polls terminal tasks → distillation. Idempotent (one copy per process).
 func (s *Server) startKBDistillLoop() {
+	// Captured once, like every long-lived loop here: re-reading s.ctx on each
+	// iteration races with a caller that replaces the field.
+	ctx := s.ctx
 	go func() {
 		t := time.NewTicker(kbDistillInterval)
 		defer t.Stop()
 		for {
 			select {
-			case <-s.ctx.Done():
+			case <-ctx.Done():
 				return
 			case <-t.C:
 				if s.m == nil || s.m.pg == nil {

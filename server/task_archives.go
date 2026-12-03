@@ -77,12 +77,13 @@ func (s *Server) startTaskArchiveWorker() {
 		defer s.archiveWG.Done()
 		ticker := time.NewTicker(taskArchivePollInterval)
 		defer ticker.Stop()
+		ctx := s.ctx // captured once; see startKBDistillLoop
 		for {
 			if err := s.runOneTaskArchiveJob(); err != nil {
 				log.Printf("[task-archive] worker: %v", err)
 			}
 			select {
-			case <-s.ctx.Done():
+			case <-ctx.Done():
 				return
 			case <-s.archiveWake:
 			case <-ticker.C:

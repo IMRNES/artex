@@ -126,12 +126,13 @@ func (s *Server) reviewerProfileID() int64 {
 
 // startFindingReviewLoop starts the review poll (every 20s it picks unreviewed / requeued findings).
 func (s *Server) startFindingReviewLoop() {
+	ctx := s.ctx // captured once; see startKBDistillLoop
 	go func() {
 		t := time.NewTicker(20 * time.Second)
 		defer t.Stop()
 		for {
 			select {
-			case <-s.ctx.Done():
+			case <-ctx.Done():
 				return
 			case <-t.C:
 				if s.m == nil || s.m.pg == nil {

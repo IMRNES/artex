@@ -163,12 +163,15 @@ func (s *Server) refreshProxySubscription() {
 
 // StartProxySubscriptionLoop polls the subscription: refreshed every 10 minutes (idempotent, one per process).
 func (s *Server) StartProxySubscriptionLoop() {
+	// Captured once: a loop that re-read s.ctx each iteration races with a
+	// caller replacing the field (tests restart subsystems on a fresh context).
+	ctx := s.ctx
 	go func() {
 		t := time.NewTicker(proxySubInterval)
 		defer t.Stop()
 		for {
 			select {
-			case <-s.ctx.Done():
+			case <-ctx.Done():
 				return
 			case <-t.C:
 				s.refreshProxySubscription()

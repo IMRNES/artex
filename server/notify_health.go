@@ -22,17 +22,18 @@ const notifyHealthInterval = 6 * time.Hour
 
 // startNotifyHealthLoop starts the health-check loop (idempotent: called once from server New).
 func (s *Server) startNotifyHealthLoop() {
+	ctx := s.ctx // captured once; see startKBDistillLoop
 	go func() {
 		time.Sleep(90 * time.Second) // wait for PG/channel config to be ready
-		s.notifyHealthPass(s.ctx)
+		s.notifyHealthPass(ctx)
 		t := time.NewTicker(notifyHealthInterval)
 		defer t.Stop()
 		for {
 			select {
-			case <-s.ctx.Done():
+			case <-ctx.Done():
 				return
 			case <-t.C:
-				s.notifyHealthPass(s.ctx)
+				s.notifyHealthPass(ctx)
 			}
 		}
 	}()

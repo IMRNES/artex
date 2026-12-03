@@ -74,6 +74,7 @@ func (s *Server) initSideQuestions() {
 		s.side.seen[key] = [2]int64{snap.RunID, snap.Version}
 		s.side.pending[key] = snap
 	})
+	ctx := s.ctx // captured once; see startKBDistillLoop
 	go func() {
 		defer close(s.side.done)
 		tick := time.NewTicker(250 * time.Millisecond)
@@ -82,7 +83,7 @@ func (s *Server) initSideQuestions() {
 			select {
 			case <-tick.C:
 				s.flushSideSnapshots()
-			case <-s.ctx.Done():
+			case <-ctx.Done():
 				s.flushSideSnapshots()
 				return
 			}
