@@ -13,6 +13,10 @@ import (
 // was given straight back, so a test can assert what reached storage.
 type capturingRecorder struct{ got []db.TrafficRef }
 
+// AppendFindingEvidence satisfies FindingRecorder; this recorder captures
+// traffic refs only, so evidence binding is a no-op here.
+func (r *capturingRecorder) AppendFindingEvidence(int64, db.FindingEvidence) error { return nil }
+
 func (r *capturingRecorder) Record(_ context.Context, in db.RecordFindingInput, refs []db.TrafficRef) (*db.RecordedFinding, error) {
 	r.got = refs
 	traffic := &db.FindingTraffic{FindingID: 1}

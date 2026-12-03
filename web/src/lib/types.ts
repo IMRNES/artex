@@ -1066,6 +1066,10 @@ export interface Settings {
   notify_assets_max_shown?: number; // asset names listed per finding, 0-50, default 3
   // Target noise profile; the stored setting wins over ARTEX_NOISE_PROFILE. Applies to the next request.
   noise_profile?: NoiseProfileName;
+  // Report cover page fields (Word/Markdown export).
+  report_cover_org?: string;
+  report_cover_classification?: string;
+  report_cover_prefix?: string;
 }
 
 export type NoiseProfileName = "off" | "quiet" | "balanced" | "aggressive";
@@ -1871,4 +1875,112 @@ export interface TamperTraceLine {
 export interface TamperDryRunResult extends TamperDryRunIO {
   changed: boolean;
   lines: TamperTraceLine[] | null;
+}
+
+
+export interface CodeUpload {
+  id: string;
+  filename: string;
+  file_count: number;
+  total_bytes: number;
+  entries?: string[];
+  created_at: string;
+  task_id?: number | null;
+  task_status?: string;
+}
+
+export interface NetExit {
+  name: string;
+  type: "direct" | "socks5" | "http" | "https";
+  addr: string;
+  note: string;
+  probe_host?: string;
+  probe_port?: number;
+}
+
+export interface NetRoute {
+  cidr: string;
+  exit_name: string;
+}
+
+export interface NetExitConfig {
+  exits: NetExit[];
+  routes: NetRoute[];
+  default_exit: string;
+}
+
+export interface PocSourceRow {
+  id: string; name: string; url: string; auth_header: string; interval_hours: number; last_sync: string;
+}
+
+export interface SurveyPlatform {
+  enabled: boolean; has_key: boolean; key_tail: string; base_url: string;
+  status_ok: boolean; status_at: number; status_error: string; status_quota: string;
+  usable: boolean; syntax: string; label: string;
+}
+
+export interface TavilyKeyRow {
+  id: string; label: string; enabled: boolean; has_key: boolean; key_tail: string;
+  usage?: { remaining: number; limit: number; dead: boolean; at: string };
+}
+
+export interface UpdateCheck {
+  /** 当前运行的版本；开发构建为 "dev" 或 git describe 的带后缀形式。 */
+  current: string;
+  /** 运行形态。docker 下换装只作用于容器可写层，重建容器会退回镜像版本。 */
+  mode: "docker" | "binary";
+  os: string;
+  arch: string;
+  repo: string;
+  /** 是否存在可回滚的上一版本（artex.old）。 */
+  has_backup: boolean;
+  /** 本次启动时自更新自举的结论（换装失败 / 已回滚等），无事发生时为空。 */
+  boot_notice?: string;
+  rolled_back?: boolean;
+  /** 查询 GitHub 失败时给出原因，此时下面的字段都不会有。 */
+  error?: string;
+  latest?: string;
+  notes?: string;
+  html_url?: string;
+  published_at?: string;
+  /** 当前平台对应的发布包名，以及该 Release 是否真的带了它。 */
+  asset?: string;
+  asset_available?: boolean;
+  size?: number;
+  has_update?: boolean;
+  /** 双方版本号是否可比较；开发构建为 false，此时禁用一键更新。 */
+  comparable?: boolean;
+  /** comparable 为 false 时的说明。 */
+  reason?: string;
+}
+
+export interface UpdateProgress {
+  phase: "idle" | "downloading" | "verifying" | "extracting" | "staged" | "failed";
+  /** 仅下载阶段有意义（0-100）；其余阶段为 -1。 */
+  percent: number;
+  message: string;
+  version?: string;
+  error?: string;
+}
+
+
+export interface PocSyncRow { at: string; ok: boolean; message: string; added: number; updated: number }
+
+export interface RepeaterResult {
+  scheme: string;
+  host: string;
+  port: number;
+  hops: RepeaterHop[];
+  final: RepeaterHop;
+  total_ms: number;
+}
+
+
+export interface RepeaterHop {
+  request_sent: string;
+  status_line: string;
+  headers: string;
+  body: string;
+  elapsed_ms: number;
+  err?: string;
 }

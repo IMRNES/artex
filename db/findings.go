@@ -41,6 +41,9 @@ type DBFinding struct {
 
 	Counterevidence     string // what was tested and did not work; optional, "" = not given
 	ConfidenceRationale string // why the conclusion holds; optional, "" = not given
+	// Packet is the raw HTTP request that reproduces the finding, verbatim, for
+	// direct Repeater replay. Empty for non-HTTP findings.
+	Packet string
 }
 
 // Finding triage states (findings.status).

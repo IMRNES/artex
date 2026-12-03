@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/survey"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -61,6 +62,33 @@ type Server struct {
 
 	setupMu    sync.Mutex
 	setupToken string // one-time token POST /api/auth/init requires; empty when none is active
+
+	// Stealth gate (gate.go): gateConfig is read on every request, so the
+	// settings lookup is cached for gateCacheTTL under gateMu.
+	gateMu           sync.Mutex
+	gateCacheAt      time.Time
+	gateCacheEnabled bool
+	gateCacheToken   string
+
+	// Network exit config (netexit.go): read per scanned host, so cached too.
+	netExitMu      sync.Mutex
+	netExitCacheAt time.Time
+	netExitCache   NetExitConfig
+
+	// POC subscription sync (pocsub.go): one sync per feed at a time.
+	pocSyncMu       sync.Mutex
+	pocSyncInFlight map[string]bool
+
+	// supervisor watches the activity stream and injects strategic hints.
+	supervisor *Supervisor
+
+	// Tavily API-key pool rotation state (tavilypool.go).
+	tavilyMu      sync.Mutex
+	tavilyUsage   map[string]*tavilyPoolUsage
+	tavilyUsageAt time.Time
+
+	// surveySvc backs the asset-survey tools (FOFA/Quake/Hunter).
+	surveySvc *survey.Service
 	// pwdVersion is auth.password_version, a counter. Zero means no password
 	// change is stored yet, and any valid token is accepted. pwdState is
 	// pwdUnreadable when that counter could not be read; every session is
@@ -772,6 +800,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/init", s.authInit)
 	mux.HandleFunc("POST /api/auth/login", s.authLogin)
 	mux.HandleFunc("POST /api/auth/change-password", s.authChangePassword)
+	mux.HandleFunc("POST /api/auth/sse-ticket", s.sseTicketIssue)
 
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/ready", s.ready)

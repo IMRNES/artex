@@ -10,6 +10,9 @@ import (
 // evidence bodies themselves. Its implementation owns the atomic write.
 type FindingRecorder interface {
 	Record(context.Context, db.RecordFindingInput, []db.TrafficRef) (*db.RecordedFinding, error)
+	// AppendFindingEvidence binds a screenshot / command output / file to a
+	// finding so it appears in the report appendix and Word export.
+	AppendFindingEvidence(findingID int64, e db.FindingEvidence) error
 }
 
 // TrafficCaptureChecker is implemented by a FindingRecorder that owns the live

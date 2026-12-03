@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/survey"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -150,6 +151,11 @@ type ToolSet struct {
 	trafficProofChecker func(ctx context.Context, trafficID string) (bool, error)
 	as                  *db.AssetStore   // asset store (optional; nil = asset tools not available)
 	cs                  *db.CompanyStore // company store (optional)
+	pocs                *db.PocStore     // POC store (optional; nil = poc tools unavailable)
+	vulns               *db.VulnStore    // vulnerability store (optional; nil = vuln tools unavailable)
+	surveySvc           *survey.Service  // asset survey (optional; nil = survey tools unavailable)
+	apimodels           *db.ApiModelStore // business modelling (optional; nil = api_model tools unavailable)
+	droidDir            string           // on-disk directory for the droid file tools (screenshot/pull/push/install)
 	ts                  *db.ExplorationStore
 	factTraffic         FactTrafficLookup // proxy capture store for fact classification; nil = activity-only
 	worker              string

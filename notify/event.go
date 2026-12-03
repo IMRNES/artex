@@ -45,6 +45,9 @@ type Item struct {
 	// "Pending → Fixed".
 	FromStatus string
 	ToStatus   string
+	// Kind is the event kind (e.g. approval_pending). Empty means a finding
+	// event, which renders as a vulnerability for backwards compatibility.
+	Kind string
 }
 
 // IsStatusChange reports whether this item is a status-change event.
@@ -54,6 +57,9 @@ func (i Item) IsStatusChange() bool { return i.FromStatus != "" || i.ToStatus !=
 // fall back to the vulnerability class vulnclass, and use a placeholder when both
 // are empty — never emit an empty title.
 func (i Item) Title() string {
+	if i.Kind == EventApprovalPending {
+		return "⏸ Approval required"
+	}
 	if i.Name != "" {
 		return i.Name
 	}

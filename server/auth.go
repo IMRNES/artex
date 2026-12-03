@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -333,11 +335,75 @@ func hostWithPort(host, scheme string) string {
 // A state-changing request whose session is the cookie must be same-origin
 // (see sameOrigin), so that a foreign page cannot act with the operator's
 // session. Requests that carry a bearer token, and GET and HEAD, are not checked.
+// ---- one-shot SSE tickets ----
+// POST /api/auth/sse-ticket (needs a JWT) -> {ticket, expires_in}; then GET the
+// stream with ?ticket=... EventSource cannot send an Authorization header, and
+// the old fallback put the long-lived JWT in the URL, where it lands in access
+// logs and browser history. A ticket is valid for 60 seconds, single use, and
+// only on GET paths ending in /stream or /events.
+
+var (
+	sseTicketMu    sync.Mutex
+	sseTicketLive  = map[string]time.Time{}
+	sseTicketTTL   = 60 * time.Second
+	sseTicketSweep = 5 * time.Minute
+)
+
+func issueSSETicket() (string, int) {
+	raw := make([]byte, 24)
+	_, _ = rand.Read(raw)
+	tk := base64.RawURLEncoding.EncodeToString(raw)
+	now := time.Now()
+	sseTicketMu.Lock()
+	defer sseTicketMu.Unlock()
+	// Sweep expired entries here: issuance is rare enough that a goroutine
+	// would cost more than it saves.
+	if len(sseTicketLive) > 512 {
+		for k, exp := range sseTicketLive {
+			if now.After(exp) {
+				delete(sseTicketLive, k)
+			}
+		}
+	}
+	sseTicketLive[tk] = now.Add(sseTicketTTL)
+	return tk, int(sseTicketTTL / time.Second)
+}
+
+func consumeSSETicket(tk string) bool {
+	sseTicketMu.Lock()
+	defer sseTicketMu.Unlock()
+	exp, ok := sseTicketLive[tk]
+	if !ok {
+		return false
+	}
+	delete(sseTicketLive, tk)
+	return time.Now().Before(exp)
+}
+
+func isSSEPath(r *http.Request) bool {
+	return r.Method == http.MethodGet &&
+		(strings.HasSuffix(r.URL.Path, "/stream") || strings.HasSuffix(r.URL.Path, "/events"))
+}
+
+// sseTicketIssue POST /api/auth/sse-ticket — hands EventSource a short ticket.
+func (s *Server) sseTicketIssue(w http.ResponseWriter, r *http.Request) {
+	tk, ttl := issueSSETicket()
+	writeJSON(w, 200, map[string]any{"ticket": tk, "expires_in": ttl})
+}
+
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" {
 			h.ServeHTTP(w, r)
+			return
+		}
+		if tk := r.URL.Query().Get("ticket"); tk != "" && isSSEPath(r) {
+			if consumeSSETicket(tk) {
+				h.ServeHTTP(w, r)
+				return
+			}
+			writeErr(w, 401, "ticket is invalid or already used")
 			return
 		}
 		tok := extractToken(r)

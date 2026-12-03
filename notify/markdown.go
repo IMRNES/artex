@@ -226,6 +226,11 @@ func writeItem(b *strings.Builder, it Item, prefix string, single bool, lim Limi
 		}
 	}
 	if it.DetailURL != "" {
-		fmt.Fprintf(b, "[View details](%s)\n", it.DetailURL)
+		if it.Kind == EventApprovalPending {
+			// The approval link carries the pending id plus a login-free token.
+			fmt.Fprintf(b, "[Approve / reject](%s)\n", it.DetailURL)
+		} else {
+			fmt.Fprintf(b, "[View details](%s)\n", it.DetailURL)
+		}
 	}
 }

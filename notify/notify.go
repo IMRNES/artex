@@ -32,6 +32,12 @@ const (
 const (
 	EventFindingCreated       = "finding_created"
 	EventFindingStatusChanged = "finding_status_changed"
+
+	// EventApprovalPending is a non-finding event raised when the interceptor
+	// holds an operation for human approval. Severity is empty, so a channel
+	// with min_severity set filters it out — documented behaviour: strict
+	// channels receive vulnerabilities only.
+	EventApprovalPending = "approval_pending"
 )
 
 // InitKind is the fallback value for an empty kind in config.

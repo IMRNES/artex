@@ -30,6 +30,19 @@ type ReviewInput struct {
 	OperatorPolicy *ReviewPolicy   `json:"operator_policy,omitempty"`
 	Tool           string          `json:"tool_name"`
 	Arguments      json.RawMessage `json:"arguments"`
+	// LocalScript is set when the Bash call executes a local script file; it
+	// carries the script source so the judge can rule on side effects instead
+	// of falling back to ASK on an opaque command line.
+	LocalScript *LocalScriptRef `json:"local_script,omitempty"`
+}
+
+// LocalScriptRef references the source of an executed script. ReadError explains
+// why content is absent; the judge treats that as insufficient information.
+type LocalScriptRef struct {
+	Path      string `json:"path"`
+	Content   string `json:"content,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	ReadError string `json:"read_error,omitempty"`
 }
 
 type reviewContextKey struct{}
@@ -69,5 +82,6 @@ func BuildReviewInput(ctx context.Context, tool string, arguments json.RawMessag
 			in.Background = &background
 		}
 	}
+	AttachLocalScript(&in, arguments)
 	return in, nil
 }

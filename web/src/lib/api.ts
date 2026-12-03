@@ -17,12 +17,11 @@ import type {
   Asset,
   AssetInterceptRule,
   AssetInterceptRuleInput,
-  TaskCredential,
-  TaskCredentialInput,
   Audit,
   BatchCategoryItem,
   BatchControlItem,
   ChatAttachment,
+  CodeUpload,
   CommandRecord,
   Company,
   CompanyScopeMutation,
@@ -43,11 +42,11 @@ import type {
   FindingDeepenResponse,
   FindingGroupsPage,
   FindingQuery,
-  FindingRetest,
   FindingReportState,
+  FindingRetest,
+  FindingsPage,
   FindingStats,
   FindingStatus,
-  FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
   IntentAsset,
@@ -69,12 +68,18 @@ import type {
   MCPTool,
   MissingSkill,
   ModelTokenStat,
+  NetExit,
+  NetExitConfig,
+  NetRoute,
   NotificationChannel,
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  PocSourceRow,
+  PocSyncRow,
   PromptVar,
   PromptVersion,
+  RepeaterResult,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -83,6 +88,7 @@ import type {
   SSProject,
   SSTask,
   Stats,
+  SurveyPlatform,
   TamperDryRunRequest,
   TamperDryRunResult,
   TamperHook,
@@ -96,11 +102,14 @@ import type {
   TaskAssetScopeMutation,
   TaskCategory,
   TaskConstraint,
+  TaskCredential,
+  TaskCredentialInput,
   TaskGoal,
   TaskLLMResolutions,
   TaskNode,
   TaskScopeRow,
   TaskTemplate,
+  TavilyKeyRow,
   TokenTotal,
   TokenUsage,
   Tool,
@@ -116,6 +125,8 @@ import type {
   TrafficResp,
   TrafficStreamDirection,
   TrafficStreamPage,
+  UpdateCheck,
+  UpdateProgress,
   UsageStats,
   WorkspaceFile,
   WorkspaceListing,
@@ -218,18 +229,36 @@ function mockReport(_task?: string): string {
 > (demo) This report is generated from mock data for UI demonstration only.`;
 }
 
-export function sseUrl(path: string): string {
-  const base =
+export function sseBase(): string {
+  return (
     process.env.NEXT_PUBLIC_SSE_BASE ??
     (process.env.NODE_ENV !== "production" && typeof window !== "undefined"
       ? `${window.location.protocol}//${window.location.hostname}:8787`
-      : "");
+      : "")
+  );
+}
+
+export function sseUrl(path: string): string {
+  const base = sseBase();
   if (!base) {
     return path;
   }
   const token = getToken();
   const sep = path.includes("?") ? "&" : "?";
   return token ? `${base}${path}${sep}token=${encodeURIComponent(token)}` : `${base}${path}`;
+}
+
+export async function sseConnect(path: string): Promise<EventSource> {
+  const base = sseBase();
+  let q = "ticket=";
+  try {
+    const r = await post<{ ticket: string }>("/auth/sse-ticket");
+    q += encodeURIComponent(r.ticket ?? "");
+  } catch {
+    q += ""; // 换票失败：不带票据开流 → 401 → onerror（调用方已有降级路径）
+  }
+  const sep = path.includes("?") ? "&" : "?";
+  return new EventSource(`${base}${path}${sep}${q}`);
 }
 
 const get = <T>(p: string) => http<T>(p);
@@ -1517,4 +1546,250 @@ export const api = {
   // ledger, exact per call, covering per-agent bindings / pooling / interrupted spend).
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+  applyUpdate: () => post<{ ok: boolean; target: string }>(`/update/apply`),
+  c2AuditList: (limit?: number) =>
+    get<{ data: { id: number; session_id: string; hostname: string; action: string; detail: string; created_at: string }[] }>(`/tools/c2/audit?limit=${limit || 50}`),
+  c2Clients: () => get<{ data: Record<string, unknown>[] }>("/tools/c2/clients"),
+  c2Generate: async (payload: { listener_id: string; format: string; server?: string }): Promise<{ blob: Blob; filename: string; server: string; downloadUrl: string }> => {
+    const token = getToken();
+    const r = await fetch("/api/tools/c2/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(payload),
+    });
+    if (!r.ok) {
+      const t = await r.text().catch(() => "");
+      throw new Error(t || `generate ${r.status}`);
+    }
+    const cd = r.headers.get("Content-Disposition") || "";
+    const m = /filename="([^"]+)"/.exec(cd);
+    const data = await r.arrayBuffer();
+    const blob = new Blob([data], { type: "application/octet-stream" });
+    return {
+      blob,
+      filename: m?.[1] || "agent.bin",
+      server: r.headers.get("X-Agent-Server") || "",
+      downloadUrl: r.headers.get("X-Download-Url") || "", // 服务端直链（企业管理浏览器 blob download 失效的兜底）
+    };
+  },
+  // c2LoaderGenerate 免杀加载器：donut shellcode → 技术模板（随机密钥）→ 交叉编译 exe。,
+  c2KillSwitch: (sessionId?: string) =>
+    post<{ data: { session_id: string; status: string }[] }>("/tools/c2/kill", { session_id: sessionId || "" }),
+  c2Listeners: () => get<{ data: Record<string, unknown>[] }>("/tools/c2/listeners"),
+  // c2Generate 一键生成 beacon 载荷（真实二进制，连接参数编译时内嵌）。
+  // 返回 Blob 供前端下载；meta.server（内嵌回连地址）经响应头带回。,
+  c2LoaderGenerate: async (payload: { listener_id: string; technique: string; ai_poly?: boolean; server?: string }): Promise<{ blob: Blob; filename: string; downloadUrl: string }> => {
+    const token = getToken();
+    const r = await fetch("/api/tools/c2/loader-generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(payload),
+    });
+    if (!r.ok) {
+      const t = await r.text().catch(() => "");
+      throw new Error(t || `loader-generate ${r.status}`);
+    }
+    const cd = r.headers.get("Content-Disposition") || "";
+    const m = /filename="([^"]+)"/.exec(cd);
+    const data = await r.arrayBuffer();
+    const blob = new Blob([data], { type: "application/octet-stream" });
+    return { blob, filename: m?.[1] || "loader.exe", downloadUrl: r.headers.get("X-Download-Url") || "" };
+  },
+  c2PluginCreate: (payload: { name: string; description?: string; commands: string[] }) =>
+    post<{ ok: boolean; id: number }>("/tools/c2/plugins", payload),
+  c2PluginDelete: (id: number) => del<{ ok: boolean }>(`/tools/c2/plugins/${id}`),
+  c2PluginRun: (sessionId: string, pluginId: number) =>
+    post<{ data: { plugin: string; steps: { cmd: string; output: string; error?: string; ms: number }[] } }>("/tools/c2/plugin/run", { session_id: sessionId, plugin_id: pluginId }),
+  c2Plugins: () => get<{ data: { id: number; name: string; description: string; commands: string[]; builtin: boolean }[] }>("/tools/c2/plugins"),
+  c2Remove: (id: string) => del<{ ok: boolean }>(`/tools/c2/clients/${id}`),
+  // ---- MuMu 一键启动 ----,
+  c2Schedule: (sessionId: string, action: string, opts?: { interval_sec?: number; cmd?: string; job_id?: number }) =>
+    post<{ data: { output: string } }>("/tools/c2/schedule", { session_id: sessionId, action, ...opts }),
+  c2Sensitive: (sessionId: string) =>
+    post<{ data: { report: string } }>("/tools/c2/sensitive", { session_id: sessionId }),
+  c2SettingsSet: (payload: { url?: string; token?: string }) =>
+    post<{ ok: boolean; status: string }>("/settings/c2", payload),
+  // ---- 漏洞中台报告导出 ----,
+  c2Status: () => get<{ data: { url: string; token_masked: string; reachable: boolean; beacons: number; error: string } }>("/tools/c2/status"),
+  c2Sysinfo: (sessionId: string) =>
+    post<{ data: { report: string } }>("/tools/c2/sysinfo", { session_id: sessionId }, ),
+  c2Task: (sessionId: string, type: string, args: Record<string, unknown>) =>
+    post<{ data: { task_id: string } }>("/tools/c2/task", { session_id: sessionId, type, args }),
+  c2Tasks: (sessionId: string, taskId?: string) =>
+    get<{ data: Record<string, unknown>[] }>(`/tools/c2/tasks?${new URLSearchParams({ session_id: sessionId, ...(taskId ? { task_id: taskId } : {}) }).toString()}`),
+  checkUpdate: (force = false) => get<UpdateCheck>(`/update/check${force ? "?force=1" : ""}`),
+  // 202 即返回，实际下载在后台跑，进度走 /api/update/stream。,
+  codeAuditCreateTask: (uploadId: string, focus?: string) =>
+    post<{ task_id: string; name: string; source: string }>("/codeaudit/task", {
+      upload_id: uploadId, focus: focus ?? "",
+    }),
+  codeUploadDelete: (id: string) => del<{ deleted: string }>(`/codeaudit/uploads/${id}`),
+  codeUploadsList: () => get<{ data: CodeUpload[] }>("/codeaudit/uploads").then((r) => r.data ?? []),
+  dirScanDetail: (id: number) => get<{ data: ScanJob }>(`/tools/dirscan/${id}`),
+  // ---- 知识库（移植自 AI-PENTEST knowledge 模块）----,
+  dirScanList: () => get<{ data: ScanJob[] }>("/tools/dirscan"),
+  dirScanStart: (payload: { base_url: string; wordlist?: string; extensions?: string; timeout_sec?: number }) =>
+    post<{ data: { job_id: number; paths: number } }>("/tools/dirscan", payload),
+  interceptPrefixes: () => get<{ prefixes: string }>(`/intercept/prefixes`),
+  interceptPrefixesSet: (prefixes: string) => put<{ ok: boolean }>(`/intercept/prefixes`, { prefixes }),
+  kbDictCreate: (payload: { kind: string; values: string; note?: string }) =>
+    post<{ ok: boolean; added: number }>("/kb/dicts", payload),
+  kbDictDelete: (id: number) => del<{ ok: boolean }>(`/kb/dicts/${id}`),
+  kbDictExportUrl: (kind: string) => `/api/kb/dicts/export?kind=${kind}`,
+  // ---- Webshell 控制台 / C2 指挥台（UI 直连）----,
+  kbDicts: (kind?: string, q?: string, source?: string) =>
+    get<{ data: DictEntry[]; counts: Record<string, number> }>(
+      `/kb/dicts?${new URLSearchParams({ ...(kind ? { kind } : {}), ...(q ? { q } : {}), ...(source ? { source } : {}) }).toString()}`),
+  kbOverview: () => get<{ total: number; done: number; failed: number; vulns: number; chunks: number }>("/kb/overview"),
+  kbRegenerate: (taskId: number) => post<{ ok: boolean }>(`/kb/summaries/${taskId}/regenerate`, {}),
+  kbSummaries: (q?: string) =>
+    get<{ data: KBSummary[] }>(`/kb/summaries${q ? "?" + new URLSearchParams({ q }).toString() : ""}`),
+  kbSummaryDetail: (taskId: number) => get<{ data: KBSummaryDetail }>(`/kb/summaries/${taskId}`),
+  mumuConfig: () => get<{ agent_url?: string; token_masked?: string; launch_path?: string }>("/tools/mumu/config"),
+  mumuConfigSet: (payload: { launch_path?: string; agent_url?: string; token?: string }) =>
+    post<{ ok: boolean }>("/tools/mumu/config", payload),
+  mumuConnect: () => post<{ data: Record<string, unknown> }>("/tools/mumu/connect", {}),
+  mumuLaunch: () => post<{ data: { launch?: Record<string, unknown>; adb?: Record<string, unknown> } }>("/tools/mumu/launch", {}),
+  mumuStatus: () => get<{ data: { agent_online?: boolean; android_started?: boolean; process_started?: boolean; launch_path?: string; manager?: string; error?: string } }>("/tools/mumu/status"),
+  netExitCheck: (exitName: string) =>
+    post<{ data: { ok: boolean; detail?: string; error?: string; ms?: number } }>("/network/check", {
+      exit_name: exitName, // 自检目标用出口保存的 probe_host/port（独立），空则兜底公网 DNS
+    }).then((r) => r.data),
+  // ---- 漏洞查重/合并 ----,
+  netExitsGet: () => get<{ data: NetExitConfig }>("/network/exits").then((r) => r.data),
+  netExitsSet: (cfg: NetExitConfig) => put<{ data: NetExitConfig }>("/network/exits", cfg).then((r) => r.data),
+  pocCreate: (payload: unknown) => post<{ poc: unknown }>("/pocs", payload),
+  pocDelete: (id: number) => del(`/pocs/${id}`),
+  pocList: () => get<{ pocs: unknown[] }>("/pocs"),
+  pocSources: () => get<{ sources: PocSourceRow[]; history: Record<string, PocSyncRow[]> }>(`/pocs/sources`),
+  pocSourcesSet: (sources: Partial<PocSourceRow>[], ensureOfficial = false) =>
+    put<{ sources: PocSourceRow[] }>(`/pocs/sources`, { sources, ensure_official: ensureOfficial }),
+  pocSync: (id: string) => post<{ ok: boolean; added: number; updated: number; message: string }>(`/pocs/sources/${id}/sync`, {}),
+  // ---- 业务建模 ----,
+  pocUpdate: (id: number, payload: unknown) =>
+    put<{ poc: unknown }>(`/pocs/${id}`, payload),
+  pocVerify: (id: number, target: string) =>
+    post<{ matched: boolean; result?: string }>(`/pocs/${id}/verify`, { target }),
+  portScanDetail: (id: number) => get<{ data: ScanJob }>(`/tools/portscan/${id}`),
+  portScanList: () => get<{ data: ScanJob[] }>("/tools/portscan"),
+  portScanStart: (payload: { targets: string; ports?: string; timeout_sec?: number }) =>
+    post<{ data: { job_id: number; hosts: number; ports: number } }>("/tools/portscan", payload),
+  repHistoryCreate: (payload: { title: string; raw: string; follow_redirect: boolean; force_https: boolean; max_body_kb: number; timeout_sec: number }) =>
+    post<{ data: { id: number } }>("/tools/repeater/history", payload),
+  repHistoryDelete: (id: number) => del<{ ok: boolean }>(`/tools/repeater/history/${id}`),
+  repHistoryList: (q?: string, starred?: boolean) =>
+    get<{ data: RepHistoryItem[] }>(`/tools/repeater/history${q || starred ? "?" + new URLSearchParams({ ...(q ? { q } : {}), ...(starred ? { starred: "1" } : {}) }).toString() : ""}`),
+  repHistoryStar: (id: number, starred: boolean) =>
+    post<{ ok: boolean }>(`/tools/repeater/history/${id}/star`, { starred }),
+  // ---- 工具箱（端口/目录扫描，移植自 AI-PENTEST scan_tools）----,
+  repHistoryUpdate: (id: number, payload: Partial<{ title: string; raw: string; follow_redirect: boolean; force_https: boolean; max_body_kb: number; timeout_sec: number }>) =>
+    put<{ ok: boolean }>(`/tools/repeater/history/${id}`, payload),
+  repeaterJob: (id: string) =>
+    get<{ job_id: string; state: string; kind: string; result?: RepeaterResult; png?: string; html?: string; size?: number; error?: string }>(`/tools/repeater/job/${id}`),
+  repeaterSend: (payload: { raw: string; force_https?: boolean; follow_redirect?: boolean; max_body_kb?: number; timeout?: number }) =>
+    post<{ job_id: string }>("/tools/repeater/send", payload),
+  repeaterCapture: (payload: { raw: string; note: string; force_https?: boolean; max_body_kb?: number }) =>
+    post<{ job_id: string }>("/tools/repeater/capture", payload),
+  repeaterStop: (id: string) => post<{ ok: boolean; state: string }>("/tools/repeater/stop", { job_id: id }),
+  // ---- 工具箱（Repeater 历史，移植自 AI-PENTEST）----,
+  rollbackUpdate: () => post<{ ok: boolean }>(`/update/rollback`),
+  surveyConfig: () => get<Record<string, SurveyPlatform>>(`/survey/config`),
+  surveySet: (platform: string, input: { enabled: boolean; key?: string; base_url?: string }) =>
+    put<SurveyPlatform>(`/survey/config`, { platform, ...input }),
+  surveyTest: (platform: string, key = "", base_url = "") => post<{ ok: boolean; quota: string; error: string }>(`/survey/test`, { platform, key, base_url }),
+  tavilyPool: () => get<{ keys: TavilyKeyRow[] }>(`/websearch/pool`),
+  tavilyPoolSet: (keys: { id: string; label: string; key?: string; enabled: boolean }[]) =>
+    put<{ keys: TavilyKeyRow[] }>(`/websearch/pool`, { keys }),
+  webshellExec: (payload: { target_id?: number; url?: string; password?: string; encoder?: string; script_type?: string; carrier?: string; disguise?: string; op: string; cmd?: string; path?: string; content?: string; content_b64?: string; cwd?: string; timeout?: number; headers?: string }) =>
+    post<{ data: { ok: boolean; output: string; cwd: string; error: string; data_len: number; data_b64?: string } }>("/tools/webshell/exec", payload),
+  webshellExt: (payload: { target_id?: number; url?: string; password?: string; encoder?: string; script_type?: string; op: string; headers?: string; timeout?: number; ext: Record<string, unknown> }) =>
+    post<{ data: { ok: boolean; output: string; error: string; data_len: number; data_b64?: string } }>("/tools/webshell/ext", payload),
+  webshellPrivesc: (payload: { target_id?: number; url?: string; password?: string; encoder?: string; script_type?: string; carrier?: string; disguise?: string; headers?: string; timeout?: number }) =>
+    post<{ data: { os: string; user: string; host: string; summary: string; text: string; findings: { id: string; title: string; risk: string; detail: string; evidence?: string }[] } }>("/tools/webshell/privesc", payload),
+  wsGenerate: (payload: { script_type: string; encoder: string; password: string; filename?: string; gate_header?: string; gate_value?: string; carrier?: string; evasive?: boolean; evasive_level?: number }) =>
+    post<{ data: { path: string; filename: string; code: string; size: number; self_check?: { script_type: string; checked: number; leaked: { name: string }[]; passed: boolean } } }>("/tools/webshell/generate", payload),
+  wsGenerateAI: (payload: { script_type: string; password: string; features?: string; llm_profile?: number }) =>
+    post<{ data: { path: string; filename: string; code: string; size: number; generator: string; self_check?: { passed: boolean } } }>("/tools/webshell/generate-ai", payload),
+  wsTargetDelete: (id: number) => del<{ ok: boolean }>(`/tools/webshell/targets/${id}`),
+  wsTargetSave: (payload: Partial<WSTarget>) => post<{ ok: boolean; id: number }>("/tools/webshell/targets", payload),
+  wsTargets: (q?: string) =>
+    get<{ data: WSTarget[] }>(`/tools/webshell/targets${q ? "?" + new URLSearchParams({ q }).toString() : ""}`),
+  wsTargetsCheck: (ids?: number[]) => post<{ data: { id: number; alive: boolean; error: string }[] }>("/tools/webshell/targets/check", { ids: ids || [] })
 };
+
+
+export interface DictEntry {
+  id: number;
+  kind: string;
+  value: string;
+  note: string;
+  context: string;
+  source: string;
+  task_id: number | null;
+  hit_count: number;
+  last_status: number;
+  updated_at: string;
+}
+
+export interface KBSummary {
+  task_id: number;
+  title: string;
+  task_status: string;
+  status: string;
+  source: string;
+  model: string;
+  vuln_count: number;
+  fact_count: number;
+  updated_at: string;
+}
+
+export interface KBSummaryDetail extends KBSummary {
+  summary_md: string;
+  error: string;
+}
+
+export interface RepHistoryItem {
+  id: number;
+  title: string;
+  raw: string;
+  preview: string;
+  follow_redirect: boolean;
+  force_https: boolean;
+  max_body_kb: number;
+  timeout_sec: number;
+  starred: boolean;
+  updated_at: string;
+}
+
+export interface ScanJob {
+  id: number;
+  targets: string;
+  status: string;
+  params?: Record<string, unknown>;
+  findings?: {
+    hosts?: { host: string; ports: number[] }[];
+    scanned?: number;
+    total?: number;
+    open_total?: number;
+    hits?: { path: string; status: number; size: number; location?: string }[];
+  };
+  created_at?: string;
+}
+
+export interface WSTarget {
+  id: number;
+  group: string;
+  name: string;
+  url: string;
+  password: string; // 仅编辑时上行；列表接口不再回显（has_password 替代）
+  has_password?: boolean;
+  encoder: string;
+  script_type: string;
+  note: string;
+  headers: string;
+  carrier?: string;   // ''/script=脚本载体；java=Java 动态载荷载体
+  disguise?: string;  // ''/png/pdf/gif 响应体伪装链
+  alive: boolean;
+  last_check: string;
+  updated_at: string;
+}
