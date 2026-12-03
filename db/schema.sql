@@ -1643,3 +1643,297 @@ CREATE INDEX IF NOT EXISTS idx_coverage_ledger_history_task ON coverage_ledger_h
 -- written with the guarded terminal status, cleared when the task moves back to a
 -- non-terminal state (revive), so an earlier run's reason never marks a later one.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
+
+-- =====================================================================
+-- §Ported FORANG subsystems — C2, webshell, POC, knowledge base, batch,
+-- code audit, carrier, survey and API modelling.
+--
+-- These tables ship with the ported handlers under server/. schema.sql runs
+-- idempotently on every start, so an existing install gains them on the next
+-- boot; a fresh install gets them in the same pass as the rest.
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS carrier_targets (
+    id         BIGSERIAL PRIMARY KEY,
+    carrier    TEXT NOT NULL,              -- web / miniprogram / app
+    name       TEXT NOT NULL DEFAULT '',
+    identifier TEXT NOT NULL DEFAULT '',   -- appid / package / bundle id / 域名
+    version    TEXT NOT NULL DEFAULT '',
+    notes      TEXT NOT NULL DEFAULT '',
+    summary    JSONB NOT NULL DEFAULT '{}',-- {endpoints,domains,secrets,identity{}}
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_carrier_targets_carrier ON carrier_targets(carrier, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS carrier_artifacts (
+    id          BIGSERIAL PRIMARY KEY,
+    target_id   BIGINT NOT NULL REFERENCES carrier_targets(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,             -- wxapkg / apk / ipa / har
+    filename    TEXT NOT NULL DEFAULT '',
+    sha256      TEXT NOT NULL DEFAULT '',
+    size        BIGINT NOT NULL DEFAULT 0,
+    stored_path TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'pending', -- pending / parsed / failed
+    parse_error TEXT NOT NULL DEFAULT '',
+    analysis    JSONB NOT NULL DEFAULT '{}',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_carrier_artifacts_target ON carrier_artifacts(target_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_carrier_artifacts_sha ON carrier_artifacts(sha256);
+
+CREATE TABLE IF NOT EXISTS carrier_endpoints (
+    id             BIGSERIAL PRIMARY KEY,
+    target_id      BIGINT NOT NULL REFERENCES carrier_targets(id) ON DELETE CASCADE,
+    carrier        TEXT NOT NULL DEFAULT '',
+    method         TEXT NOT NULL DEFAULT 'GET',
+    scheme         TEXT NOT NULL DEFAULT 'https',
+    host           TEXT NOT NULL DEFAULT '',
+    path           TEXT NOT NULL DEFAULT '/',
+    query_keys     JSONB NOT NULL DEFAULT '[]',
+    body_keys      JSONB NOT NULL DEFAULT '[]',
+    auth_headers   JSONB NOT NULL DEFAULT '[]',
+    content_type   TEXT NOT NULL DEFAULT '',
+    sample_request TEXT NOT NULL DEFAULT '',
+    sample_response TEXT NOT NULL DEFAULT '',
+    hit_count      INTEGER NOT NULL DEFAULT 1,
+    first_seen     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (target_id, method, host, path)
+);
+CREATE INDEX IF NOT EXISTS idx_carrier_endpoints_target ON carrier_endpoints(target_id);
+CREATE INDEX IF NOT EXISTS idx_carrier_endpoints_host ON carrier_endpoints(host);
+
+CREATE TABLE IF NOT EXISTS pocs (
+    id          BIGSERIAL PRIMARY KEY,
+    title       TEXT NOT NULL DEFAULT '',
+    component   TEXT NOT NULL DEFAULT '',  -- 指纹匹配关键字，逗号分隔多个（不区分大小写子串匹配）
+    cve         TEXT NOT NULL DEFAULT '',
+    severity    TEXT NOT NULL DEFAULT '',
+    template    TEXT NOT NULL DEFAULT '',  -- nuclei yaml 模板全文
+    source      TEXT NOT NULL DEFAULT 'manual', -- manual / ai
+    verified    BOOLEAN NOT NULL DEFAULT FALSE,
+    last_target TEXT NOT NULL DEFAULT '',
+    last_result TEXT NOT NULL DEFAULT '',  -- matched / not_matched / error: ...
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_pocs_component ON pocs(component);
+
+CREATE TABLE IF NOT EXISTS vulns (
+    id          BIGSERIAL PRIMARY KEY,
+    label       TEXT NOT NULL,               -- VULN-0001
+    number      INTEGER NOT NULL,
+    task_id     BIGINT NOT NULL DEFAULT 0,   -- 0=对话/全局提交
+    source      TEXT NOT NULL DEFAULT '',    -- work-3 / human / pentest
+    title       TEXT NOT NULL,
+    severity    TEXT NOT NULL DEFAULT 'medium', -- critical/high/medium/low/info
+    cvss        REAL NOT NULL DEFAULT 0,
+    cvss_vector TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'pending',
+    target      TEXT NOT NULL DEFAULT '',
+    category    TEXT NOT NULL DEFAULT '',
+    platform    TEXT NOT NULL DEFAULT 'web', -- web / android
+    app_package TEXT NOT NULL DEFAULT '',
+    app_version TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    packet      TEXT NOT NULL DEFAULT '',    -- 原始数据包，逐字保存
+    repro       TEXT NOT NULL DEFAULT '',
+    remediation TEXT NOT NULL DEFAULT '',
+    refs        TEXT NOT NULL DEFAULT '[]',  -- JSON array
+    review      JSONB,                       -- {state,metrics,capabilities,dubious,reason,cvss,vector,at}
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, number)
+);
+CREATE INDEX IF NOT EXISTS idx_vulns_task ON vulns(task_id, id);
+CREATE INDEX IF NOT EXISTS idx_vulns_status ON vulns(status);
+
+CREATE TABLE IF NOT EXISTS vuln_evidence (
+    vuln_id BIGINT NOT NULL REFERENCES vulns(id) ON DELETE CASCADE,
+    seq     INTEGER NOT NULL,
+    kind    TEXT NOT NULL,               -- command / file
+    command TEXT NOT NULL DEFAULT '',
+    output  TEXT NOT NULL DEFAULT '',
+    path    TEXT NOT NULL DEFAULT '',
+    note    TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (vuln_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS vuln_notes (
+    vuln_id     BIGINT NOT NULL REFERENCES vulns(id) ON DELETE CASCADE,
+    seq         INTEGER NOT NULL,
+    at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    author      TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    status_from TEXT NOT NULL DEFAULT '',
+    status_to   TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (vuln_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS survey_queries (
+    id           BIGSERIAL PRIMARY KEY,
+    platform     TEXT NOT NULL,            -- fofa / quake / hunter
+    query        TEXT NOT NULL,
+    page         INTEGER NOT NULL DEFAULT 1,
+    size         INTEGER NOT NULL DEFAULT 20,
+    total        BIGINT NOT NULL DEFAULT 0,
+    count        INTEGER NOT NULL DEFAULT 0,
+    ok           BOOLEAN NOT NULL DEFAULT FALSE,
+    latency_ms   INTEGER NOT NULL DEFAULT 0,
+    quota        TEXT NOT NULL DEFAULT '',
+    error        TEXT NOT NULL DEFAULT '',
+    evidence_path TEXT NOT NULL DEFAULT '',
+    records      JSONB NOT NULL DEFAULT '[]',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_survey_platform ON survey_queries(platform, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS api_models (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL DEFAULT 0,
+    title       TEXT NOT NULL DEFAULT '',
+    target      TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'draft',   -- draft / done
+    doc         JSONB NOT NULL DEFAULT '{}',     -- OpenAPI 文档
+    entities    JSONB NOT NULL DEFAULT '[]',     -- 业务实体/关系
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_api_models_task ON api_models(task_id, id);
+
+CREATE TABLE IF NOT EXISTS repeater_history (
+    id BIGSERIAL PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    raw TEXT NOT NULL DEFAULT '',
+    follow_redirect BOOLEAN NOT NULL DEFAULT TRUE,
+    force_https BOOLEAN NOT NULL DEFAULT FALSE,
+    max_body_kb INTEGER NOT NULL DEFAULT 1024,
+    timeout_sec INTEGER NOT NULL DEFAULT 30,
+    starred BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_repeater_history_updated ON repeater_history(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_repeater_history_starred ON repeater_history(starred) WHERE starred;
+
+CREATE TABLE IF NOT EXISTS scan_jobs (
+    id BIGSERIAL PRIMARY KEY,
+    kind TEXT NOT NULL,                    -- port / dir
+    targets TEXT NOT NULL DEFAULT '',      -- 原始目标输入（展示用）
+    params JSONB NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending', -- pending/running/done/error
+    findings JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_scan_jobs_kind ON scan_jobs(kind, id DESC);
+
+CREATE TABLE IF NOT EXISTS kb_summaries (
+    task_id BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    task_status TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued',  -- queued/running/done/failed
+    source TEXT NOT NULL DEFAULT 'auto',    -- auto/manual
+    model TEXT NOT NULL DEFAULT '',
+    vuln_count INTEGER NOT NULL DEFAULT 0,
+    fact_count INTEGER NOT NULL DEFAULT 0,
+    summary_md TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_kb_summaries_status ON kb_summaries(status);
+
+CREATE TABLE IF NOT EXISTS kb_chunks (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL,
+    seq INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    bow JSONB NOT NULL DEFAULT '{}',
+    UNIQUE (task_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS dict_entries (
+    id BIGSERIAL PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('path','user','pass','param','subdomain','fingerprint')),
+    value TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    context TEXT NOT NULL DEFAULT '',        -- 出现的宿主/目标（host 或 base_url）
+    source TEXT NOT NULL DEFAULT 'builtin',  -- builtin/task/dirscan/manual
+    task_id BIGINT,
+    hit_count INTEGER NOT NULL DEFAULT 0,
+    last_status INTEGER NOT NULL DEFAULT 0,   -- dir/api：最近一次探测状态码
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (kind, value)
+);
+CREATE INDEX IF NOT EXISTS idx_dict_kind ON dict_entries(kind, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS webshell_targets (
+    id BIGSERIAL PRIMARY KEY,
+    group_name TEXT NOT NULL DEFAULT 'default',
+    name TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL,
+    password TEXT NOT NULL DEFAULT '',
+    encoder TEXT NOT NULL DEFAULT 'raw',      -- raw/aes/xor/form-cmd
+    script_type TEXT NOT NULL DEFAULT 'php',  -- php/jsp/jspx/asp/aspx/py/node
+    note TEXT NOT NULL DEFAULT '',
+    headers TEXT NOT NULL DEFAULT '',         -- 附加请求头 JSON（含 Header Gate / UA 伪装）
+    carrier TEXT NOT NULL DEFAULT '',         -- 载荷投递方式：''/script=脚本源码，java=Java 动态载荷（JSP 载体 defineClass）
+    disguise TEXT NOT NULL DEFAULT '',        -- 响应体伪装链：''/png/pdf/gif（密文藏进合法容器）
+    alive BOOLEAN NOT NULL DEFAULT false,
+    last_check TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ws_targets_group ON webshell_targets(group_name, id DESC);
+
+CREATE TABLE IF NOT EXISTS c2_plugins (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    commands JSONB NOT NULL DEFAULT '[]',   -- ["cmd1","cmd2"]（≤10 条）
+    builtin BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS c2_graph_nodes (
+    id BIGSERIAL PRIMARY KEY,
+    session_id TEXT NOT NULL DEFAULT '',
+    parent_id BIGINT REFERENCES c2_graph_nodes(id) ON DELETE CASCADE,
+    node_type TEXT NOT NULL DEFAULT 'cmd',    -- beacon/cmd/asset/cred/lateral/ai_insight
+    label TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'done',      -- pending/running/done/failed
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_c2gn_session ON c2_graph_nodes(session_id, id);
+
+CREATE TABLE IF NOT EXISTS c2_graph_edges (
+    id BIGSERIAL PRIMARY KEY,
+    session_id TEXT NOT NULL DEFAULT '',
+    from_node BIGINT NOT NULL REFERENCES c2_graph_nodes(id) ON DELETE CASCADE,
+    to_node BIGINT NOT NULL REFERENCES c2_graph_nodes(id) ON DELETE CASCADE,
+    edge_type TEXT NOT NULL DEFAULT 'executed' -- executed/discovered/moved/escalated/ai_suggested
+);
+CREATE INDEX IF NOT EXISTS idx_c2ge_session ON c2_graph_edges(session_id);
+
+-- Columns the ported handlers read on tables ARTEX already ships.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS preset TEXT NOT NULL DEFAULT '';
+ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS health_ok BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS health_at TIMESTAMPTZ;
+ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS health_err TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss REAL NOT NULL DEFAULT 0;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss_vector TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS repro TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS remediation TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS review JSONB;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS platform TEXT NOT NULL DEFAULT 'web';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS app_package TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS app_version TEXT NOT NULL DEFAULT '';
+-- Columns added after the first release of the ported tables above.
+ALTER TABLE pocs ADD COLUMN IF NOT EXISTS template_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE webshell_targets ADD COLUMN IF NOT EXISTS task_id BIGINT REFERENCES tasks(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS idx_ws_targets_task ON webshell_targets(task_id) WHERE task_id IS NOT NULL;
+ALTER TABLE webshell_targets ADD COLUMN IF NOT EXISTS carrier TEXT NOT NULL DEFAULT '';
+ALTER TABLE webshell_targets ADD COLUMN IF NOT EXISTS disguise TEXT NOT NULL DEFAULT '';

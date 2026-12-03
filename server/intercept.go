@@ -684,6 +684,39 @@ func (s *Server) targetGateExemptionHistory(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, 200, map[string]any{"changes": changes})
 }
 
+// --- prefix allowlist (sentinel approval semantics) ---
+
+// interceptGetPrefixes returns the comma-separated first-word allowlist. A Bash
+// command whose first word is on the list runs without approval, but only when
+// the command is not compound — see PrefixAllowed in intercept/intercept.go.
+func (s *Server) interceptGetPrefixes(w http.ResponseWriter, r *http.Request) {
+	v, ok, err := s.m.PG().GetSetting("intercept_allow_prefixes")
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !ok {
+		v = ""
+	}
+	writeJSON(w, 200, map[string]any{"prefixes": v})
+}
+
+// interceptSetPrefixes replaces the allowlist.
+func (s *Server) interceptSetPrefixes(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Prefixes string `json:"prefixes"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.m.PG().SetSetting("intercept_allow_prefixes", strings.TrimSpace(body.Prefixes)); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
 // --- tool-config (global tool interception scope) ---
 
 // interceptGetToolConfig returns the list of tool names that are currently

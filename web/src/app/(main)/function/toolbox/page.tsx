@@ -595,15 +595,33 @@ function RepeaterTab() {
 
 // ==================== CyberChef ====================
 
+// CyberChef is GCHQ's own build at gchq.github.io. It is opened in a new tab
+// rather than embedded: the upstream page is a full-screen workbench with its
+// own toolbar, and a same-origin bundle would have to be re-vendored on every
+// upstream release.
+const CYBERCHEF_URL = "https://gchq.github.io/CyberChef/";
+
 function CyberChefTab() {
   return (
     <Card>
-      <CardContent className="p-0">
-        <iframe
-          title="Decoder CyberChef"
-          src="/cyberchef/CyberChef_v10.5.2.html"
-          className="h-[calc(100vh-220px)] min-h-[480px] w-full rounded border bg-white"
-        />
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <ChefHatIcon className="size-4" /> Decoder — CyberChef
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          CyberChef is the GCHQ open-source workbench for encoding, decoding, encryption and
+          data analysis. It opens in a new tab, so your recipe survives navigating around ARTEX.
+        </p>
+        <Button asChild>
+          <a href={CYBERCHEF_URL} target="_blank" rel="noopener noreferrer">
+            <ChefHatIcon className="size-4" /> Open CyberChef
+          </a>
+        </Button>
+        <p className="text-xs text-muted-foreground">
+          {CYBERCHEF_URL}
+        </p>
       </CardContent>
     </Card>
   );
