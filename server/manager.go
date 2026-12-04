@@ -811,6 +811,11 @@ func (m *Manager) syncBrowserMCPProxy() {
 	// HTTP headers: writing Playwright flags into it would attach a header the
 	// server never reads and silently drop the capture proxy.
 	if srv.Transport != "" && srv.Transport != "stdio" {
+		// Still say where the browser's egress goes, so an operator reading the
+		// log knows capture is on. Credentials stay out, as everywhere else.
+		if proxy := proxyWithoutCredentials(m.ProxyAddr()); proxy != "" {
+			log.Printf("[mcp] browser MCP is the Camoufox service; it takes the capture proxy %s per call", proxy)
+		}
 		return
 	}
 

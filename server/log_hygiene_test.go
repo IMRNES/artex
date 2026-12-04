@@ -144,10 +144,12 @@ func TestGlobalProxyCredentialsStayOutOfLogsAndMCPRow(t *testing.T) {
 		t.Fatalf("the global proxy was not stored with its credentials: %q", got)
 	}
 
-	// The browser MCP row carries the proxy, without the credentials.
+	// The browser MCP row is the Camoufox HTTP service: it takes no CLI flags,
+	// and the proxy reaches it per call, so the row must carry neither the
+	// proxy address nor its credentials.
 	browser := listMCPByName(t, m.pg, browserMCPName)
-	if args := decodeStrSlice(browser.Args); len(args) < 2 || args[len(args)-2] != "--proxy-server" || args[len(args)-1] != "http://"+host {
-		t.Errorf("browser MCP args = %s, want them to end with --proxy-server http://%s", browser.Args, host)
+	if args := decodeStrSlice(browser.Args); len(args) != 0 {
+		t.Errorf("browser MCP args = %s, want none: the Camoufox row takes the proxy per call", browser.Args)
 	}
 	// The sync line is in the sink, and persisted, before the surfaces are read.
 	deadline := time.Now().Add(10 * time.Second)
@@ -165,19 +167,28 @@ func TestGlobalProxyCredentialsStayOutOfLogsAndMCPRow(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
+	// Every surface must be free of the password. Only the log surfaces are
+	// expected to name the proxy host: the browser MCP row is the Camoufox
+	// service and takes the proxy per call, so it carries neither.
 	surfaces := map[string]string{
 		"log sink":              sinkText(sink),
 		"stderr passthrough":    passthrough.String(),
 		"GET /api/logs":         do("GET", "/api/logs?limit=3000", "").Body.String(),
 		"GET /api/logs/history": do("GET", "/api/logs/history?limit=500", "").Body.String(),
-		"browser MCP row args":  string(browser.Args),
 		"GET /api/mcp":          do("GET", "/api/mcp", "").Body.String(),
+	}
+	namesHost := map[string]bool{
+		"log sink":              true,
+		"stderr passthrough":    true,
+		"GET /api/logs":         true,
+		"GET /api/logs/history": true,
+		"GET /api/mcp":          false,
 	}
 	for name, got := range surfaces {
 		if strings.Contains(got, password) {
 			t.Errorf("%s holds the proxy password", name)
 		}
-		if !strings.Contains(got, host) {
+		if namesHost[name] && !strings.Contains(got, host) {
 			t.Errorf("%s does not name the proxy host %s, so this check proves nothing", name, host)
 		}
 	}
