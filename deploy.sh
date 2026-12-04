@@ -25,6 +25,10 @@ IMAGE_REPO=ghcr.io/imrnes/artex
 RUNNER_IMAGE=ghcr.io/imrnes/artex-runner
 WORKER_IMAGE=ghcr.io/imrnes/artex-worker
 EGRESS_IMAGE=ghcr.io/imrnes/artex-egress-proxy
+# The browser the agent drives, as an MCP service. It is not part of the runner
+# topology: the console connects to it over HTTP, which is why it survives
+# ARTEX_SANDBOX=required where a stdio browser MCP would be skipped.
+CAMOUFOX_IMAGE=ghcr.io/imrnes/artex-camoufox
 RAW=https://raw.githubusercontent.com/IMRNES/artex
 HEALTH=http://127.0.0.1:8787/api/health
 
@@ -131,6 +135,12 @@ if ! grep -qE '^ARTEX_RUNNER_TOKEN=.+' "$APP/.env"; then
   say "generating ARTEX_RUNNER_TOKEN in $APP/.env"
   printf 'ARTEX_RUNNER_TOKEN=%s\n' "$(head -c 32 /dev/urandom | base64 | tr -d '/+=')" >> "$APP/.env"
 fi
+# Same for the browser service: the container refuses to bind a non-loopback
+# address without a token, and the console sends it as a bearer.
+if ! grep -qE '^CAMOUFOX_AGENT_TOKEN=.+' "$APP/.env"; then
+  say "generating CAMOUFOX_AGENT_TOKEN in $APP/.env"
+  printf 'CAMOUFOX_AGENT_TOKEN=%s\n' "$(head -c 32 /dev/urandom | base64 | tr -d '/+=')" >> "$APP/.env"
+fi
 
 say "── pull ──"
 # Pull first, so a registry failure leaves the running container untouched.
@@ -138,7 +148,8 @@ export ARTEX_IMAGE_TAG=$tag
 export ARTEX_RUNNER_IMAGE=$RUNNER_IMAGE:$tag
 export ARTEX_WORKER_IMAGE=$WORKER_IMAGE:$tag
 export ARTEX_EGRESS_PROXY_IMAGE=$EGRESS_IMAGE:$tag
-compose pull artex artex-runner || die "pull failed for $tag"
+export ARTEX_CAMOUFOX_IMAGE=$CAMOUFOX_IMAGE:$tag
+compose pull artex artex-runner camoufox || die "pull failed for $tag"
 # The worker and egress-proxy are behind the `build-only` profile, so compose
 # will not pull them: the runner names them when it creates a task container,
 # and Docker would then fail with "No such image". Pull them by hand.
@@ -149,13 +160,14 @@ say "── up ──"
 # The runner is started by name rather than as a dependency of artex: a
 # dependency that is unhealthy keeps artex from starting at all, and this way
 # the log says which of the two failed.
-if ! compose up -d artex-runner artex; then
+if ! compose up -d artex-runner camoufox artex; then
   say "up failed; restoring ${prev:-nothing}"
   if [ -n "$prev" ]; then
     ARTEX_RUNNER_IMAGE=$RUNNER_IMAGE:$prev \
     ARTEX_WORKER_IMAGE=$WORKER_IMAGE:$prev \
     ARTEX_EGRESS_PROXY_IMAGE=$EGRESS_IMAGE:$prev \
-    ARTEX_IMAGE_TAG=$prev compose up -d artex-runner artex || true
+    ARTEX_CAMOUFOX_IMAGE=$CAMOUFOX_IMAGE:$prev \
+    ARTEX_IMAGE_TAG=$prev compose up -d artex-runner camoufox artex || true
   fi
   exit 1
 fi
@@ -189,7 +201,7 @@ keep="$tag"
 [ -n "$prev" ] && keep="$keep|$prev"
 # The companion images are small, but they accumulate one per deploy just the
 # same; the same keep set applies to each repository.
-for repo in "$RUNNER_IMAGE" "$WORKER_IMAGE" "$EGRESS_IMAGE"; do
+for repo in "$RUNNER_IMAGE" "$WORKER_IMAGE" "$EGRESS_IMAGE" "$CAMOUFOX_IMAGE"; do
   docker images --format '{{.Repository}}:{{.Tag}}' "$repo" \
     | grep -vE ":(latest|${keep})$" \
     | while read -r ref; do say "removing $ref"; docker rmi "$ref" >/dev/null 2>&1 || true; done || true

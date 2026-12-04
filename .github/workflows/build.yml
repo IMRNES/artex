@@ -380,6 +380,9 @@ jobs:
           - { name: runner,       dockerfile: Dockerfile.runner,       repo: artex-runner }
           - { name: worker,       dockerfile: Dockerfile.worker,       repo: artex-worker }
           - { name: egress-proxy, dockerfile: Dockerfile.egress-proxy, repo: artex-egress-proxy }
+          # The browser the agent drives. Bigger than the other two (it bakes a
+          # Firefox build), so it is its own matrix entry and fails on its own.
+          - { name: camoufox,     dockerfile: Dockerfile.camoufox,     repo: artex-camoufox }
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

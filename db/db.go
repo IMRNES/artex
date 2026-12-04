@@ -322,25 +322,21 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 		}
 		_ = d.SetSetting("interactive_shell_default_v1", "true")
 	}
-	// Seed the built-in browser (Playwright) MCP once — DISABLED by default (the
-	// user enables it when needed), no proxy by default. The traffic-capture
-	// toggle injects/strips
-	// the recording proxy + CA at runtime (server.Manager.syncBrowserMCPProxy).
-	// Insert only if absent so we never clobber user edits (args/env/enabled/
-	// visibility) on restart.
-	// Launched through the installed playwright-mcp binary, not `npx
-	// @playwright/mcp`: npx asks the npm registry on every start, even with the
-	// package installed globally, so the version that runs is the registry's.
-	// --browser chromium: the default is the "chrome" channel (Google Chrome),
-	// which the image does not have; it ships Playwright's Chromium.
+	// Seed the built-in browser MCP once — DISABLED by default (the user enables
+	// it when needed). It is the Camoufox service over HTTP, not a stdio
+	// Playwright process: ARTEX_SANDBOX=required skips stdio MCP servers on the
+	// panel, so a stdio browser would leave every task with no browser at all.
+	// Insert only if absent so we never clobber user edits on restart.
 	if _, err := d.Exec(`
-INSERT INTO mcp_servers(name, transport, command, args, env, enabled)
-VALUES ('browser', 'stdio', $1, $2, '{}', false)
+INSERT INTO mcp_servers(name, transport, command, args, env, url, enabled)
+VALUES ('browser', 'http', '', $1, '{}', $2, false)
 ON CONFLICT (name) DO NOTHING`,
-		browserMCPCommand, browserMCPSeedArgs); err != nil {
+		browserMCPSeedArgs, browserMCPURL); err != nil {
 		return fmt.Errorf("seed browser mcp: %w", err)
 	}
-	if err := d.migrateStockBrowserMCP(); err != nil {
+	// An install that predates the Camoufox service still has the stdio
+	// Playwright row, which would be skipped at run time; switch it over once.
+	if err := d.migrateBrowserMCPToCamoufox(strings.TrimSpace(os.Getenv(browserMCPTokenEnv))); err != nil {
 		return fmt.Errorf("migrate browser mcp: %w", err)
 	}
 	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,

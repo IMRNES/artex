@@ -1,0 +1,59 @@
+# ARTEX browser MCP: Camoufox (anti-detect Firefox) behind camoufox-agent's
+# Streamable HTTP transport.
+#
+# Why a service and not a stdio MCP: in ARTEX_SANDBOX=required the panel refuses
+# to start agent-controlled local processes, so a stdio browser MCP is skipped
+# and the agent has no browser at all. An HTTP MCP is a platform-owned
+# transport, so it keeps working, and one browser is shared by every run instead
+# of one process per run.
+#
+# The browser binary is downloaded here, at build time, and verified against the
+# SHA-256 in the package's own browser-builds.json: a runtime download would
+# make every container start depend on GitHub releases, and an unverified one
+# would run whatever the network handed back.
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+
+ARG CAMOUFOX_AGENT_VERSION=0.6.1
+
+# The runtime libraries Camoufox's Firefox needs. Without libgtk-3 the launch
+# fails with "XPCOMGlueLoad error ... libgtk-3.so.0: cannot open shared object".
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates curl \
+      libgtk-3-0 libx11-xcb1 libxfixes3 libxrandr2 libxtst6 libx11-6 \
+      libxcomposite1 libasound2 libdbus-glib-1-2 libpci3 libxss1 libnss3 \
+      libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libgbm1 libatspi2.0-0; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g "camoufox-agent@${CAMOUFOX_AGENT_VERSION}" \
+    && rm -rf /root/.npm
+
+# The browser lives outside $HOME so the unprivileged user below can read it
+# without owning it; the cache is baked, so a container start downloads nothing.
+ENV CAMOUFOX_INSTALL_DIR=/opt/camoufox
+RUN camoufox-agent-fetch \
+    && chmod -R a+rX /opt/camoufox
+
+# The executor uid, as everywhere else in this stack: the container writes only
+# to its own data directory.
+RUN set -eux; \
+    groupadd -g 10001 exec; \
+    useradd -u 10001 -g 10001 -d /home/exec -m -s /usr/sbin/nologin exec; \
+    mkdir -p /home/exec/.cache; \
+    chown -R 10001:10001 /home/exec
+
+ENV HOME=/home/exec \
+    XDG_CACHE_HOME=/home/exec/.cache \
+    CAMOUFOX_AGENT_HEADLESS=true \
+    CAMOUFOX_AGENT_HOST=0.0.0.0 \
+    CAMOUFOX_AGENT_PORT=9420
+
+USER 10001:10001
+EXPOSE 9420
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
+  CMD curl -fsS "http://127.0.0.1:${CAMOUFOX_AGENT_PORT}/health" || exit 1
+
+ENTRYPOINT ["camoufox-agent", "serve"]
+CMD ["--host", "0.0.0.0", "--port", "9420"]

@@ -3,6 +3,7 @@ package db
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -289,4 +290,39 @@ func readBrowserMCP(t *testing.T, d *DB) (command string, args []string, raw []b
 		}
 	}
 	return
+}
+
+// TestIsSeededBrowserRow pins which rows the Camoufox migration may touch. The
+// migration rewrites a row in place, so claiming one the operator configured
+// would silently repoint their browser.
+func TestIsSeededBrowserRow(t *testing.T) {
+	cases := []struct {
+		name      string
+		transport string
+		command   string
+		want      bool
+	}{
+		{"seeded playwright row", "stdio", "playwright-mcp", true},
+		{"seeded row with no command", "stdio", "", true},
+		{"legacy empty transport", "", "playwright-mcp", true},
+		{"already http", "http", "", false},
+		{"already sse", "sse", "", false},
+		{"operator command", "stdio", "/usr/local/bin/my-browser", false},
+	}
+	for _, c := range cases {
+		if got := isSeededBrowserRow(c.transport, c.command); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestCamoufoxSeedRowIsHTTP pins the seeded shape: an HTTP row with no command,
+// because a stdio browser MCP is skipped outright under ARTEX_SANDBOX=required.
+func TestCamoufoxSeedRowIsHTTP(t *testing.T) {
+	if browserMCPSeedArgs != "[]" {
+		t.Fatalf("seed args = %s, want []: an HTTP row takes no CLI flags", browserMCPSeedArgs)
+	}
+	if !strings.HasPrefix(browserMCPURL, "http://") || !strings.HasSuffix(browserMCPURL, "/mcp") {
+		t.Fatalf("seed url = %q, want an http .../mcp endpoint", browserMCPURL)
+	}
 }

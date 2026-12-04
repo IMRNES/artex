@@ -805,6 +805,14 @@ func (m *Manager) syncBrowserMCPProxy() {
 	if srv == nil {
 		return // user removed/renamed it — leave it alone
 	}
+	// Only the stdio Playwright row takes --proxy-server and NODE_EXTRA_CA_CERTS.
+	// The browser MCP is the Camoufox HTTP service now, whose proxy is a
+	// per-call parameter (its tools take `proxy`), and whose env map is sent as
+	// HTTP headers: writing Playwright flags into it would attach a header the
+	// server never reads and silently drop the capture proxy.
+	if srv.Transport != "" && srv.Transport != "stdio" {
+		return
+	}
 
 	// "" when capture is off and no global proxy is set. The global proxy can
 	// carry user:password; the row is listed by GET /api/mcp and the address is

@@ -93,12 +93,31 @@ services:
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+      ARTEX_MCP_ALLOW_LOCAL: ${ARTEX_MCP_ALLOW_LOCAL:-1}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
     volumes:
       - ./data:/app/data
       - ./keys:/app/keys
+    logging: *default-logging
+    restart: unless-stopped
+
+  camoufox:
+    image: ghcr.io/imrnes/artex-camoufox:${ARTEX_IMAGE_TAG:-latest}
+    networks:
+      - default
+    environment:
+      CAMOUFOX_AGENT_HOST: 0.0.0.0
+      CAMOUFOX_AGENT_PORT: "9420"
+      CAMOUFOX_AGENT_HEADLESS: "true"
+      CAMOUFOX_AGENT_TOKEN: ${CAMOUFOX_AGENT_TOKEN:?Please set CAMOUFOX_AGENT_TOKEN in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9420/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     logging: *default-logging
     restart: unless-stopped
 

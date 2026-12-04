@@ -64,6 +64,16 @@ ensure_runner_token(){
   ok "ARTEX_RUNNER_TOKEN generated"
 }
 
+# ensure_camoufox_token fills CAMOUFOX_AGENT_TOKEN in .env once. The browser MCP
+# service refuses to bind a non-loopback address without it, and the console
+# sends it as a bearer.
+ensure_camoufox_token(){
+  [ -f .env ] || return 0
+  grep -q '^CAMOUFOX_AGENT_TOKEN=[^[:space:]]' .env && return 0
+  set_env CAMOUFOX_AGENT_TOKEN "$(rand)"
+  ok "CAMOUFOX_AGENT_TOKEN generated"
+}
+
 # json_str prints $1 as a JSON string literal: backslash, double quote and the
 # control characters read -r can return are escaped.
 json_str(){
@@ -290,6 +300,7 @@ install_docker(){
   fi
   stamp_version
   ensure_runner_token
+  ensure_camoufox_token
   persist_docker_sock
   info "pulling the published image and starting..."
   "${COMPOSE_CMD[@]}" pull artex
