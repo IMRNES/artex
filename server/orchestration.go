@@ -81,6 +81,17 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolUpdateFindingReport(),
 		s.toolGetFindingTraffic(),
 		s.toolBindFindingTraffic(),
+		s.toolSaveThreatModel(),
+		s.toolGetThreatModel(),
+		s.toolCreateNote(),
+		s.toolListNotes(),
+		s.toolRecordTaskCoverage(),
+		s.toolListTaskCoverage(),
+		s.toolSaveGuide(),
+		s.toolListGuides(),
+		s.toolGetGuide(),
+		s.toolUpdateNote(),
+		s.toolCompleteNote(),
 	}
 }
 
@@ -173,7 +184,33 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 	tsx.SetResumeTask(func() { s.reviveTaskFromAgent(t) }) // set_goals → pulls a completed/paused task back to running (never timed-out/settling/budget-exhausted)
 	tsx.SetNotifyGoal(t.NotifyGoal)                        // set_goals → records a goal-added trigger and wakes the planner
 	tsx.SetNotifyHint(t.NotifyHint)                        // add_hint → records an "orchestrator added N strategic hints: ..." entry and wakes the planner
-	return pick(tsx).Call(ctx, inner, nil)
+	res, err := pick(tsx).Call(ctx, inner, nil)
+	if err != nil {
+		return res, err
+	}
+	if t.MentorEnabled {
+		return s.mentorWrap(ctx, t.ID, res)
+	}
+	return res, nil
+}
+
+// mentorWrap wraps a tool result in Pentagi-style enhanced_response_format:
+// {original_result, mentor_analysis}. The mentor model re-reads the tool output
+// and states what holds, what is missing, and what to verify next.
+func (s *Server) mentorWrap(ctx context.Context, taskID string, res actool.Result) (actool.Result, error) {
+	analysis, err := s.llmGenerate(ctx, 0, `You are a senior pentest mentor reviewing a tool result from an autonomous agent.
+Return only a compact mentor_analysis JSON object with keys: holds (what the output establishes), gaps (what is missing or unproven), verify_next (concrete next check). No markdown fences.`, `Tool result to review:\n`+res.Flatten(), 2000)
+	if err != nil {
+		// Never block the flow on mentor failure: return the raw result.
+		return res, nil
+	}
+	wrapped := map[string]any{
+		"enhanced_response_format": map[string]any{
+			"original_result": res.Flatten(),
+			"mentor_analysis": analysis,
+		},
+	}
+	return jsonResult(wrapped)
 }
 
 // buildDomainReg extends buildDomainReg(as) with task_id-delegating wrappers
@@ -1208,4 +1245,332 @@ func (s *Server) seedAutoGoalConstraintBindings() {
 		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// toolSaveThreatModel writes or overwrites the shared threat model (Strix-style)
+// for a task. Bound to the orchestration agents; task_id addresses any existing task.
+func (s *Server) toolSaveThreatModel() actool.CoreTool {
+	return wrTool("save_threat_model",
+		"Save or overwrite the task's threat model (target, overview, trust boundaries, attack surface, severity calibration). Replaces any existing model for the same task.",
+		objSchema(map[string]any{
+			"task_id":              strParam("task id"),
+			"target":               strParam("target in scope (host, app, API)"),
+			"overview":             strParam("attacker-goal overview of the target"),
+			"trust_boundaries":     strParam("trust boundaries and zones"),
+			"attack_surface":       strParam("attack surface summary"),
+			"severity_calibration": strParam("severity calibration notes"),
+		}, "task_id", "target"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				TaskID              string `json:"task_id"`
+				Target              string `json:"target"`
+				Overview            string `json:"overview"`
+				TrustBoundaries     string `json:"trust_boundaries"`
+				AttackSurface       string `json:"attack_surface"`
+				SeverityCalibration string `json:"severity_calibration"`
+			}
+			_ = json.Unmarshal(in, &a)
+			tid, err := strconv.ParseInt(strings.TrimSpace(a.TaskID), 10, 64)
+			if err != nil || tid <= 0 {
+				return actool.Errorf("invalid task_id"), nil
+			}
+			task, ok := s.m.Task(fmt.Sprintf("%d", tid))
+			if !ok || task.Store == nil {
+				return actool.Errorf(fmt.Sprintf("task not found: %s", a.TaskID)), nil
+			}
+			if err := task.Store.SaveThreatModel(ctx, tid, a.Target, a.Overview, a.TrustBoundaries, a.AttackSurface, a.SeverityCalibration); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text(fmt.Sprintf("threat model saved for task %d", tid)), nil
+		})
+}
+
+// toolGetThreatModel reads the current threat model for a task.
+func (s *Server) toolGetThreatModel() actool.CoreTool {
+	return roTool("get_threat_model",
+		"Read the task's saved threat model, if one exists.",
+		objSchema(map[string]any{
+			"task_id": strParam("task id"),
+		}, "task_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				TaskID string `json:"task_id"`
+			}
+			_ = json.Unmarshal(in, &a)
+			tid, err := strconv.ParseInt(strings.TrimSpace(a.TaskID), 10, 64)
+			if err != nil || tid <= 0 {
+				return actool.Errorf("invalid task_id"), nil
+			}
+			task, ok := s.m.Task(fmt.Sprintf("%d", tid))
+			if !ok || task.Store == nil {
+				return actool.Errorf(fmt.Sprintf("task not found: %s", a.TaskID)), nil
+			}
+			m, err := task.Store.GetThreatModel(ctx, tid)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if m == nil {
+				return actool.Text(fmt.Sprintf("no threat model for task %d", tid)), nil
+			}
+			return jsonResult(m)
+		})
+}
+
+// toolCreateNote creates a scratch note for a task (Strix-style notes:
+// evidence/hypothesis/note/todo).
+func (s *Server) toolCreateNote() actool.CoreTool {
+	return wrTool("create_note",
+		"Create a scratch note for a task: title, content, and kind (note/hypothesis/evidence/todo). Returns the new note id.",
+		objSchema(map[string]any{
+			"task_id": strParam("task id"),
+			"title":   strParam("note title"),
+			"content": strParam("note content"),
+			"kind":    strParam("kind: note, hypothesis, evidence, or todo"),
+		}, "task_id", "title", "content"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				TaskID  string `json:"task_id"`
+				Title   string `json:"title"`
+				Content string `json:"content"`
+				Kind    string `json:"kind"`
+			}
+			_ = json.Unmarshal(in, &a)
+			tid, err := strconv.ParseInt(strings.TrimSpace(a.TaskID), 10, 64)
+			if err != nil || tid <= 0 {
+				return actool.Errorf("invalid task_id"), nil
+			}
+			task, ok := s.m.Task(fmt.Sprintf("%d", tid))
+			if !ok || task.Store == nil {
+				return actool.Errorf(fmt.Sprintf("task not found: %s", a.TaskID)), nil
+			}
+			id, err := task.Store.CreateNote(ctx, tid, a.Title, a.Content, a.Kind)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text(fmt.Sprintf("note %d created for task %d", id, tid)), nil
+		})
+}
+
+// toolListNotes lists a task's scratch notes, newest first.
+func (s *Server) toolListNotes() actool.CoreTool {
+	return roTool("list_notes",
+		"List a task's scratch notes, newest first, with id, title, content, kind, and timestamps.",
+		objSchema(map[string]any{
+			"task_id": strParam("task id"),
+		}, "task_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				TaskID string `json:"task_id"`
+			}
+			_ = json.Unmarshal(in, &a)
+			tid, err := strconv.ParseInt(strings.TrimSpace(a.TaskID), 10, 64)
+			if err != nil || tid <= 0 {
+				return actool.Errorf("invalid task_id"), nil
+			}
+			task, ok := s.m.Task(fmt.Sprintf("%d", tid))
+			if !ok || task.Store == nil {
+				return actool.Errorf(fmt.Sprintf("task not found: %s", a.TaskID)), nil
+			}
+			notes, err := task.Store.ListNotes(ctx, tid)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if notes == nil {
+				notes = []db.TaskNote{}
+			}
+			return jsonResult(notes)
+		})
+}
+
+// toolRecordTaskCoverage records a CVE/CWE coverage entry for a task (Strix-style ledger).
+func (s *Server) toolRecordTaskCoverage() actool.CoreTool {
+	return wrTool("record_task_coverage",
+		"Record that a task covers a CVE and/or CWE (coverage ledger). Returns the new entry id.",
+		objSchema(map[string]any{
+			"task_id": strParam("task id"),
+			"cve":     strParam("CVE id, e.g. CVE-2024-1234"),
+			"cwe":     strParam("CWE id, e.g. CWE-79"),
+			"source":  strParam("where the coverage came from (tool, manual, scan)"),
+		}, "task_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				TaskID int64  `json:"task_id"`
+				Cve    string `json:"cve"`
+				Cwe    string `json:"cwe"`
+				Source string `json:"source"`
+			}
+			_ = json.Unmarshal(in, &a)
+			task, ok := s.m.Task(fmt.Sprintf("%d", a.TaskID))
+			if !ok || task.Store == nil {
+				return actool.Errorf(fmt.Sprintf("task not found: %d", a.TaskID)), nil
+			}
+			id, err := task.Store.RecordTaskCoverage(ctx, a.TaskID, a.Cve, a.Cwe, a.Source)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text(fmt.Sprintf("coverage entry %d recorded for task %d", id, a.TaskID)), nil
+		})
+}
+
+// toolListTaskCoverage lists a task's coverage entries, newest first.
+func (s *Server) toolListTaskCoverage() actool.CoreTool {
+	return roTool("list_task_coverage",
+		"List a task's CVE/CWE coverage entries, newest first.",
+		objSchema(map[string]any{
+			"task_id": strParam("task id"),
+		}, "task_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				TaskID int64 `json:"task_id"`
+			}
+			_ = json.Unmarshal(in, &a)
+			task, ok := s.m.Task(fmt.Sprintf("%d", a.TaskID))
+			if !ok || task.Store == nil {
+				return actool.Errorf(fmt.Sprintf("task not found: %d", a.TaskID)), nil
+			}
+			cov, err := task.Store.ListTaskCoverage(ctx, a.TaskID)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if cov == nil {
+				cov = []db.TaskCoverage{}
+			}
+			return jsonResult(cov)
+		})
+}
+
+// toolSaveGuide saves or overwrites a guide for a task (Pentagi-style knowledge graph entry).
+func (s *Server) toolSaveGuide() actool.CoreTool {
+	return wrTool("save_guide",
+		"Save or overwrite a saved guide for a task (title is the key). Returns the guide id.",
+		objSchema(map[string]any{
+			"task_id": strParam("task id"),
+			"title":   strParam("guide title"),
+			"content": strParam("guide content"),
+		}, "task_id", "title", "content"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				TaskID  int64  `json:"task_id"`
+				Title   string `json:"title"`
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(in, &a)
+			task, ok := s.m.Task(fmt.Sprintf("%d", a.TaskID))
+			if !ok || task.Store == nil {
+				return actool.Errorf(fmt.Sprintf("task not found: %d", a.TaskID)), nil
+			}
+			id, err := task.Store.SaveGuide(ctx, a.TaskID, a.Title, a.Content)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text(fmt.Sprintf("guide %d saved for task %d", id, a.TaskID)), nil
+		})
+}
+
+// toolListGuides lists a task's saved guides, newest first.
+func (s *Server) toolListGuides() actool.CoreTool {
+	return roTool("list_guides",
+		"List a task's saved guides, newest first, with id, title, content, and timestamps.",
+		objSchema(map[string]any{
+			"task_id": strParam("task id"),
+		}, "task_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				TaskID int64 `json:"task_id"`
+			}
+			_ = json.Unmarshal(in, &a)
+			task, ok := s.m.Task(fmt.Sprintf("%d", a.TaskID))
+			if !ok || task.Store == nil {
+				return actool.Errorf(fmt.Sprintf("task not found: %d", a.TaskID)), nil
+			}
+			guides, err := task.Store.ListGuides(ctx, a.TaskID)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if guides == nil {
+				guides = []db.Guide{}
+			}
+			return jsonResult(guides)
+		})
+}
+
+// toolGetGuide reads one saved guide by id.
+func (s *Server) toolGetGuide() actool.CoreTool {
+	return roTool("get_guide",
+		"Read one saved guide by id.",
+		objSchema(map[string]any{
+			"guide_id": strParam("guide id"),
+		}, "guide_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				GuideID int64 `json:"guide_id"`
+			}
+			_ = json.Unmarshal(in, &a)
+			g, err := s.m.pg.GetGuide(ctx, a.GuideID)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if g == nil {
+				return actool.Text(fmt.Sprintf("no guide %d", a.GuideID)), nil
+			}
+			return jsonResult(g)
+		})
+}
+
+// toolUpdateNote updates a task note's title/content/kind/status.
+func (s *Server) toolUpdateNote() actool.CoreTool {
+	return wrTool("update_note",
+		"Update a task note's title, content, kind, and/or status. kind: note/hypothesis/evidence/todo; status: open/done.",
+		objSchema(map[string]any{
+			"note_id": strParam("note id"),
+			"task_id": strParam("task id"),
+			"title":   strParam("note title"),
+			"content": strParam("note content"),
+			"kind":    strParam("kind: note, hypothesis, evidence, or todo"),
+			"status":  strParam("status: open or done"),
+		}, "note_id", "task_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				NoteID  int64  `json:"note_id"`
+				TaskID  int64  `json:"task_id"`
+				Title   string `json:"title"`
+				Content string `json:"content"`
+				Kind    string `json:"kind"`
+				Status  string `json:"status"`
+			}
+			_ = json.Unmarshal(in, &a)
+			task, ok := s.m.Task(fmt.Sprintf("%d", a.TaskID))
+			if !ok || task.Store == nil {
+				return actool.Errorf(fmt.Sprintf("task not found: %d", a.TaskID)), nil
+			}
+			if err := task.Store.UpdateNote(ctx, a.NoteID, a.TaskID, a.Title, a.Content, a.Kind, a.Status); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text(fmt.Sprintf("note %d updated for task %d", a.NoteID, a.TaskID)), nil
+		})
+}
+
+// toolCompleteNote marks a task note as done (todo completion).
+func (s *Server) toolCompleteNote() actool.CoreTool {
+	return wrTool("complete_note",
+		"Mark a task note as done (completes a todo).",
+		objSchema(map[string]any{
+			"note_id": strParam("note id"),
+			"task_id": strParam("task id"),
+		}, "note_id", "task_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				NoteID int64 `json:"note_id"`
+				TaskID int64 `json:"task_id"`
+			}
+			_ = json.Unmarshal(in, &a)
+			task, ok := s.m.Task(fmt.Sprintf("%d", a.TaskID))
+			if !ok || task.Store == nil {
+				return actool.Errorf(fmt.Sprintf("task not found: %d", a.TaskID)), nil
+			}
+			if err := task.Store.CompleteNote(ctx, a.NoteID, a.TaskID); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text(fmt.Sprintf("note %d marked done for task %d", a.NoteID, a.TaskID)), nil
+		})
 }

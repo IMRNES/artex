@@ -1950,7 +1950,63 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS review JSONB;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS platform TEXT NOT NULL DEFAULT 'web';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS app_package TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS app_version TEXT NOT NULL DEFAULT '';
+-- Strix-style vulnerability report fields (CVE/CWE/CVSS/PoC/evidence/remediation).
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cve TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cwe TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS poc_description TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS poc_script_code TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS fix_effort TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS technical_analysis TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS assumptions TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS code_locations JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS http_exchange_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
 -- Columns added after the first release of the ported tables above.
+-- Threat model (Strix-style): shared attacker model, trust boundaries, severity calibration per scan/task.
+CREATE TABLE IF NOT EXISTS threat_models (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    target        TEXT NOT NULL,
+    overview      TEXT NOT NULL DEFAULT '',
+    trust_boundaries TEXT NOT NULL DEFAULT '',
+    attack_surface  TEXT NOT NULL DEFAULT '',
+    severity_calibration TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_threat_models_task ON threat_models(task_id);
+-- Notes (Strix-style): per-run scratch notes for findings, evidence, hypotheses.
+CREATE TABLE IF NOT EXISTS task_notes (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    title       TEXT NOT NULL DEFAULT '',
+    content     TEXT NOT NULL DEFAULT '',
+    kind        TEXT NOT NULL DEFAULT 'note', -- note | hypothesis | evidence | todo
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_task_notes_task ON task_notes(task_id);
+ALTER TABLE task_notes ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'open'; -- open | done
+CREATE INDEX IF NOT EXISTS idx_task_notes_status ON task_notes(status);
+-- Coverage ledger (Strix-style): CVE/CWE coverage tracked per task, independent of findings.
+CREATE TABLE IF NOT EXISTS task_coverage (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    cve         TEXT NOT NULL DEFAULT '',
+    cwe         TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_task_coverage_task ON task_coverage(task_id);
+-- Guides (Pentagi-style): per-task knowledge graph entries — saved guides the agent can recall.
+CREATE TABLE IF NOT EXISTS task_guides (
+    id          BIGSERIAL PRIMARY KEY,
+    task_id     BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    title       TEXT NOT NULL DEFAULT '',
+    content     TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_task_guides_task ON task_guides(task_id);
 ALTER TABLE pocs ADD COLUMN IF NOT EXISTS template_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE webshell_targets ADD COLUMN IF NOT EXISTS task_id BIGINT REFERENCES tasks(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS idx_ws_targets_task ON webshell_targets(task_id) WHERE task_id IS NOT NULL;

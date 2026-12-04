@@ -4,22 +4,26 @@ import "strings"
 import "testing"
 
 // The finding quality gates (attacker-goal proof standard, measured impact,
-// proof basis, bounded testing) must stay in the executor agents' default
-// seeds. Methodology adapted from VulnHunter (Apache-2.0) and
+// proof basis, bounded testing) must stay in the executor agents' rendered
+// prompts — as a code-owned tail appended after any editable DB prompt body,
+// so they cannot be removed by editing the prompt in the UI.
+// Methodology adapted from VulnHunter (Apache-2.0) and
 // bug-bounty-hunting-prompts (MIT).
 func TestPromptSeedsCarryFindingQualityGates(t *testing.T) {
-	for name, tmpl := range BuiltinPromptSeeds() {
-		switch name {
-		case "worker", "pentest":
-			for _, marker := range []string{
-				"attacker's goal achieved end to end",
-				"a number with its denominator",
-				"State the proof basis",
-				"at most three non-owned objects",
-			} {
-				if !strings.Contains(tmpl, marker) {
-					t.Errorf("%s seed missing quality-gate marker %q", name, marker)
-				}
+	for name, render := range map[string]string{
+		"worker":  workerSystem("", "", "/data", "/run", ""),
+		"pentest": chatSystem("pentest", "/data", "/work"),
+	} {
+		tmpl := render
+		for _, marker := range []string{
+			"attacker's goal achieved end to end",
+			"a number with its denominator",
+			"State the proof basis",
+			"at most three non-owned objects",
+			"Operator handoff on environmental blocks",
+		} {
+			if !strings.Contains(tmpl, marker) {
+				t.Errorf("%s rendered prompt missing quality-gate marker %q", name, marker)
 			}
 		}
 	}

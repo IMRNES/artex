@@ -375,11 +375,37 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 	})
 }
 
+// CodeLocation describes one affected code location (Strix-style).
+type CodeLocation struct {
+	File      string `json:"file"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+	Label     string `json:"label,omitempty"`
+	Snippet   string `json:"snippet,omitempty"`
+	FixBefore string `json:"fix_before,omitempty"`
+	FixAfter  string `json:"fix_after,omitempty"`
+}
+
 type RecordFindingInput struct {
 	TaskID, ExplorationID, IntentID                      int64
 	VulnClass, Name, Severity, Summary, Evidence, Worker string
 	Counterevidence, ConfidenceRationale                 string // optional; "" = not given
 	AssetIDs                                             []int64
+	PoELevel                                             int // declared proof-of-exploitation level 0-4; 0 = not declared
+
+	// Strix-style vulnerability report fields.
+	CVE               string         // CVE-YYYY-NNNN
+	CWE               string         // CWE-NNN
+	CVSS              string         // CVSS vector string (e.g. CVSS:3.1/...)
+	PocDescription    string         // proof of concept description
+	PocScriptCode     string         // proof of concept script/code
+	RemediationSteps  string         // remediation steps
+	Assumptions       string         // exploitability prerequisites
+	Confidence        string         // high|medium|low
+	FixEffort         string         // trivial|low|medium|high
+	TechnicalAnalysis string         // technical analysis
+	HTTPExchangeIDs   []string       // bound proxy/traffic exchange ids
+	CodeLocations     []CodeLocation // affected code locations
 }
 
 type RecordedFinding struct {
@@ -439,8 +465,16 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 		assets = []int64{}
 	}
 	raw, _ := json.Marshal(assets)
-	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale).Scan(&out.FindingID); err != nil {
+	if in.CodeLocations == nil {
+		in.CodeLocations = []CodeLocation{}
+	}
+	if in.HTTPExchangeIDs == nil {
+		in.HTTPExchangeIDs = []string{}
+	}
+	codeLocsJSON, _ := json.Marshal(in.CodeLocations)
+	httpExchangeJSON, _ := json.Marshal(in.HTTPExchangeIDs)
+	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,cve,cwe,cvss_vector,poc_description,poc_script_code,remediation,confidence,fix_effort,technical_analysis,assumptions,code_locations,http_exchange_ids)
+VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVE, in.CWE, in.CVSS, in.PocDescription, in.PocScriptCode, in.RemediationSteps, in.Confidence, in.FixEffort, in.TechnicalAnalysis, in.Assumptions, string(codeLocsJSON), string(httpExchangeJSON)).Scan(&out.FindingID); err != nil {
 		return nil, err
 	}
 	// Register a push event in the **same transaction**: committing guarantees
@@ -461,6 +495,23 @@ VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, in.TaskID, o
 	})
 	if err := AddFindingTrafficTx(tx, out.FindingID, prepared); err != nil {
 		return nil, err
+	}
+	if in.PoELevel != 0 {
+		if in.PoELevel < 0 || in.PoELevel > 4 {
+			return nil, fmt.Errorf("invalid poe_level %d (want 0-4)", in.PoELevel)
+		}
+		var note string
+		switch {
+		case in.PoELevel >= 3 && len(prepared) == 0:
+			note = fmt.Sprintf("declared POE L%d at registration with no bound traffic; verification requires update_finding_report with verbatim quotes from bound proof traffic", in.PoELevel)
+		case in.PoELevel >= 3 && len(prepared) > 0:
+			note = fmt.Sprintf("declared POE L%d at registration; %d bound traffic ref(s) present; final verification requires update_finding_report with verbatim quotes from bound proof traffic", in.PoELevel, len(prepared))
+		default:
+			note = fmt.Sprintf("declared POE L%d at registration", in.PoELevel)
+		}
+		if _, err := tx.Exec(`UPDATE findings SET poe_level=$2, verification_note=$3 WHERE id=$1`, out.FindingID, in.PoELevel, note); err != nil {
+			return nil, err
+		}
 	}
 	var err error
 	out.Traffic, err = FindingTrafficTx(tx, out.FindingID)

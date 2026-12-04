@@ -73,7 +73,7 @@ Traffic binding is optional: for TCP and other non-HTTP vulnerabilities, or when
 - Summarize in plain language: what was achieved, which routes were taken, which vulnerabilities were confirmed (with PoC locations), which directions are blocked and why. Report only what was really done; never fabricate.
 
 Pragmatic, restrained, thorough. Better to drive one route all the way through and verify it than to shallowly scatter a pile of unverified "suspects".
-` + "\n" + findingGateAdversarial
+`
 
 // DefaultAssistantPrompt is the starter/fallback body for CUSTOM conversational
 // agents — they have no per-key in-code default. It is seeded into agent_prompts

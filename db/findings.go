@@ -111,10 +111,10 @@ func ValidSeverity(s string) bool {
 // nodeID may be 0 (stored as NULL). name may be "" (frontend falls back to
 // vulnclass). Returns the new finding id.
 func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
-	aidsJSON, _ := json.Marshal(assetIDs)
 	if assetIDs == nil {
-		aidsJSON = []byte("[]")
+		assetIDs = []int64{}
 	}
+	aidsJSON, _ := json.Marshal(assetIDs)
 	var tid, nid *int64
 	if taskID > 0 {
 		tid = &taskID
@@ -1100,4 +1100,220 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		out[nid] = q
 	}
 	return out, rows.Err()
+}
+
+// ThreatModel is the shared attacker model for a task (Strix-style).
+type ThreatModel struct {
+	ID                  int64  `json:"id"`
+	TaskID              int64  `json:"task_id"`
+	Target              string `json:"target"`
+	Overview            string `json:"overview"`
+	TrustBoundaries     string `json:"trust_boundaries"`
+	AttackSurface       string `json:"attack_surface"`
+	SeverityCalibration string `json:"severity_calibration"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
+}
+
+// TaskNote is a scratch note for a task (Strix-style).
+type TaskNote struct {
+	ID        int64  `json:"id"`
+	TaskID    int64  `json:"task_id"`
+	Title     string `json:"title"`
+	Content   string `json:"content"`
+	Kind      string `json:"kind"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+// SaveThreatModel writes or overwrites the shared threat model for a task.
+func (s *ExplorationStore) SaveThreatModel(ctx context.Context, taskID int64, target, overview, trustBoundaries, attackSurface, severityCalibration string) error {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM threat_models WHERE task_id=$1)`, taskID).Scan(&exists)
+	if err != nil {
+		return err
+	}
+	if exists {
+		_, err = s.db.ExecContext(ctx, `UPDATE threat_models SET target=$2, overview=$3, trust_boundaries=$4, attack_surface=$5, severity_calibration=$6, updated_at=NOW() WHERE task_id=$1`,
+			taskID, target, overview, trustBoundaries, attackSurface, severityCalibration)
+	} else {
+		_, err = s.db.ExecContext(ctx, `INSERT INTO threat_models(task_id,target,overview,trust_boundaries,attack_surface,severity_calibration) VALUES($1,$2,$3,$4,$5,$6)`,
+			taskID, target, overview, trustBoundaries, attackSurface, severityCalibration)
+	}
+	return err
+}
+
+// GetThreatModel reads the current threat model for a task.
+func (s *ExplorationStore) GetThreatModel(ctx context.Context, taskID int64) (*ThreatModel, error) {
+	var m ThreatModel
+	err := s.db.QueryRowContext(ctx, `SELECT id,task_id,target,overview,trust_boundaries,attack_surface,severity_calibration,created_at,updated_at FROM threat_models WHERE task_id=$1`, taskID).Scan(
+		&m.ID, &m.TaskID, &m.Target, &m.Overview, &m.TrustBoundaries, &m.AttackSurface, &m.SeverityCalibration, &m.CreatedAt, &m.UpdatedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &m, nil
+}
+
+// CreateNote creates a scratch note for a task.
+func (s *ExplorationStore) CreateNote(ctx context.Context, taskID int64, title, content, kind string) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `INSERT INTO task_notes(task_id,title,content,kind) VALUES($1,$2,$3,$4) RETURNING id`,
+		taskID, title, content, kind).Scan(&id)
+	return id, err
+}
+
+// ListNotes lists scratch notes for a task.
+func (s *ExplorationStore) ListNotes(ctx context.Context, taskID int64) ([]TaskNote, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,task_id,title,content,kind,created_at,updated_at FROM task_notes WHERE task_id=$1 ORDER BY created_at DESC`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaskNote
+	for rows.Next() {
+		var n TaskNote
+		if err := rows.Scan(&n.ID, &n.TaskID, &n.Title, &n.Content, &n.Kind, &n.CreatedAt, &n.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// UpdateNote updates a task note's title, content, kind, and/or status.
+func (s *ExplorationStore) UpdateNote(ctx context.Context, noteID, taskID int64, title, content, kind, status string) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE task_notes SET title=$1, content=$2, kind=$3, status=$4, updated_at=NOW() WHERE id=$5 AND task_id=$6`,
+		title, content, kind, status, noteID, taskID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// CompleteNote marks a task note as done (completes a todo).
+func (s *ExplorationStore) CompleteNote(ctx context.Context, noteID, taskID int64) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE task_notes SET status='done', updated_at=NOW() WHERE id=$1 AND task_id=$2`, noteID, taskID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// TaskCoverage is one CVE/CWE coverage entry in the Strix-style ledger.
+type TaskCoverage struct {
+	ID        int64  `json:"id"`
+	TaskID    int64  `json:"task_id"`
+	Cve       string `json:"cve"`
+	Cwe       string `json:"cwe"`
+	Source    string `json:"source"`
+	CreatedAt string `json:"created_at"`
+}
+
+// RecordTaskCoverage records one coverage entry for a task.
+func (s *ExplorationStore) RecordTaskCoverage(ctx context.Context, taskID int64, cve, cwe, source string) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `INSERT INTO task_coverage(task_id,cve,cwe,source) VALUES($1,$2,$3,$4) RETURNING id`,
+		taskID, cve, cwe, source).Scan(&id)
+	return id, err
+}
+
+// ListTaskCoverage lists all coverage entries for a task, newest first.
+func (s *ExplorationStore) ListTaskCoverage(ctx context.Context, taskID int64) ([]TaskCoverage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,task_id,cve,cwe,source,created_at FROM task_coverage WHERE task_id=$1 ORDER BY created_at DESC`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaskCoverage
+	for rows.Next() {
+		var c TaskCoverage
+		if err := rows.Scan(&c.ID, &c.TaskID, &c.Cve, &c.Cwe, &c.Source, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// Guide is one saved guide entry (Pentagi-style knowledge graph node).
+type Guide struct {
+	ID        int64  `json:"id"`
+	TaskID    int64  `json:"task_id"`
+	Title     string `json:"title"`
+	Content   string `json:"content"`
+	CreatedAt string `json:"created_at"`
+}
+
+// SaveGuide writes or overwrites a guide for a task (title is the key).
+// A unique index on task_guides(task_id, title) (migration 0030) makes the
+// upsert safe under concurrent callers.
+func (s *ExplorationStore) SaveGuide(ctx context.Context, taskID int64, title, content string) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `INSERT INTO task_guides(task_id,title,content) VALUES($1,$2,$3)
+ON CONFLICT (task_id, title) DO UPDATE SET content=EXCLUDED.content, created_at=NOW()
+RETURNING id`, taskID, title, content).Scan(&id)
+	return id, err
+}
+
+// ListGuides lists all guides for a task, newest first.
+func (s *ExplorationStore) ListGuides(ctx context.Context, taskID int64) ([]Guide, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,task_id,title,content,created_at FROM task_guides WHERE task_id=$1 ORDER BY created_at DESC`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Guide
+	for rows.Next() {
+		var g Guide
+		if err := rows.Scan(&g.ID, &g.TaskID, &g.Title, &g.Content, &g.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// GetGuide reads one guide by id.
+func (s *ExplorationStore) GetGuide(ctx context.Context, guideID int64) (*Guide, error) {
+	var g Guide
+	err := s.db.QueryRowContext(ctx, `SELECT id,task_id,title,content,created_at FROM task_guides WHERE id=$1`, guideID).Scan(
+		&g.ID, &g.TaskID, &g.Title, &g.Content, &g.CreatedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &g, nil
+}
+
+// GetGuide reads one guide by id directly on the DB handle.
+func (d *DB) GetGuide(ctx context.Context, guideID int64) (*Guide, error) {
+	var g Guide
+	err := d.QueryRowContext(ctx, `SELECT id,task_id,title,content,created_at FROM task_guides WHERE id=$1`, guideID).Scan(
+		&g.ID, &g.TaskID, &g.Title, &g.Content, &g.CreatedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &g, nil
 }

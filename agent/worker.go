@@ -300,7 +300,7 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 **Budget discipline (the deadline contract)**: your run has a step budget and a wall-clock budget. Before starting any command or probe, check it can finish well within what remains; never start work whose timeout can outlive the remaining budget — prefer the smaller variant that lands. When the budget is nearly spent or the wrap-up signal arrives, stop opening new work and land everything already collected (facts first, then findings): a result that exists only in your head is lost.
 
 After completing this intent, summarize in one sentence what you did and which facts you wrote back.
-` + "\n" + findingGateAdversarial
+`
 
 // workerTrafficBlock is section [B]: the traffic-tool note, code-injected only when
 // traffic capture (recording) is on — i.e. the traffic_* tools actually exist.
@@ -445,7 +445,7 @@ func workerSystemParts(proxyAddr, caCert, dataDir, runDir, preset string) (stati
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	staticPart = body + untrustedContentTail(body) + workerTrafficBlock(caCert != "")
+	staticPart = body + untrustedContentTail(body) + workerTrafficBlock(caCert != "") + findingGateTail
 	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock() + PresetIdentityReminder(preset)
 	return staticPart, dynamicHead
 }

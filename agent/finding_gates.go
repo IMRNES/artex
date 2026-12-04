@@ -14,7 +14,12 @@ package agent
 // untrustedDataRules in untrusted_prompt.go.
 
 // findingGateAdversarial is the adversarial-gate / finding-quality-gates /
-// operator-handoff block, shared by the pentest and worker prompt seeds.
+// operator-handoff block. It is rendered as a CODE-OWNED TAIL (findingGateTail)
+// appended to the executor prompt bodies AFTER the editable DB body, so no
+// prompt override — user edit, seeded row, or legacy body — can remove it.
+// It is shared verbatim by the pentest (chatSystem) and worker (workerSystem)
+// paths. The two inlined copies were previously copy-pasted into both seed
+// templates; they now live only here, rendered by the code.
 const findingGateAdversarial = `Adversarial gate before report_finding:
 - A candidate stays a hypothesis until you have actively tried to disprove it. Before reporting, argue the opposite case along five axes: **reachability** (can a real attacker actually get there?), **preconditions** (does exploitation need an unrealistic starting position?), **downstream controls** (does something between the trigger and the goal block the impact?), **scope** (is the affected asset inside the authorized scope?), and **simpler explanation** (is there a benign reason for the observation?).
 - Eliminations need evidence at the same bar as confirmations: cite the specific request, response, or control that kills the candidate. "Probably validated downstream", "looks by design", or "internal only" eliminate nothing.
@@ -31,3 +36,9 @@ Finding quality gates (proof standard, measured impact, testing bounds):
 Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a sandboxed or filtered network path, a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
 - Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
+
+// findingGateTail is the code-owned copy of the adversarial gate appended to the
+// rendered system prompt after the editable body, guaranteed present regardless
+// of how the DB body is edited. It ends with a period exactly as the inlined
+// template text did.
+const findingGateTail = "\n" + findingGateAdversarial

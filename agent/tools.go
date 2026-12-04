@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,12 @@ import (
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+// cveRe validates CVE-YYYY-NNNN identifiers (Strix-style).
+var cveRe = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
+
+// cweRe validates CWE-NNN identifiers (Strix-style).
+var cweRe = regexp.MustCompile(`^CWE-\d+$`)
 
 // compactIntents distills intents to {id, summary, state, asset_ids, parents,
 // yields} so the planner sees both the direction and its LINEAGE — parents (the
@@ -1795,12 +1802,45 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
-		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
+		"cve":                  str("optional: CVE identifier in CVE-YYYY-NNNN format"),
+		"cwe":                  str("optional: CWE identifier in CWE-NNN format"),
+		"cvss":                 str("optional: CVSS vector string, e.g. CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"),
+		"poc_description":      str("optional: proof of concept description"),
+		"poc_script_code":      str("optional: proof of concept script/code (the actual exploit or payload)"),
+		"remediation_steps":    str("optional: remediation steps"),
+		"assumptions":          str("optional: exploitability prerequisites / assumptions"),
+		"confidence":           str("optional: high|medium|low — confidence in the finding"),
+		"fix_effort":           str("optional: trivial|low|medium|high — effort to fix"),
+		"technical_analysis":   str("optional: technical analysis of the vulnerability"),
+		"http_exchange_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional: bound proxy/traffic exchange ids supporting this finding"},
+		"code_locations": map[string]any{"type": "array", "description": "optional: affected code locations", "items": obj(map[string]any{
+			"file":       str("affected file path"),
+			"start_line": map[string]any{"type": "integer", "description": "start line"},
+			"end_line":   map[string]any{"type": "integer", "description": "end line"},
+			"label":      str("optional label"),
+			"snippet":    str("optional code snippet"),
+			"fix_before": str("optional fix before snippet"),
+			"fix_after":  str("optional fix after snippet"),
+		}, "file")},
+		"force_register": map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use only when new evidence makes this a distinct defect (different host, parameter, vector, or consequence), not merely to retry a duplicate finding. Without force_register, an advisory-suppressed duplicate is dropped silently and not registered."},
 	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
 			Counterevidence                              string            `json:"counterevidence"`
 			ConfidenceRationale                          string            `json:"confidence_rationale"`
+			CVE                                          string            `json:"cve"`
+			CWE                                          string            `json:"cwe"`
+			CVSS                                         string            `json:"cvss"`
+			PocDescription                               string            `json:"poc_description"`
+			PocScriptCode                                string            `json:"poc_script_code"`
+			RemediationSteps                             string            `json:"remediation_steps"`
+			Assumptions                                  string            `json:"assumptions"`
+			Confidence                                   string            `json:"confidence"`
+			FixEffort                                    string            `json:"fix_effort"`
+			TechnicalAnalysis                            string            `json:"technical_analysis"`
+			HTTPExchangeIDs                              []string          `json:"http_exchange_ids"`
+			CodeLocations                                []db.CodeLocation `json:"code_locations"`
+			PoELevel                                     *int              `json:"poe_level"`
 			ForceRegister                                bool              `json:"force_register"`
 			IntentID                                     json.RawMessage   `json:"intent_id"`
 			AssetIDs                                     []json.RawMessage `json:"asset_ids"`
@@ -1844,7 +1884,28 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
+		poe := 0
+		if a.PoELevel != nil {
+			poe = *a.PoELevel
+			if poe < 0 || poe > 4 {
+				return actool.Errorf(fmt.Sprintf("invalid poe_level %d (want 0-4)", poe)), nil
+			}
+		}
+		// CVE/CWE format validation (Strix-style).
+		if a.CVE != "" && !cveRe.MatchString(a.CVE) {
+			return actool.Errorf(fmt.Sprintf("invalid cve %q (want CVE-YYYY-NNNN)", a.CVE)), nil
+		}
+		if a.CWE != "" && !cweRe.MatchString(a.CWE) {
+			return actool.Errorf(fmt.Sprintf("invalid cwe %q (want CWE-NNN)", a.CWE)), nil
+		}
+		// POE L3+ requires proof: bound traffic, poc_description, poc_script_code.
+		if poe >= 3 && len(refs) == 0 {
+			return actool.Errorf(fmt.Sprintf("poe_level %d requires bound traffic_refs", poe)), nil
+		}
+		if poe >= 3 && (strings.TrimSpace(a.PocDescription) == "" || strings.TrimSpace(a.PocScriptCode) == "") {
+			return actool.Errorf(fmt.Sprintf("poe_level %d requires poc_description and poc_script_code", poe)), nil
+		}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, PoELevel: poe, CVE: a.CVE, CWE: a.CWE, CVSS: a.CVSS, PocDescription: a.PocDescription, PocScriptCode: a.PocScriptCode, RemediationSteps: a.RemediationSteps, Assumptions: a.Assumptions, Confidence: a.Confidence, FixEffort: a.FixEffort, TechnicalAnalysis: a.TechnicalAnalysis, HTTPExchangeIDs: a.HTTPExchangeIDs, CodeLocations: a.CodeLocations}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —
@@ -2230,8 +2291,11 @@ type hintItem struct {
 // anchored to assets; returns the id. Its origin is t.worker, the agent that wrote
 // it: "human" for the main-agent chat, "orchestrator" for cross-task orchestration.
 func (t *ToolSet) addOneHint(it hintItem) (int64, error) {
-	if len(it.TrafficRefs) > 0 && !findingTrafficBindingEnabled() {
-		return 0, fmt.Errorf("automatic agent traffic binding is off; the hint carrying traffic_refs was not saved — enable it in system settings, or hand over text only")
+	// Automatic binding off: drop traffic_refs instead of rejecting the hint.
+	// This matches report_finding's degrade-don't-discard behavior (#550).
+	if !findingTrafficBindingEnabled() && len(it.TrafficRefs) > 0 {
+		slog.Warn("[hint] traffic_refs dropped: automatic agent traffic binding is off", "hint", it.Text)
+		it.TrafficRefs = nil
 	}
 	if strings.TrimSpace(it.Text) == "" {
 		return 0, fmt.Errorf("text must not be empty")
@@ -2982,4 +3046,68 @@ func (t *ToolSet) waitForLease() actool.CoreTool {
 			res := sg.WaitForMutationLease(ctx, taskID, host, intentID, maxWait, 250*time.Millisecond)
 			return jsonResult(res)
 		})
+}
+
+// --- Threat model tools (Strix-style) ---
+func (t *ToolSet) saveThreatModel() actool.CoreTool {
+	return writeTool("save_threat_model", "Save or overwrite the task's shared threat model.", obj(map[string]any{"target": str("target host/URL"), "overview": str("attacker model overview"), "trust_boundaries": str("trust boundaries"), "attack_surface": str("attack surface summary"), "severity_calibration": str("severity calibration notes")}, "target", "overview"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+		var a struct{ Target, Overview, TrustBoundaries, AttackSurface, SeverityCalibration string }
+		if err := json.Unmarshal(in, &a); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		if t.ts == nil || t.taskID <= 0 {
+			return actool.Errorf("save_threat_model requires a task context"), nil
+		}
+		if err := t.ts.SaveThreatModel(ctx, t.taskID, a.Target, a.Overview, a.TrustBoundaries, a.AttackSurface, a.SeverityCalibration); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		return actool.Text("threat model saved"), nil
+	})
+}
+func (t *ToolSet) getThreatModel() actool.CoreTool {
+	return writeTool("get_threat_model", "Read the task's shared threat model (if any).", obj(map[string]any{}), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+		if t.ts == nil || t.taskID <= 0 {
+			return actool.Errorf("get_threat_model requires a task context"), nil
+		}
+		m, err := t.ts.GetThreatModel(ctx, t.taskID)
+		if err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		if m == nil {
+			return actool.Text("no threat model for this task"), nil
+		}
+		b, _ := json.MarshalIndent(m, "", "  ")
+		return actool.Text(string(b)), nil
+	})
+}
+
+// --- Notes tools (Strix-style) ---
+func (t *ToolSet) createNote() actool.CoreTool {
+	return writeTool("create_note", "Create a scratch note for this task (note / hypothesis / evidence / todo).", obj(map[string]any{"title": str("note title"), "content": str("note content"), "kind": str("kind: note|hypothesis|evidence|todo")}, "title", "content"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+		var a struct{ Title, Content, Kind string }
+		if err := json.Unmarshal(in, &a); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		if t.ts == nil || t.taskID <= 0 {
+			return actool.Errorf("create_note requires a task context"), nil
+		}
+		id, err := t.ts.CreateNote(ctx, t.taskID, a.Title, a.Content, a.Kind)
+		if err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		return actool.Text(fmt.Sprintf("note %d created", id)), nil
+	})
+}
+func (t *ToolSet) listNotes() actool.CoreTool {
+	return writeTool("list_notes", "List scratch notes for this task.", obj(map[string]any{}), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+		if t.ts == nil || t.taskID <= 0 {
+			return actool.Errorf("list_notes requires a task context"), nil
+		}
+		notes, err := t.ts.ListNotes(ctx, t.taskID)
+		if err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		b, _ := json.MarshalIndent(notes, "", "  ")
+		return actool.Text(string(b)), nil
+	})
 }
