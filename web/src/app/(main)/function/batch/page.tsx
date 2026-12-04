@@ -3,6 +3,7 @@
 // batch/page.tsx — Batch asset penetration: multi-target input → automatic fingerprinting → one AI task per target → progress rollup
 import React from "react";
 import Link from "next/link";
+import { apiFetch } from "@/lib/api-fetch";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,7 +47,7 @@ export default function BatchPage() {
 
   const load = React.useCallback(async () => {
     try {
-      const r = await fetch("/api/batch", {
+      const r = await apiFetch("/batch", {
         headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
       });
       const j = await r.json() as { data?: Campaign[] };
@@ -60,7 +61,7 @@ export default function BatchPage() {
     if (list.length === 0) return void alert("Enter at least one URL starting with http");
     setBusy(true); setMsg("");
     try {
-      const r = await fetch("/api/batch/create", {
+      const r = await apiFetch("/batch/create", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ name, targets: list, goal_template: goalTemplate || undefined }),
@@ -73,7 +74,7 @@ export default function BatchPage() {
 
   const openDetail = async (id: number) => {
     try {
-      const r = await fetch(`/api/batch/${id}`, {
+      const r = await apiFetch(`/batch/${id}`, {
         headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
       });
       const j = await r.json() as { data?: CampaignDetail };

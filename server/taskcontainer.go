@@ -54,6 +54,27 @@ func (s *Server) containerConfig() (on bool, image, network string) {
 	return
 }
 
+// Read the API configuration in one snapshot, distinguishing missing settings
+// (defaults) from an unavailable database (an error, never a successful default).
+func (s *Server) readContainerConfig() (map[string]any, error) {
+	if s.m.pg == nil {
+		return nil, fmt.Errorf("task container database is unavailable")
+	}
+	values, err := s.m.pg.GetSettings(containerSettingEnabled, containerSettingImage, containerSettingNetwork)
+	if err != nil {
+		return nil, err
+	}
+	image, network := defaultContainerImage, "host"
+	if value := strings.TrimSpace(values[containerSettingImage]); value != "" {
+		image = value
+	}
+	if value := values[containerSettingNetwork]; value == "host" || value == "bridge" {
+		network = value
+	}
+	enabled := values[containerSettingEnabled]
+	return map[string]any{"enabled": enabled == "true" || enabled == "1", "image": image, "network": network}, nil
+}
+
 func containerName(taskID int64) string { return fmt.Sprintf("artex-task-%d", taskID) }
 
 func dockerCmd(ctx context.Context, args ...string) (string, error) {
@@ -278,8 +299,13 @@ func (s *Server) registerContainerRoutes(mux *apiMux) {
 }
 
 func (s *Server) containerGet(w http.ResponseWriter, r *http.Request) {
-	on, image, network := s.containerConfig()
-	writeJSON(w, 200, map[string]any{"enabled": on, "image": image, "network": network})
+	config, err := s.readContainerConfig()
+	if err != nil {
+		log.Printf("[task-container] failed to read configuration: %v", err)
+		writeErr(w, http.StatusServiceUnavailable, "failed to load task container configuration")
+		return
+	}
+	writeJSON(w, http.StatusOK, config)
 }
 
 func (s *Server) containerSet(w http.ResponseWriter, r *http.Request) {
@@ -292,14 +318,24 @@ func (s *Server) containerSet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid request body")
 		return
 	}
+	values := make(map[string]string)
 	if body.Enabled != nil {
-		_ = s.m.pg.SetSetting(containerSettingEnabled, boolStr(*body.Enabled))
+		values[containerSettingEnabled] = boolStr(*body.Enabled)
 	}
 	if body.Image != nil && strings.TrimSpace(*body.Image) != "" {
-		_ = s.m.pg.SetSetting(containerSettingImage, strings.TrimSpace(*body.Image))
+		values[containerSettingImage] = strings.TrimSpace(*body.Image)
 	}
 	if body.Network != nil && (*body.Network == "host" || *body.Network == "bridge") {
-		_ = s.m.pg.SetSetting(containerSettingNetwork, *body.Network)
+		values[containerSettingNetwork] = *body.Network
+	}
+	if s.m.pg == nil {
+		writeErr(w, http.StatusServiceUnavailable, "task container database is unavailable")
+		return
+	}
+	if err := s.m.pg.SetSettings(values); err != nil {
+		log.Printf("[task-container] failed to save configuration: %v", err)
+		writeErr(w, http.StatusInternalServerError, "failed to save task container configuration")
+		return
 	}
 	s.containerGet(w, r)
 }

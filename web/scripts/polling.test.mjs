@@ -119,3 +119,62 @@ test("a failed background refresh retries on the next interval", async () => {
   assert.equal(calls, 2);
   stop();
 });
+
+// Run the page's real effect with deferred backend responses. This checks the
+// integration: a correct scheduler alone cannot wait for a discarded Promise.
+function trafficEffect(globals) {
+  const source = fs.readFileSync(path.join(web, "src/app/(main)/function/traffic/page.tsx"), "utf8");
+  const file = ts.createSourceFile("page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const matches = [];
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && node.expression.getText(file) === "React.useEffect") {
+      const effect = node.arguments[0];
+      if (/\.traffic\(/.test(effect.getText(file))) matches.push(effect);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  assert.equal(matches.length, 1, "locate the traffic-loading effect");
+  const output = ts.transpileModule(`exports.mount = ${matches[0].getText(file)}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(output, { exports, ...globals });
+  return exports.mount;
+}
+
+test("traffic polling waits for both snapshots and ignores responses after cleanup", async () => {
+  const scheduler = setup();
+  const traffic = [], hosts = [], updates = [];
+  const mount = trafficEffect({
+    page: 0, size: 50, applied: {}, filters: {}, sort: {}, companyId: 1,
+    dispatch: (action) => updates.push(action),
+    setVisibleInterval: scheduler.setVisibleInterval,
+    api: {
+      traffic: () => new Promise((resolve) => traffic.push(resolve)),
+      trafficHosts: () => new Promise((resolve) => hosts.push(resolve)),
+    },
+  });
+  const cleanup = mount();
+  assert.equal(traffic.length, 1);
+  scheduler.tick();
+  scheduler.visibility(true);
+  scheduler.visibility(false);
+  assert.equal(traffic.length, 1, "the immediate request must also block a poll");
+  traffic[0]({ exchanges: [] });
+  await settle();
+  scheduler.tick();
+  assert.equal(hosts.length, 1, "the slower host list still holds the poll");
+  hosts[0]({ hosts: [] });
+  await settle();
+  scheduler.tick();
+  assert.equal(traffic.length, 2);
+  assert.equal(hosts.length, 2);
+  cleanup();
+  traffic[1]({ exchanges: [] });
+  hosts[1]({ hosts: [] });
+  await settle();
+  assert.equal(updates.length, 2, "cleanup suppresses both late responses");
+  assert.equal(scheduler.timers.size, 0);
+  assert.equal(scheduler.listeners.size, 0);
+});

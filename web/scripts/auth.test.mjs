@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { sep } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
+import { setImmediate } from "node:timers/promises";
 
 const output = ts.transpileModule(readFileSync(new URL("../src/lib/auth.ts", import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -48,7 +49,8 @@ test("the route-guard cookie is a marker and never carries the session token", (
 
 const transpile = (file) =>
   ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    fileName: file,
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
 const sources = {
   "@/lib/auth": output,
@@ -76,6 +78,25 @@ function browser(respond, protocol = "https:") {
         process: { env: { NEXT_PUBLIC_SSE_BASE: "" } },
         document,
         FormData,
+        Headers,
+        Response,
+        XMLHttpRequest: class {
+          upload = {};
+          headers = {};
+          open(method, url) { this.method = method; this.url = url; }
+          setRequestHeader(name, value) { this.headers[name] = value; }
+          send(body) {
+            requests.push({ url: this.url, init: { method: this.method, headers: this.headers, body } });
+            const { status, body: text = "" } = respond(this.url, requests.at(-1).init);
+            if (status === "network") return this.onerror();
+            if (status === "abort") return this.onabort();
+            this.status = status;
+            this.responseText = text;
+            this.upload.onprogress({ lengthComputable: false });
+            this.upload.onprogress({ lengthComputable: true, loaded: 3, total: 4 });
+            this.onload();
+          }
+        },
         URLSearchParams,
         localStorage: {
           getItem: (k) => storage.get(k) ?? null,
@@ -147,8 +168,8 @@ test("apiFetch sends the bearer token and keeps the caller's headers", async () 
   assert.equal(r.status, 200);
   assert.equal(b.requests[0].url, "/api/intercept/tool-config");
   assert.equal(b.requests[0].init.method, "PUT");
-  assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
-  assert.equal(b.requests[0].init.headers["Content-Type"], "application/json");
+  assert.equal(new Headers(b.requests[0].init.headers).get("Authorization"), "Bearer synthetic-session");
+  assert.equal(new Headers(b.requests[0].init.headers).get("Content-Type"), "application/json");
   assert.equal(b.window.location.href, "/tasks");
 });
 
@@ -157,6 +178,138 @@ test("apiFetch keeps credentials same-origin and refuses redirects, even if the 
   await b.apiFetch("/tasks", { credentials: "include", redirect: "follow" });
   assert.equal(b.requests[0].init.credentials, "same-origin");
   assert.equal(b.requests[0].init.redirect, "error");
+});
+
+for (const makeHeaders of [
+  () => ({ "X-Request-ID": "synthetic-request", "content-type": "text/plain", authorization: "Bearer override" }),
+  () => new Headers({ "X-Request-ID": "synthetic-request", "content-type": "text/plain", authorization: "Bearer override" }),
+  () => [["X-Request-ID", "synthetic-request"], ["content-type", "text/plain"], ["authorization", "Bearer override"]],
+]) {
+  for (const caller of ["apiFetch", "http"]) {
+    test(`${caller} preserves ${makeHeaders().constructor.name} headers and case-insensitive overrides`, async () => {
+      const b = browser(() => ({ status: 200, body: "{}" }));
+      const headers = makeHeaders();
+      const original = [...new Headers(headers)];
+      await b[caller]("/settings", { method: "PUT", body: "payload", headers });
+      const sent = new Headers(b.requests[0].init.headers);
+      assert.equal(sent.get("X-Request-ID"), "synthetic-request");
+      assert.equal(sent.get("Content-Type"), "text/plain");
+      assert.equal(sent.get("Authorization"), "Bearer override");
+      assert.deepEqual([...new Headers(headers)], original, "do not mutate caller-owned headers");
+    });
+  }
+}
+
+test("http defaults string bodies to JSON and leaves multipart boundaries to the browser", async () => {
+  const b = browser(() => ({ status: 200, body: "{}" }));
+  await b.http("/settings", { method: "PUT", body: "{}", headers: new Headers({ "X-Request-ID": "json" }) });
+  const json = new Headers(b.requests[0].init.headers);
+  assert.equal(json.get("Content-Type"), "application/json");
+  assert.equal(json.get("Authorization"), "Bearer synthetic-session");
+  assert.equal(json.get("X-Request-ID"), "json");
+  const multipart = new FormData();
+  multipart.append("file", "synthetic");
+  await b.http("/workspace/upload", { method: "POST", body: multipart });
+  assert.equal(new Headers(b.requests[1].init.headers).get("Content-Type"), null);
+  assert.equal(b.requests[1].init.body, multipart);
+});
+
+// Render the real settings component functions with minimal hook/JSX adapters.
+// Requests still run through the real http and session helpers above.
+function settingsCard(b, name, initial = []) {
+  const messages = { success: [], error: [] }, updates = [];
+  let slot = 0;
+  const react = {
+    useState: (value) => {
+      const index = slot++;
+      return [index in initial ? initial[index] : value, (next) => updates.push({ index, next })];
+    },
+    useEffect: () => {},
+    useCallback: (callback) => callback,
+  };
+  const jsx = (type, props) => ({ type, props });
+  const exports = {};
+  const supervisor = name === "SupervisorStrategyCard";
+  const source = supervisor ? "integrations-card" : "p2-cards";
+  vm.runInNewContext(transpile(`../src/app/(main)/system/settings/_components/${source}.tsx`), {
+    exports,
+    require: (module) => {
+      if (module === "react") return react;
+      if (module === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
+      if (module === "@/lib/api") return b;
+      if (module === "@/lib/api-fetch") return b;
+      if (module === "sonner") return { toast: {
+        success: (message) => messages.success.push(message),
+        error: (message) => messages.error.push(message),
+      } };
+      if (module === "lucide-react" || module.startsWith("@/components/ui/"))
+        return new Proxy({}, { get: (_, key) => key });
+      throw new Error(`Unexpected settings import: ${module}`);
+    },
+    window: { ...b.window, confirm: () => true, localStorage: { getItem: (key) => b.storage.get(key) } },
+  });
+  const root = supervisor ? exports.IntegrationsCards : exports.P2IntegrationCards;
+  const card = root().props.children.find((child) => child.type.name === name);
+  assert.ok(card, name);
+  const tree = card.type();
+  const find = (predicate, node) => {
+    if (!node || typeof node !== "object") return;
+    if (predicate(node)) return node;
+    const children = node.props?.children;
+    for (const child of Array.isArray(children) ? children.flat() : [children]) {
+      const found = find(predicate, child);
+      if (found) return found;
+    }
+  };
+  return { find: (predicate) => find(predicate, tree), messages, updates };
+}
+
+for (const name of ["GateCard", "ContainerCard"]) {
+  for (const status of [403, 500]) {
+    test(`${name} reports a rejected save (${status}) without changing configuration or claiming success`, async () => {
+      const b = browser(() => ({ status, body: '{"error":"Settings could not be saved"}' }));
+      const card = settingsCard(b, name);
+      const toggle = card.find((node) => node.type === "Switch");
+      await assert.doesNotReject(async () => toggle.props.onCheckedChange(true));
+      assert.deepEqual(card.messages.success, []);
+      assert.deepEqual(card.messages.error, ["Settings could not be saved"]);
+      assert.deepEqual(card.updates, []);
+      assert.equal(b.requests.length, 1);
+    });
+  }
+  test(`${name} applies a successful save before reporting success`, async () => {
+    const saved = { enabled: true, token: "synthetic-entry", image: "synthetic-image", network: "bridge" };
+    const b = browser(() => ({ status: 200, body: JSON.stringify(saved) }));
+    const card = settingsCard(b, name);
+    await card.find((node) => node.type === "Switch").props.onCheckedChange(true);
+    assert.deepEqual(card.messages.success, ["Saved"]);
+    assert.deepEqual(card.messages.error, []);
+    assert.deepEqual(JSON.parse(JSON.stringify(card.updates)), [{ index: 0, next: saved }]);
+  });
+}
+
+for (const name of ["DoctrinesCard", "PluginsCard"]) {
+  test(`${name} reports a failed deletion and does not refresh as though it succeeded`, async () => {
+    const b = browser(() => ({ status: 500, body: '{"error":"Deletion failed"}' }));
+    const card = settingsCard(b, name, [[{ id: "synthetic", name: "Synthetic", builtin: false }]]);
+    const button = card.find((node) => node.type === "Button" && node.props.children === "Delete");
+    button.props.onClick();
+    await setImmediate();
+    assert.equal(b.requests.length, 1);
+    assert.deepEqual(card.messages.error, ["Deletion failed"]);
+    assert.deepEqual(card.messages.success, []);
+  });
+}
+
+test("a failed supervisor strategy save preserves the previous selection and reports the server error", async () => {
+  const b = browser(() => ({ status: 500, body: '{"error":"Strategy was not saved"}' }));
+  const card = settingsCard(b, "SupervisorStrategyCard", ["steady", { enabled: true, strategy: "steady" }]);
+  const button = card.find((node) => node.type === "Button" && node.props.children === "Vulnerability validation");
+  button.props.onClick();
+  await setImmediate();
+  assert.deepEqual(card.messages.success, []);
+  assert.deepEqual(card.messages.error, ["Strategy was not saved"]);
+  assert.deepEqual(card.updates, []);
 });
 
 test("clearToken expires the cookie with the attributes setToken writes", () => {
@@ -196,7 +349,7 @@ for (const [name, call] of Object.entries(callers)) {
     await assert.rejects(call(b), /^Error: Unauthorized$/);
     assert.equal(b.requests.length, 1);
     assert.ok(b.requests[0].url.startsWith("/api/"), b.requests[0].url);
-    assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+    assert.equal(new Headers(b.requests[0].init.headers).get("Authorization"), "Bearer synthetic-session");
     assert.equal(b.storage.has("artex_token"), false);
     assert.ok(b.document.cookie.includes("max-age=0"), b.document.cookie);
     assert.equal(b.window.location.href, "/login");
@@ -246,6 +399,40 @@ test("openSSE wires the token getter and clearSession into SSEStream", () => {
   assert.equal(url, "/events");
   assert.equal(getToken, b.getToken);
   assert.equal(unauthorized, b.clearSession);
+});
+
+test("sseConnect uses header authentication without a ticket exchange", async () => {
+  const b = browser(() => assert.fail("no ticket request expected"));
+  await b.sseConnect("/api/update/stream");
+  assert.equal(b.sseCalls[0][0], "/api/update/stream");
+  assert.equal(b.sseCalls[0][1], b.getToken);
+  assert.equal(b.sseCalls[0][2], b.clearSession);
+});
+
+test("progress uploads send the session and preserve response and progress", async () => {
+  const b = browser(() => ({ status: 200, body: '{"file_count":2}' }));
+  const progress = [];
+  const body = new FormData();
+  const response = await b.apiUpload("/codeaudit/upload", body, (n) => progress.push(n));
+  assert.deepEqual(await response.json(), { file_count: 2 });
+  assert.deepEqual(progress, [75]);
+  assert.equal(b.requests[0].url, "/api/codeaudit/upload");
+  assert.equal(new Headers(b.requests[0].init.headers).get("Authorization"), "Bearer synthetic-session");
+  assert.equal(b.requests[0].init.body, body);
+  assert.equal(new Headers(b.requests[0].init.headers).get("Content-Type"), null);
+});
+
+test("progress uploads use the shared 401/403 policy and settle on network failures", async () => {
+  for (const status of [401, 403, 0, "network", "abort"]) {
+    const b = browser(() => ({ status, body: '{"error":"Access denied"}' }));
+    await assert.rejects(b.apiUpload("/codeaudit/upload", new FormData(), () => {}), (error) => {
+      if (status === 403) assert.ok(error instanceof b.ForbiddenError);
+      else assert.match(error.message, status === 401 ? /Unauthorized/ : status === "abort" ? /cancelled/ : /network/);
+      return true;
+    });
+    assert.equal(b.storage.has("artex_token"), status !== 401);
+    assert.equal(b.window.location.href, status === 401 ? "/login" : "/tasks");
+  }
 });
 
 test("a 401 from /auth/login keeps the session and reports the server message", async () => {

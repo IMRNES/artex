@@ -13,7 +13,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { api } from "@/lib/api";
+import { api, http } from "@/lib/api";
 import type { SurveyPlatform, TavilyKeyRow } from "@/lib/types";
 
 const PLATFORMS: [string, string][] = [["fofa", "FOFA"], ["quake", "360 Quake"], ["hunter", "QiAnXin Hunter"]];
@@ -177,16 +177,19 @@ function SupervisorStrategyCard() {
   const [strategy, setStrategy] = React.useState("steady");
   const [cfg, setCfg] = React.useState<{ enabled: boolean; strategy: string; interval_sec: number; min_actions: number } | null>(null);
   React.useEffect(() => {
-    fetch("/api/supervisor/config", { headers: authHeaders() }).then((r) => r.json()).then((d) => {
+    http<NonNullable<typeof cfg>>("/supervisor/config").then((d) => {
       setStrategy(d.strategy ?? "steady");
       setCfg(d);
     }).catch(() => undefined);
   }, []);
   const save = (s: string) => {
-    setStrategy(s);
     if (!cfg) return;
-    fetch("/api/supervisor/config", { method: "PUT", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ ...cfg, strategy: s }) })
-      .then(() => toast.success(`Supervisor strategy switched: ${s}`)).catch(() => toast.error("Save failed"));
+    return http<NonNullable<typeof cfg>>("/supervisor/config", { method: "PUT", body: JSON.stringify({ ...cfg, strategy: s }) })
+      .then((saved) => {
+        setCfg(saved);
+        setStrategy(saved.strategy);
+        toast.success(`Supervisor strategy switched: ${saved.strategy}`);
+      }).catch((error) => toast.error(error.message));
   };
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
@@ -219,11 +222,6 @@ function PrefixCard() {
       </CardContent>
     </Card>
   );
-}
-
-function authHeaders(): Record<string, string> {
-  const token = typeof window !== "undefined" ? window.localStorage.getItem("artex_token") : "";
-  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 export function IntegrationsCards() {

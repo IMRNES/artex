@@ -41,6 +41,25 @@ type Guard struct {
 	interceptor *intercept.Interceptor // optional; nil disables user-configured rules
 	targetOnly  bool                   // planner / main agent: built-in deny rules and target gate only, no user rules, no judge, no audit ring
 	gate        targetGate             // the target gate; nil without an interceptor
+	roe         *RoEPolicy             // optional structured RoE authorization scope
+}
+
+// SetRoEPolicy attaches or clears a structured RoEPolicy on this Guard.
+func (g *Guard) SetRoEPolicy(p *RoEPolicy) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.roe = p
+}
+
+// CheckRoE checks (host, port) against the attached RoEPolicy, if any.
+func (g *Guard) CheckRoE(host string, port int, now time.Time) (bool, string) {
+	g.mu.Lock()
+	p := g.roe
+	g.mu.Unlock()
+	if p == nil {
+		return true, ""
+	}
+	return p.Check(host, port, now)
 }
 
 // New creates a Guard without user-configured intercept rules (used for pentest

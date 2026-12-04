@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Users, identity-provider links and sessions (migration 0029_users.sql).
@@ -46,11 +47,16 @@ const (
 	SessionClientIPMax  = 64  // bytes, user_sessions_client_ip_len
 )
 
-// validUsername checks a trimmed username against users_username_nonblank and
-// users_username_limits.
-// TODO(#790): normalise to Unicode NFC once SCIM/LDAP provisioning writes
-// usernames (see 0029_users.sql).
+// NormalizeUsername trims whitespace and normalizes a username to Unicode NFC
+// so SCIM/LDAP provisioning and local logins agree on canonical form.
+func NormalizeUsername(username string) string {
+	return norm.NFC.String(strings.TrimSpace(username))
+}
+
+// validUsername checks a trimmed, NFC-normalized username against
+// users_username_nonblank and users_username_limits.
 func validUsername(username string) error {
+	username = NormalizeUsername(username)
 	if username == "" {
 		return fmt.Errorf("%w: username is required", ErrUserInvalid)
 	}

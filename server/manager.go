@@ -62,10 +62,11 @@ type Task struct {
 	LLMRotate         bool `json:"llm_rotate,omitempty"`
 	rotateMu          sync.Mutex
 	rotateNext        int
-	LLMFailoverReason string  `json:"llm_failover_reason,omitempty"`
-	SourceTaskIDs     []int64 `json:"source_task_ids,omitempty"`
-	CompanyIDs        []int64 `json:"company_ids,omitempty"`
-	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
+	rotatePersist     func(int) // optional hook to persist rotateNext across restarts
+	LLMFailoverReason string    `json:"llm_failover_reason,omitempty"`
+	SourceTaskIDs     []int64   `json:"source_task_ids,omitempty"`
+	CompanyIDs        []int64   `json:"company_ids,omitempty"`
+	Status            string    `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
@@ -218,6 +219,9 @@ func (t *Task) nextRotatedProfile() (int64, bool) {
 	}
 	pick := ids[t.rotateNext%len(ids)]
 	t.rotateNext++
+	if t.rotatePersist != nil {
+		t.rotatePersist(t.rotateNext)
+	}
 	return pick, true
 }
 

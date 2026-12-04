@@ -4,8 +4,11 @@
 //   Left: SVG tree (circular nodes / edges / color categories / zoom / drag / click for details)
 //   Right: AI commander (natural language → AI planning → execution → automatic node creation)
 import React from "react";
+
+import { BotIcon, NetworkIcon, PlayIcon, RefreshCw, TrashIcon, ZapIcon } from "lucide-react";
+
 import { api } from "@/lib/api";
-import { NetworkIcon, BotIcon, PlayIcon, RefreshCw, TrashIcon, ZapIcon } from "lucide-react";
+import { apiFetch } from "@/lib/api-fetch";
 
 interface GNode {
   id: number;
@@ -52,7 +55,8 @@ const GAP_Y = 56;
 // Layout: recursively calculate each node’s x/y coordinates
 interface LayoutNode {
   node: GNode;
-  x: number; y: number;
+  x: number;
+  y: number;
   children: LayoutNode[];
 }
 
@@ -98,48 +102,54 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
 
   const load = React.useCallback(async () => {
     try {
-      const r = await fetch(`/api/tools/c2/graph?session_id=${beaconId}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
-      });
-      const j = await r.json() as { data?: GNode[] };
+      const r = await apiFetch(`/tools/c2/graph?session_id=${beaconId}`, {});
+      const j = (await r.json()) as { data?: GNode[] };
       setNodes(j.data || []);
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   }, [beaconId]);
-  React.useEffect(() => { load(); }, [load]);
+  React.useEffect(() => {
+    load();
+  }, [load]);
 
   const aiDrive = async () => {
     if (!instruction.trim()) return;
-    setBusy(true); setAiReply(""); setAiResults([]);
+    setBusy(true);
+    setAiReply("");
+    setAiResults([]);
     try {
-      const r = await fetch("/api/tools/c2/ai", {
+      const r = await apiFetch("/tools/c2/ai", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_id: beaconId, instruction }),
       });
-      const j = await r.json() as { data?: { ai_reply?: string; results?: ExecResult[] } };
+      const j = (await r.json()) as { data?: { ai_reply?: string; results?: ExecResult[] } };
       if (j.data?.ai_reply) setAiReply(j.data.ai_reply);
       if (j.data?.results) setAiResults(j.data.results);
       load();
-    } catch (e) { setAiReply("Error: " + (e instanceof Error ? e.message : String(e))); }
-    finally { setBusy(false); }
+    } catch (e) {
+      setAiReply("Error: " + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const suggest = async () => {
     setBusy(true);
     try {
-      const r = await fetch(`/api/tools/c2/ai/suggestions?session_id=${beaconId}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
-      });
-      const j = await r.json() as { data?: { suggestions?: string } };
+      const r = await apiFetch(`/tools/c2/ai/suggestions?session_id=${beaconId}`, {});
+      const j = (await r.json()) as { data?: { suggestions?: string } };
       if (j.data?.suggestions) setAiReply(j.data.suggestions);
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   };
 
   const clearGraph = async () => {
     if (!window.confirm("Clear the attack graph for this session?")) return;
-    await fetch(`/api/tools/c2/graph/${beaconId}`, {
+    await apiFetch(`/tools/c2/graph/${beaconId}`, {
       method: "DELETE",
-      headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
     });
     load();
   };
@@ -153,7 +163,9 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
       setPan({ x: e.clientX - dragRef.current.x, y: e.clientY - dragRef.current.y });
     }
   };
-  const onMouseUp = () => { dragRef.current = null; };
+  const onMouseUp = () => {
+    dragRef.current = null;
+  };
 
   // Layout
   const laidOut = React.useMemo(() => {
@@ -195,19 +207,31 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
         const n = ln.node;
         const color = typeColor[n.node_type] || "#71717a";
         result.push(
-          <g key={n.id} transform={`translate(${ln.x}, ${ln.y})`} className="cursor-pointer"
-             onClick={() => setSelNode(n)}>
+          <g
+            key={n.id}
+            transform={`translate(${ln.x}, ${ln.y})`}
+            className="cursor-pointer"
+            onClick={() => setSelNode(n)}
+          >
             {/* Node background */}
             <rect
-              width={NODE_W} height={NODE_H} rx={6} ry={6}
+              width={NODE_W}
+              height={NODE_H}
+              rx={6}
+              ry={6}
               fill={n.status === "failed" ? "#450a0a" : "#18181b"}
               stroke={color}
               strokeWidth={n.status === "running" ? 2 : 1.5}
               strokeDasharray={n.status === "running" ? "4,2" : undefined}
             />
             {/* Status indicator */}
-            <circle cx={10} cy={NODE_H / 2} r={4} fill={color}
-              className={n.status === "running" ? "animate-pulse" : ""} />
+            <circle
+              cx={10}
+              cy={NODE_H / 2}
+              r={4}
+              fill={color}
+              className={n.status === "running" ? "animate-pulse" : ""}
+            />
             {/* Type label */}
             <text x={22} y={14} fontSize={8} fill={color} fontWeight="bold">
               {typeLabel[n.node_type] || n.node_type}
@@ -243,13 +267,46 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
             ))}
           </div>
           <div className="ml-auto flex items-center gap-1">
-            <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => setZoom(z => Math.max(0.5, z - 0.15))}>−</button>
+            <button
+              className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700"
+              onClick={() => setZoom((z) => Math.max(0.5, z - 0.15))}
+            >
+              −
+            </button>
             <span className="w-8 text-center text-zinc-400">{Math.round(zoom * 100)}%</span>
-            <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => setZoom(z => Math.min(2, z + 0.15))}>+</button>
-            <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>Reset</button>
-            <button className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={load}><RefreshCw className="size-3" /></button>
-            <button className="rounded border border-red-800 bg-red-950/50 px-1.5 py-0.5 text-red-300 hover:bg-red-900/50" onClick={clearGraph}><TrashIcon className="size-3" /></button>
-            <button className={`rounded border px-1.5 py-0.5 ${showAI ? "border-blue-500 bg-blue-500/10" : "border-zinc-700"}`} onClick={() => setShowAI(!showAI)}><BotIcon className="size-3" /></button>
+            <button
+              className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700"
+              onClick={() => setZoom((z) => Math.min(2, z + 0.15))}
+            >
+              +
+            </button>
+            <button
+              className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+            >
+              Reset
+            </button>
+            <button
+              className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700"
+              onClick={load}
+            >
+              <RefreshCw className="size-3" />
+            </button>
+            <button
+              className="rounded border border-red-800 bg-red-950/50 px-1.5 py-0.5 text-red-300 hover:bg-red-900/50"
+              onClick={clearGraph}
+            >
+              <TrashIcon className="size-3" />
+            </button>
+            <button
+              className={`rounded border px-1.5 py-0.5 ${showAI ? "border-blue-500 bg-blue-500/10" : "border-zinc-700"}`}
+              onClick={() => setShowAI(!showAI)}
+            >
+              <BotIcon className="size-3" />
+            </button>
           </div>
         </div>
         <div
@@ -264,15 +321,22 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
               <div className="text-center">
                 <NetworkIcon className="mx-auto mb-2 size-10 opacity-20" />
                 <div className="text-sm">No attack graph data yet</div>
-                <div className="mt-1 text-[10px] opacity-50">Give an instruction to the AI commander on the right, or add nodes manually</div>
+                <div className="mt-1 text-[10px] opacity-50">
+                  Give an instruction to the AI commander on the right, or add nodes manually
+                </div>
               </div>
             </div>
           ) : (
             <svg
               ref={svgRef}
-              width="100%" height="100%"
+              width="100%"
+              height="100%"
               viewBox={`0 0 ${svgW} ${svgH}`}
-              style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transformOrigin: "0 0", cursor: dragRef.current ? "grabbing" : "grab" }}
+              style={{
+                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                transformOrigin: "0 0",
+                cursor: dragRef.current ? "grabbing" : "grab",
+              }}
             >
               {renderEdges(laidOut)}
               {renderNodes(laidOut)}
@@ -287,7 +351,11 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
           <div className="flex items-center gap-1 border-b border-zinc-800 bg-zinc-800/50 px-2 py-1">
             <BotIcon className="size-3.5 text-blue-400" />
             <span className="font-semibold text-blue-300">AI Commander</span>
-            <button className="ml-auto rounded border border-zinc-700 bg-zinc-800 px-1 py-0.5 text-[10px] hover:bg-zinc-700" onClick={suggest} disabled={busy}>
+            <button
+              className="ml-auto rounded border border-zinc-700 bg-zinc-800 px-1 py-0.5 text-[10px] hover:bg-zinc-700"
+              onClick={suggest}
+              disabled={busy}
+            >
               <ZapIcon className="mr-0.5 inline size-2.5" /> Suggest Next Step
             </button>
           </div>
@@ -297,7 +365,12 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
               placeholder="Natural-language instruction, e.g., collect all credentials / probe for privilege escalation / scan the internal network"
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); aiDrive(); } }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  aiDrive();
+                }
+              }}
               disabled={busy}
             />
             <button
@@ -310,7 +383,10 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
           </div>
           <div className="min-h-0 flex-1 overflow-auto p-2">
             {aiResults.map((r) => (
-              <div key={r.node_id} className={`mb-1.5 rounded border p-1.5 ${r.ok ? "border-zinc-700" : "border-red-800"}`}>
+              <div
+                key={r.node_id}
+                className={`mb-1.5 rounded border p-1.5 ${r.ok ? "border-zinc-700" : "border-red-800"}`}
+              >
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-blue-300">{r.label}</span>
                   <span className={`text-[10px] ${r.ok ? "text-green-400" : "text-red-400"}`}>{r.ok ? "✓" : "✗"}</span>
@@ -323,7 +399,8 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
             {aiReply && <pre className="whitespace-pre-wrap text-[10px] text-zinc-500">{aiReply}</pre>}
             {!aiResults.length && !aiReply && (
               <div className="pt-4 text-center text-[10px] text-zinc-600">
-                AI plans and executes commands using the attack-graph context; results are added to the graph automatically.
+                AI plans and executes commands using the attack-graph context; results are added to the graph
+                automatically.
               </div>
             )}
           </div>
@@ -332,16 +409,28 @@ export default function C2GraphPanel({ beaconId }: { beaconId: string }) {
 
       {/* Node details dialog */}
       {selNode && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={() => setSelNode(null)}>
-          <div className="max-h-[60vh] w-[480px] overflow-auto rounded-lg border border-zinc-600 bg-zinc-900 p-3" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+          onClick={() => setSelNode(null)}
+        >
+          <div
+            className="max-h-[60vh] w-[480px] overflow-auto rounded-lg border border-zinc-600 bg-zinc-900 p-3"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="mb-2 flex items-center justify-between">
               <span className="text-sm font-semibold" style={{ color: typeColor[selNode.node_type] || "#fff" }}>
                 {typeLabel[selNode.node_type]} — {selNode.label}
               </span>
-              <button onClick={() => setSelNode(null)} className="text-zinc-500 hover:text-white">✕</button>
+              <button onClick={() => setSelNode(null)} className="text-zinc-500 hover:text-white">
+                ✕
+              </button>
             </div>
-            <pre className="whitespace-pre-wrap rounded bg-black/50 p-2 font-mono text-[11px] text-zinc-300">{selNode.detail || "(No details)"}</pre>
-            <div className="mt-2 text-[10px] text-zinc-500">Status: {selNode.status} · Time: {selNode.created_at}</div>
+            <pre className="whitespace-pre-wrap rounded bg-black/50 p-2 font-mono text-[11px] text-zinc-300">
+              {selNode.detail || "(No details)"}
+            </pre>
+            <div className="mt-2 text-[10px] text-zinc-500">
+              Status: {selNode.status} · Time: {selNode.created_at}
+            </div>
           </div>
         </div>
       )}
@@ -361,7 +450,12 @@ function getMaxDepth(nodes: GNode[], depth = 1): number {
 
 function countAll(nodes: GNode[]): number {
   let c = 0;
-  const walk = (ns: GNode[]) => { for (const n of ns) { c++; if (n.children) walk(n.children); } };
+  const walk = (ns: GNode[]) => {
+    for (const n of ns) {
+      c++;
+      if (n.children) walk(n.children);
+    }
+  };
   walk(nodes);
   return c;
 }

@@ -24,6 +24,7 @@ function setup(mock = false) {
   const loaded = {};
   const sandbox = (moduleExports) => ({
     exports: moduleExports,
+    Headers,
     require(name) {
       if (name === "@/lib/mock/enabled") return { MOCK: mock };
       if (name === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };

@@ -2,7 +2,9 @@ package db
 
 import (
 	"database/sql"
+	"sort"
 	"strconv"
+	"strings"
 )
 
 // Settings is a tiny key-value store for global app config the UI toggles at
@@ -44,6 +46,73 @@ func (d *DB) SetSetting(key, value string) error {
 INSERT INTO settings(key, value) VALUES ($1, $2)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, value)
 	return err
+}
+
+// SetSettings saves a related configuration patch atomically. Sorting the keys
+// gives concurrent writers the same row-lock order. Secret values use the same
+// encryption as SetSetting; a failed seal or write leaves every row unchanged.
+func (d *DB) SetSettings(values map[string]string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, key := range keys {
+		value, err := sealSetting(key, values[key])
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO settings(key, value) VALUES ($1, $2)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, value); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// GetSettings reads related keys from one database snapshot. Missing keys are
+// absent from the result; query and decryption failures are returned as errors.
+func (d *DB) GetSettings(keys ...string) (map[string]string, error) {
+	values := make(map[string]string, len(keys))
+	if len(keys) == 0 {
+		return values, nil
+	}
+	args := make([]any, len(keys))
+	placeholders := make([]string, len(keys))
+	for i, key := range keys {
+		args[i] = key
+		placeholders[i] = "$" + strconv.Itoa(i+1)
+	}
+	rows, err := d.Query(`SELECT key, value FROM settings WHERE key IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		if column, secret := secretSetting(key); secret {
+			value, err = openSecret(column, value)
+			if err != nil {
+				return nil, err
+			}
+		}
+		values[key] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return values, nil
 }
 
 // InsertSettingIfAbsent writes only when the key does not exist yet; an existing key is

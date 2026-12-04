@@ -170,13 +170,11 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     }
     return result;
   }
-  const r = await apiFetch(path, {
-    ...init,
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(init?.headers as Record<string, string> | undefined),
-    },
-  });
+  const headers = new Headers(init?.headers);
+  // Most callers send JSON strings. FormData and other body types must retain
+  // the content type (including multipart boundaries) chosen by the browser.
+  if (typeof init?.body === "string" && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const r = await apiFetch(path, { ...init, headers });
   if (!r.ok) {
     throw new ApiError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`), r.status);
   }
@@ -250,17 +248,9 @@ export function openSSE(path: string): SSEStream {
   return new SSEStream(sseUrl(path), getToken, clearSession);
 }
 
-export async function sseConnect(path: string): Promise<EventSource> {
-  const base = sseBase();
-  let q = "ticket=";
-  try {
-    const r = await post<{ ticket: string }>("/auth/sse-ticket");
-    q += encodeURIComponent(r.ticket ?? "");
-  } catch {
-    q += ""; // Ticket exchange failed: open the stream without a ticket → 401 → onerror (callers already have a fallback path)
-  }
-  const sep = path.includes("?") ? "&" : "?";
-  return new EventSource(`${base}${path}${sep}${q}`);
+// Async compatibility for existing update-stream callers.
+export async function sseConnect(path: string): Promise<SSEStream> {
+  return openSSE(path);
 }
 
 const get = <T>(p: string) => http<T>(p);
@@ -1597,7 +1587,7 @@ export const api = {
     server?: string;
   }): Promise<{ blob: Blob; filename: string; server: string; downloadUrl: string }> => {
     const token = getToken();
-    const r = await fetch("/api/tools/c2/generate", {
+    const r = await apiFetch("/tools/c2/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify(payload),
@@ -1630,7 +1620,7 @@ export const api = {
     server?: string;
   }): Promise<{ blob: Blob; filename: string; downloadUrl: string }> => {
     const token = getToken();
-    const r = await fetch("/api/tools/c2/loader-generate", {
+    const r = await apiFetch("/tools/c2/loader-generate", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify(payload),

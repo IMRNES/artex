@@ -126,10 +126,9 @@ func (s *Server) gateMiddleware(next http.Handler) http.Handler {
 		// Security response headers (added by the black-box self-audit; the outermost
 		// layer covers static/API/gate responses alike):
 		// XCTO stops MIME sniffing / Referrer-Policy stops the token leaking via Referer.
-		// XFO cannot be a global DENY — the /function/c2 top bar embeds the same-origin
-		// Classic console in an iframe (/api/tools/c2/classic/page), which would be
-		// refused outright. Use CSP frame-ancestors instead: only same-origin may embed,
-		// and external sites still cannot iframe this platform.
+		// CSP frame-ancestors 'self' keeps the platform from being framed elsewhere;
+		// nothing internal needs to frame it any more (the C2 console is React now,
+		// not an iframe of /api/tools/c2/classic/page).
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")

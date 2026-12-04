@@ -3,6 +3,8 @@
 // The agent has the same capability through kb_search (search past findings before starting a task).
 "use client";
 
+import { apiFetch } from "@/lib/api-fetch";
+
 import React from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -253,7 +255,7 @@ function DictsModule() {
   const exportDict = async () => {
     try {
       const token = localStorage.getItem("artex_token") || "";
-      const resp = await fetch(api.kbDictExportUrl(kind), { headers: { Authorization: `Bearer ${token}` } });
+      const resp = await apiFetch(api.kbDictExportUrl(kind).slice(4), { headers: { Authorization: `Bearer ${token}` } });
       const blob = await resp.blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);

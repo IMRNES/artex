@@ -4,6 +4,7 @@
 import React from "react";
 import Link from "next/link";
 import { LayersIcon, Loader2Icon, XIcon } from "lucide-react";
+import { apiFetch } from "@/lib/api-fetch";
 import { Button } from "@/components/ui/button";
 
 export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
@@ -24,7 +25,7 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
     setBusy(true);
     setResult("");
     try {
-      const r = await fetch("/api/batch/create", {
+      const r = await apiFetch("/batch/create", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
         body: JSON.stringify({ name: batchName || undefined, targets: list, goal_template: goalTemplate || undefined }),

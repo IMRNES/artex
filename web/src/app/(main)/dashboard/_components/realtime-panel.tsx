@@ -9,6 +9,9 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 
+import { apiFetch } from "@/lib/api-fetch";
+import { setVisibleInterval } from "@/lib/polling";
+
 interface OpsData {
   c2_online: boolean;
   c2_sessions: number;
@@ -41,14 +44,30 @@ export default function RealtimePanel() {
   const [connected, setConnected] = React.useState(false);
 
   React.useEffect(() => {
-    const load = () => {
-      fetch("/api/dashboard/enhanced", {
-        headers: { Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
-      }).then(r => r.json()).then(j => setData(j.data || null)).catch(() => {});
+    let disposed = false;
+    let loading = false;
+    const load = async () => {
+      if (disposed || loading) return;
+      loading = true;
+      try {
+        const response = await apiFetch("/dashboard/enhanced");
+        if (!response.ok) throw new Error(`Dashboard: ${response.status}`);
+        const result = await response.json() as { data?: OpsData };
+        if (!disposed) {
+          setData(result.data ?? null);
+          setConnected(true);
+        }
+      } catch {
+        if (!disposed) setConnected(false);
+      } finally {
+        loading = false;
+      }
     };
-    load();
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
+    // One immediate load; subsequent polls pause while the tab is hidden and
+    // wait for the current request before scheduling another.
+    void load();
+    const stop = setVisibleInterval(load, 5000);
+    return () => { disposed = true; stop(); };
   }, []);
 
   if (!data) return null;

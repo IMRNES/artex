@@ -6,6 +6,7 @@ import * as React from "react";
 import { BoxIcon, EyeOffIcon, PuzzleIcon, ScrollTextIcon, UploadIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { http } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,23 +15,15 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 
-function authHeaders(): Record<string, string> {
-  const token = typeof window !== "undefined" ? window.localStorage.getItem("artex_token") : "";
-  const h: Record<string, string> = { "Content-Type": "application/json" };
-  if (token) h.Authorization = `Bearer ${token}`;
-  return h;
-}
-
 function GateCard() {
   const [cfg, setCfg] = React.useState<{ enabled: boolean; token: string }>({ enabled: false, token: "" });
   const load = React.useCallback(() => {
-    fetch("/api/gate", { headers: authHeaders() }).then((r) => r.json()).then(setCfg).catch(() => undefined);
+    http<typeof cfg>("/gate").then(setCfg).catch(() => undefined);
   }, []);
   React.useEffect(() => { load(); }, [load]);
   const set = (body: object) =>
-    fetch("/api/gate", { method: "PUT", headers: authHeaders(), body: JSON.stringify(body) })
-      .then((r) => r.json()).then((d) => { setCfg(d); toast.success("Saved"); })
-      .catch(() => toast.error("Save failed"));
+    http<typeof cfg>("/gate", { method: "PUT", body: JSON.stringify(body) }).then((d) => { setCfg(d); toast.success("Saved"); })
+      .catch((error) => toast.error(error.message));
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
@@ -65,14 +58,13 @@ function DoctrinesCard() {
   const [editing, setEditing] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState({ name: "", text: "" });
   const load = React.useCallback(() => {
-    fetch("/api/doctrines", { headers: authHeaders() }).then((r) => r.json()).then((d) => setItems(d.items ?? [])).catch(() => undefined);
+    http<{ items?: Doctrine[] }>("/doctrines").then((d) => setItems(d.items ?? [])).catch(() => undefined);
   }, []);
   React.useEffect(() => { load(); }, [load]);
   const save = () => {
     if (!draft.name.trim() || !draft.text.trim()) { toast.warning("Name and body are both required"); return; }
-    const url = editing ? `/api/doctrines/${editing}` : "/api/doctrines";
-    fetch(url, { method: editing ? "PUT" : "POST", headers: authHeaders(), body: JSON.stringify(draft) })
-      .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error || "Save failed"); return d; })
+    const url = editing ? `/doctrines/${editing}` : "/doctrines";
+    http<Doctrine>(url, { method: editing ? "PUT" : "POST", body: JSON.stringify(draft) })
       .then(() => { toast.success(editing ? "Doctrine updated (applies to runs started from now on)" : "Doctrine created; selectable from the chat page mode picker"); setEditing(null); setDraft({ name: "", text: "" }); load(); })
       .catch((e) => toast.error(e.message));
   };
@@ -94,7 +86,7 @@ function DoctrinesCard() {
                 <Button size="sm" variant="ghost" onClick={() => { setEditing(d.id); setDraft({ name: d.name, text: d.text }); }}>Edit</Button>
                 {!d.builtin ? (
                   <Button size="sm" variant="ghost" className="text-destructive"
-                    onClick={() => { if (window.confirm(`Delete doctrine "${d.name}"?`)) fetch(`/api/doctrines/${d.id}`, { method: "DELETE", headers: authHeaders() }).then(load); }}>Delete</Button>
+                    onClick={() => { if (window.confirm(`Delete doctrine "${d.name}"?`)) http(`/doctrines/${encodeURIComponent(d.id)}`, { method: "DELETE" }).then(load).catch((error) => toast.error(error.message)); }}>Delete</Button>
                 ) : null}
               </div>
             </div>
@@ -117,10 +109,11 @@ function DoctrinesCard() {
 
 function ContainerCard() {
   const [cfg, setCfg] = React.useState<{ enabled: boolean; image: string; network: string }>({ enabled: false, image: "kalilinux/kali-rolling:latest", network: "host" });
-  React.useEffect(() => { fetch("/api/task-container", { headers: authHeaders() }).then((r) => r.json()).then(setCfg).catch(() => undefined); }, []);
+  React.useEffect(() => { http<typeof cfg>("/task-container").then(setCfg).catch(() => undefined); }, []);
   const save = (patch: object) =>
-    fetch("/api/task-container", { method: "PUT", headers: authHeaders(), body: JSON.stringify(patch) })
-      .then((r) => r.json()).then((d) => { setCfg(d); toast.success("Saved"); });
+    http<typeof cfg>("/task-container", { method: "PUT", body: JSON.stringify(patch) })
+      .then((d) => { setCfg(d); toast.success("Saved"); })
+      .catch((error) => toast.error(error.message));
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
       <CardHeader>
@@ -159,22 +152,20 @@ function PluginsCard() {
   const [items, setItems] = React.useState<PluginEntry[]>([]);
   const [busy, setBusy] = React.useState(false);
   const load = React.useCallback(() => {
-    fetch("/api/plugins", { headers: authHeaders() }).then((r) => r.json()).then((d) => setItems(d.items ?? [])).catch(() => undefined);
+    http<{ items?: PluginEntry[] }>("/plugins").then((d) => setItems(d.items ?? [])).catch(() => undefined);
   }, []);
   React.useEffect(() => { load(); }, [load]);
   const upload = (file: File) => {
     setBusy(true);
     const fd = new FormData();
     fd.append("package", file);
-    const token = typeof window !== "undefined" ? window.localStorage.getItem("artex_token") : "";
-    fetch("/api/plugins", { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd })
-      .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error || "Upload failed"); toast.success(`Plugin ${d.name} installed (disabled)`); load(); })
+    http<PluginEntry>("/plugins", { method: "POST", body: fd })
+      .then((d) => { toast.success(`Plugin ${d.name} installed (disabled)`); load(); })
       .catch((e) => toast.error(e.message))
       .finally(() => setBusy(false));
   };
   const toggle = (id: string, enabled: boolean) =>
-    fetch(`/api/plugins/${id}`, { method: "PUT", headers: authHeaders(), body: JSON.stringify({ enabled }) })
-      .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error || "Operation failed"); return d; })
+    http(`/plugins/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ enabled }) })
       .then(() => { toast.success(enabled ? "Enabled (MCP registered; applies to new sessions)" : "Disabled"); load(); })
       .catch((e) => toast.error(e.message));
   return (
@@ -194,7 +185,7 @@ function PluginsCard() {
             <div className="ml-auto flex items-center gap-2">
               <Switch checked={p.enabled} onCheckedChange={(v) => toggle(p.id, v)} />
               <Button size="sm" variant="ghost" className="text-destructive"
-                onClick={() => { if (window.confirm(`Delete plugin "${p.name}" and its MCP registration?`)) fetch(`/api/plugins/${p.id}`, { method: "DELETE", headers: authHeaders() }).then(load); }}>Delete</Button>
+                onClick={() => { if (window.confirm(`Delete plugin "${p.name}" and its MCP registration?`)) http(`/plugins/${encodeURIComponent(p.id)}`, { method: "DELETE" }).then(load).catch((error) => toast.error(error.message)); }}>Delete</Button>
             </div>
           </div>
         ))}

@@ -14,6 +14,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
+import { apiUpload, errorMessage } from "@/lib/api-fetch";
 import { cn } from "@/lib/utils";
 import type { CodeUpload } from "@/lib/types";
 
@@ -38,37 +39,23 @@ export default function CodeAuditPage() {
     load();
   }, [load]);
 
-  const upload = () => {
+  const upload = async () => {
     if (!file) return;
     setProgress(0);
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/codeaudit/upload");
-    xhr.setRequestHeader("Authorization", `Bearer ${localStorage.getItem("artex_token") || ""}`);
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) setProgress(Math.round((e.loaded / e.total) * 100));
-    };
-    xhr.onload = () => {
-      setProgress(-1);
-      try {
-        const j = JSON.parse(xhr.responseText);
-        if (xhr.status >= 400) {
-          toast.error(j.error || `Upload failed (HTTP ${xhr.status})`);
-          return;
-        }
-        toast.success(`Extracted ${j.file_count} files (${fmtSize(j.total_bytes)})`);
-        setFile(null);
-        load();
-      } catch {
-        toast.error("Failed to parse upload response");
-      }
-    };
-    xhr.onerror = () => {
-      setProgress(-1);
-      toast.error("Upload failed: network connection interrupted (for large uploads, ensure a stable connection; 2 GB limit)");
-    };
     const fd = new FormData();
     fd.append("file", file);
-    xhr.send(fd);
+    try {
+      const response = await apiUpload("/codeaudit/upload", fd, setProgress);
+      if (!response.ok) throw new Error(await errorMessage(response, `Upload failed (HTTP ${response.status})`));
+      const result = (await response.json()) as CodeUpload;
+      toast.success(`Extracted ${result.file_count} files (${fmtSize(result.total_bytes)})`);
+      setFile(null);
+      load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Upload failed");
+    } finally {
+      setProgress(-1);
+    }
   };
 
   const createTask = (u: CodeUpload) => {

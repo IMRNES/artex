@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { apiFetch } from "@/lib/api-fetch";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -80,7 +81,7 @@ export function UpdateCard() {
     while (Date.now() < deadline) {
       await sleep(2000);
       try {
-        const r = await fetch("/api/health", { cache: "no-store" });
+        const r = await apiFetch("/health", { cache: "no-store" });
         if (r.ok) {
           const j = (await r.json()) as { version?: string };
           if (j.version && j.version !== fromVersion) {
@@ -101,8 +102,13 @@ export function UpdateCard() {
   // Subscribe to update progress. SSE bypasses Next's /api rewrite (that layer buffers, so events never surface).
   const openStream = React.useCallback(
     (fromVersion: string) => {
-      let es: EventSource | null = null;
+      let es: Awaited<ReturnType<typeof sseConnect>> | null = null;
+      let cancelled = false;
       sseConnect("/api/update/stream").then((s) => {
+        if (cancelled) {
+          s.close();
+          return;
+        }
         es = s;
         s.onmessage = (ev) => {
           let p: UpdateProgress;
@@ -129,7 +135,7 @@ export function UpdateCard() {
           s.close();
         };
       });
-      return () => es?.close();
+      return () => { cancelled = true; es?.close(); };
     },
     [waitForNewVersion],
   );

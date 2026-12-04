@@ -49,15 +49,20 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
 // Any other response is returned for the caller to read.
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const token = getToken();
+  // RequestInit accepts records, Headers objects and tuples. Headers also
+  // merges names case-insensitively without modifying the caller's collection.
+  const headers = new Headers(init?.headers);
+  if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
   const r = await fetch(`/api${path}`, {
     ...init,
     credentials: "same-origin",
     redirect: "error",
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init?.headers as Record<string, string> | undefined),
-    },
+    headers,
   });
+  return authenticatedResponse(path, r, init?.method);
+}
+
+async function authenticatedResponse(path: string, r: Response, method = "GET"): Promise<Response> {
   if (r.status === 401) {
     // /auth/login answers 401 for bad credentials; every other 401 is an
     // expired session. A wrong current password on change-password is a 403.
@@ -68,7 +73,32 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     throw new Error(t("Unauthorized"));
   }
   if (r.status === 403) {
-    throw new ForbiddenError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`));
+    throw new ForbiddenError(await errorMessage(r, `${method} ${path}: ${r.status}`));
   }
   return r;
+}
+
+// XHR supplies upload progress that fetch does not expose. Keep its session
+// handling here too, so large uploads obey the same 401/403 rules as API calls.
+export function apiUpload(path: string, body: FormData, onProgress: (percent: number) => void): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api${path}`);
+    const token = getToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+    };
+    xhr.onload = () => {
+      if (xhr.status === 0) {
+        reject(new Error("Upload failed: network connection interrupted"));
+        return;
+      }
+      const response = new Response(xhr.responseText || null, { status: xhr.status });
+      void authenticatedResponse(path, response, "POST").then(resolve, reject);
+    };
+    xhr.onerror = () => reject(new Error("Upload failed: network connection interrupted"));
+    xhr.onabort = () => reject(new Error("Upload cancelled"));
+    xhr.send(body);
+  });
 }

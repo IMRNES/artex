@@ -3,17 +3,28 @@
 // c2-plugins.tsx — CS plugin panel (post-exploitation action library): built-in and custom plugins
 // run step by step on the target and aggregate their output; custom plugins (command sequences) can be added.
 import React from "react";
-import { api } from "@/lib/api";
+
+import { PlayIcon, PlusIcon, PuzzleIcon, RefreshCw, TrashIcon } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { PlayIcon, RefreshCw, TrashIcon, PlusIcon, PuzzleIcon } from "lucide-react";
+import { api } from "@/lib/api";
 
-interface Plugin { id: number; name: string; description: string; commands: string[]; builtin: boolean }
+interface Plugin {
+  id: number;
+  name: string;
+  description: string;
+  commands: string[];
+  builtin: boolean;
+}
 
 export default function C2PluginsPanel({ beaconId }: { beaconId: string }) {
   const [plugins, setPlugins] = React.useState<Plugin[]>([]);
   const [running, setRunning] = React.useState<number | null>(null);
-  const [result, setResult] = React.useState<{ plugin: string; steps: { cmd: string; output: string; error?: string; ms: number }[] } | null>(null);
+  const [result, setResult] = React.useState<{
+    plugin: string;
+    steps: { cmd: string; output: string; error?: string; ms: number }[];
+  } | null>(null);
   const [addOpen, setAddOpen] = React.useState(false);
   const [form, setForm] = React.useState({ name: "", description: "", commands: "" });
 
@@ -21,9 +32,13 @@ export default function C2PluginsPanel({ beaconId }: { beaconId: string }) {
     try {
       const r = await api.c2Plugins();
       setPlugins(r.data || []);
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   }, []);
-  React.useEffect(() => { load(); }, [load]);
+  React.useEffect(() => {
+    load();
+  }, [load]);
 
   const run = async (p: Plugin) => {
     setRunning(p.id);
@@ -32,8 +47,13 @@ export default function C2PluginsPanel({ beaconId }: { beaconId: string }) {
       const r = await api.c2PluginRun(beaconId, p.id);
       setResult(r.data);
     } catch (e) {
-      setResult({ plugin: p.name, steps: [{ cmd: "(Execution failed)", output: "", error: e instanceof Error ? e.message : String(e), ms: 0 }] });
-    } finally { setRunning(null); }
+      setResult({
+        plugin: p.name,
+        steps: [{ cmd: "(Execution failed)", output: "", error: e instanceof Error ? e.message : String(e), ms: 0 }],
+      });
+    } finally {
+      setRunning(null);
+    }
   };
 
   const del = async (p: Plugin) => {
@@ -43,7 +63,10 @@ export default function C2PluginsPanel({ beaconId }: { beaconId: string }) {
   };
 
   const save = async () => {
-    const cmds = form.commands.split("\n").map((x) => x.trim()).filter(Boolean);
+    const cmds = form.commands
+      .split("\n")
+      .map((x) => x.trim())
+      .filter(Boolean);
     if (!form.name.trim() || cmds.length === 0) return void window.alert("Name and commands are required");
     try {
       await api.c2PluginCreate({ name: form.name.trim(), description: form.description, commands: cmds });
@@ -60,38 +83,83 @@ export default function C2PluginsPanel({ beaconId }: { beaconId: string }) {
       <div className="flex items-center gap-2 border-b border-zinc-800 px-2 py-1">
         <PuzzleIcon className="size-3.5 text-red-400" />
         <span className="font-semibold text-zinc-300">Post-Exploitation Plugins</span>
-        <span className="text-zinc-500">Run a command sequence on the target with one click and aggregate the output</span>
+        <span className="text-zinc-500">
+          Run a command sequence on the target with one click and aggregate the output
+        </span>
         <div className="ml-auto flex gap-1">
-          <button className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={load}><RefreshCw className="size-3" /> Refresh</button>
-          <button className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700" onClick={() => setAddOpen(!addOpen)}><PlusIcon className="size-3" /> New Plugin</button>
+          <button
+            className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700"
+            onClick={load}
+          >
+            <RefreshCw className="size-3" /> Refresh
+          </button>
+          <button
+            className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700"
+            onClick={() => setAddOpen(!addOpen)}
+          >
+            <PlusIcon className="size-3" /> New Plugin
+          </button>
         </div>
       </div>
       {addOpen && (
         <div className="space-y-1 border-b border-zinc-800 bg-zinc-900 px-2 py-1.5">
           <div className="flex gap-1">
-            <Input className="h-6 w-32 border-zinc-700 bg-zinc-800 text-[11px] text-zinc-200" placeholder="Plugin name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            <Input className="h-6 flex-1 border-zinc-700 bg-zinc-800 text-[11px] text-zinc-200" placeholder="Description (optional)" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+            <Input
+              className="h-6 w-32 border-zinc-700 bg-zinc-800 text-[11px] text-zinc-200"
+              placeholder="Plugin name"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+            />
+            <Input
+              className="h-6 flex-1 border-zinc-700 bg-zinc-800 text-[11px] text-zinc-200"
+              placeholder="Description (optional)"
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+            />
           </div>
-          <textarea className="h-20 w-full rounded border border-zinc-700 bg-zinc-800 p-1.5 font-mono text-[11px] text-zinc-200" placeholder={"One command per line (up to 10), e.g.:\nid\nnetstat -antp | head -20"} value={form.commands} onChange={(e) => setForm({ ...form, commands: e.target.value })} />
-          <Button size="sm" onClick={save}>Save Plugin</Button>
+          <textarea
+            className="h-20 w-full rounded border border-zinc-700 bg-zinc-800 p-1.5 font-mono text-[11px] text-zinc-200"
+            placeholder={"One command per line (up to 10), e.g.:\nid\nnetstat -antp | head -20"}
+            value={form.commands}
+            onChange={(e) => setForm({ ...form, commands: e.target.value })}
+          />
+          <Button size="sm" onClick={save}>
+            Save Plugin
+          </Button>
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-auto p-2">
         <div className="grid grid-cols-2 gap-1.5 lg:grid-cols-3">
           {plugins.map((p) => (
-            <div key={p.id} className={`group rounded border p-1.5 ${running === p.id ? "border-blue-500 bg-blue-950/30" : "border-zinc-700 bg-zinc-800/60"} hover:border-blue-600`}>
+            <div
+              key={p.id}
+              className={`group rounded border p-1.5 ${running === p.id ? "border-blue-500 bg-blue-950/30" : "border-zinc-700 bg-zinc-800/60"} hover:border-blue-600`}
+            >
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-zinc-100">{p.name}</span>
                 <span className="flex gap-1">
-                  <button title="Run" disabled={running !== null} onClick={() => run(p)} className="text-blue-400 hover:text-blue-300 disabled:opacity-40">
+                  <button
+                    title="Run"
+                    disabled={running !== null}
+                    onClick={() => run(p)}
+                    className="text-blue-400 hover:text-blue-300 disabled:opacity-40"
+                  >
                     <PlayIcon className={`size-3.5 ${running === p.id ? "animate-pulse" : ""}`} />
                   </button>
                   {!p.builtin && (
-                    <button title="Delete" onClick={() => del(p)} className="text-red-400 opacity-0 group-hover:opacity-100"><TrashIcon className="size-3" /></button>
+                    <button
+                      title="Delete"
+                      onClick={() => del(p)}
+                      className="text-red-400 opacity-0 group-hover:opacity-100"
+                    >
+                      <TrashIcon className="size-3" />
+                    </button>
                   )}
                 </span>
               </div>
-              <div className="truncate text-[10px] text-zinc-500" title={p.description}>{p.description || `${p.commands.length} commands`}</div>
+              <div className="truncate text-[10px] text-zinc-500" title={p.description}>
+                {p.description || `${p.commands.length} commands`}
+              </div>
             </div>
           ))}
           {plugins.length === 0 && <div className="col-span-3 py-6 text-center text-zinc-500">(No plugins yet)</div>}
@@ -102,9 +170,14 @@ export default function C2PluginsPanel({ beaconId }: { beaconId: string }) {
             {result.steps.map((st, i) => (
               <div key={i} className="rounded border border-zinc-800 bg-black/50">
                 <div className="border-b border-zinc-800 px-2 py-1 font-mono text-[10px] text-amber-300">
-                  $ {st.cmd} <span className="text-zinc-600">({st.ms}ms{st.error ? " · Failed" : ""} )</span>
+                  $ {st.cmd}{" "}
+                  <span className="text-zinc-600">
+                    ({st.ms}ms{st.error ? " · Failed" : ""} )
+                  </span>
                 </div>
-                <pre className="max-h-40 overflow-auto whitespace-pre-wrap px-2 py-1 font-mono text-[10px] text-zinc-300">{st.error || st.output || "(No output)"}</pre>
+                <pre className="max-h-40 overflow-auto whitespace-pre-wrap px-2 py-1 font-mono text-[10px] text-zinc-300">
+                  {st.error || st.output || "(No output)"}
+                </pre>
               </div>
             ))}
           </div>

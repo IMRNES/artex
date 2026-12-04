@@ -1,3 +1,25 @@
-npm run generate:presets
+# This repo is Go (backend) plus TypeScript (web/), so the hook covers both.
+# Hooks run from the repo root, but npm and biome live in web/.
+cd web || exit 1
+
+npm run generate:presets || exit 1
 git add src/lib/preferences/theme.ts
-npm exec -- lint-staged
+
+# TypeScript: autofix what biome can fix, never block the commit on what it
+# cannot. The tree carries pre-existing violations (nursery rules such as
+# useSortedClasses and noFloatingPromises) that are real work, not a formatting
+# slip, and a hook that refuses every commit until all of them are fixed is a
+# hook everyone bypasses with --no-verify. `npm run lint` is the gate that
+# decides.
+npm exec -- lint-staged || echo "biome reported issues it could not fix; run: cd web && npm run lint"
+
+# Go: gofmt is deterministic and the tree is clean, so an unformatted staged
+# file is always a slip. Format it in place and restage rather than failing.
+cd .. || exit 1
+staged_go=$(git diff --cached --name-only --diff-filter=ACMR -- '*.go')
+if [ -n "$staged_go" ]; then
+  printf '%s\n' "$staged_go" | while IFS= read -r f; do
+    [ -f "$f" ] && gofmt -w "$f"
+  done
+  printf '%s\n' "$staged_go" | xargs -r git add --
+fi

@@ -168,8 +168,11 @@ export default function TrafficPage() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick is an explicit manual-refetch trigger.
   React.useEffect(() => {
     let alive = true;
+    let pending: Promise<unknown> | undefined;
     const load = () => {
-      api
+      if (!alive) return;
+      if (pending) return pending;
+      const traffic = api
         .traffic(page, size, applied.host, filters.method, applied.query, {
           body: applied.body,
           path: applied.path,
@@ -187,7 +190,7 @@ export default function TrafficPage() {
         .catch(() => {
           // Keep the last successful snapshot during transient refresh failures.
         });
-      api
+      const hosts = api
         .trafficHosts()
         .then((r) => {
           if (alive) dispatch({ type: "hostsLoaded", hosts: r.hosts ?? [] });
@@ -195,11 +198,13 @@ export default function TrafficPage() {
         .catch(() => {
           // Keep the last successful host list during transient refresh failures.
         });
+      pending = Promise.all([traffic, hosts]).finally(() => { pending = undefined; });
+      return pending;
     };
     load();
     const stopPolling = setVisibleInterval(() => {
       if (page !== 0) return; // only auto-refresh the newest page
-      load();
+      return load();
     }, 5000);
     return () => {
       alive = false;
