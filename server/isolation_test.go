@@ -111,3 +111,50 @@ func TestIsolationSelfTestUnavailableWithoutDrop(t *testing.T) {
 		t.Fatal("a disabled drop must fail the self-test")
 	}
 }
+
+// Under ARTEX_SANDBOX=required the panel reports "sandboxed", never "degraded":
+// no agent process starts in this binary, so the local self-test's verdict says
+// nothing about the isolation the host actually has, and a degraded banner would
+// claim an exposure that does not exist.
+func TestSandboxIsolationStatusIsNotDegraded(t *testing.T) {
+	out := captureLog(t, func() {
+		st := SandboxIsolationStatus()
+		if st.Mode != IsolationSandboxed {
+			t.Fatalf("mode = %q, want %q", st.Mode, IsolationSandboxed)
+		}
+		if st.Reason != "" {
+			t.Fatalf("reason = %q, want none: a sandboxed panel has no self-test failure to report", st.Reason)
+		}
+	})
+	if strings.Contains(out, "DEGRADED") {
+		t.Fatalf("sandboxed start logged a degraded banner:\n%s", out)
+	}
+	if !strings.Contains(out, "sandbox") {
+		t.Fatalf("sandboxed start did not say where agent execution runs:\n%s", out)
+	}
+}
+
+// A signed-in caller sees the sandboxed mode, and the web UI's banner predicate
+// (mode == "degraded") stays off for it.
+func TestHealthReportsSandboxedIsolation(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	s := &Server{jwtKey: key}
+	WithIsolationStatus(SandboxIsolationStatus())(s)
+	tok, err := signJWT(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("GET", "/api/health", nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+	w := httptest.NewRecorder()
+	s.health(w, r)
+	var body struct {
+		Isolation *IsolationStatus `json:"isolation"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Isolation == nil || body.Isolation.Mode != IsolationSandboxed {
+		t.Fatalf("signed in: %s, want mode %q", w.Body.String(), IsolationSandboxed)
+	}
+	if body.Isolation.Mode == IsolationDegraded {
+		t.Fatal("a sandboxed panel must never report degraded: the banner would be false")
+	}
+}

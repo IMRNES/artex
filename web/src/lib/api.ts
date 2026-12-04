@@ -293,7 +293,9 @@ export const api = {
   // Backend application version (injected via ldflags at release, default "dev").
   // build.commit fills in the source revision for local builds, so the top bar
   // can show `dev (abc1234)` instead of a version that identifies nothing.
-  // isolation: result of the startup agent isolation self-test; "degraded" shows a banner on every page.
+  // isolation: result of the startup agent isolation self-test. "degraded" shows a
+  // banner on every page; "sandboxed" means agent execution runs in the sandbox
+  // runner, where that self-test does not apply, and shows no banner.
   health: () =>
     get<{
       ok: boolean;
@@ -307,7 +309,7 @@ export const api = {
         modified?: boolean;
       };
       latest_version?: string;
-      isolation?: { mode: "isolated" | "degraded"; reason?: string };
+      isolation?: { mode: "isolated" | "degraded" | "sandboxed"; reason?: string };
     }>("/health"),
   targetGatePosture: (signal?: AbortSignal) =>
     http<{

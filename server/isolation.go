@@ -89,6 +89,36 @@ func EnforceIsolation(goos string, p ExecPrivilege, selfTest error, allowUnisola
 	return IsolationStatus{Mode: IsolationDegraded, Reason: selfTest.Error()}, nil
 }
 
+// IsolationSandboxed is the mode reported when agent execution is delegated to
+// the sandbox runner (ARTEX_SANDBOX=required). It is not the same claim as
+// IsolationIsolated: the local self-test proves the executor privilege drop, and
+// this mode does not need it, because no agent process runs in the panel at all.
+const IsolationSandboxed = "sandboxed"
+
+// SandboxIsolationStatus reports the isolation of a panel whose agent execution
+// runs in the sandbox runner.
+//
+// The local self-test (IsolationSelfTest) asks whether agent processes started by
+// this binary are dropped to an unprivileged executor. Under ARTEX_SANDBOX=required
+// that question is the wrong one: Bash, the custom command and script tools and
+// stdio MCP servers are all routed to artex-runner, which starts them inside the
+// task sandbox (a Daytona sandbox, a container or a pod) as its own unprivileged
+// user, so the panel's identity is never theirs. The file tools are the one thing
+// still in-process, and they open every path through an os.Root confined to the
+// task's run directory (agent/filetools.go), so they cannot reach the keys, the
+// config or the database credentials either.
+//
+// Reporting this as degraded would be false: the exposure the banner describes
+// does not exist on this host. Reporting it as isolated would be true only in the
+// sense that agent code cannot reach the panel, which is the property that matters,
+// and the mode name says how.
+func SandboxIsolationStatus() IsolationStatus {
+	log.Print("[isolation] agent execution is delegated to the sandbox runner (ARTEX_SANDBOX=required): " +
+		"shells, custom tools and stdio MCP servers run in the task sandbox, not in the panel process; " +
+		"the file tools stay in the panel and are confined to the task's run directory")
+	return IsolationStatus{Mode: IsolationSandboxed}
+}
+
 // isolationRequired reports whether the host can isolate agents, so that a failed
 // self-test means broken isolation: Linux, with the privilege drop on (root).
 func isolationRequired(goos string, p ExecPrivilege) bool {

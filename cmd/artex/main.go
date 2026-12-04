@@ -230,17 +230,33 @@ func run() int {
 	// Before the stores open and any agent runs: check that the isolation above holds
 	// (server/isolation.go). Startup is fail-closed unless ARTEX_ALLOW_UNISOLATED=1
 	// (or -dev-insecure-no-isolation) is explicitly set.
-	selfTest := server.IsolationSelfTest(priv, server.IsolationTargets{
-		DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
-	})
-	if keyLockErr != nil {
-		selfTest = errors.Join(keyLockErr, selfTest)
-	}
-	allowUnisolated := server.AllowUnisolatedFromEnv() || *devNoIsolation
-	isolation, err := server.EnforceIsolation(runtime.GOOS, priv, selfTest, allowUnisolated)
-	if err != nil {
-		slog.Error("[config] enforce isolation failed", "err", err)
+	//
+	// With ARTEX_SANDBOX=required the local self-test does not apply: no agent
+	// process starts in this binary, so whether this process could drop privileges
+	// for one says nothing about the isolation the host actually has. The runner
+	// owns that isolation, and the sandbox mode reports it as such instead of
+	// claiming the panel is exposed.
+	sandboxMode, sandboxModeErr := sandbox.ModeFromEnv()
+	if sandboxModeErr != nil {
+		slog.Error("[sandbox] invalid configuration", "err", sandboxModeErr)
 		return 1
+	}
+	var isolation server.IsolationStatus
+	if sandboxMode == sandbox.ModeRequired {
+		isolation = server.SandboxIsolationStatus()
+	} else {
+		selfTest := server.IsolationSelfTest(priv, server.IsolationTargets{
+			DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
+		})
+		if keyLockErr != nil {
+			selfTest = errors.Join(keyLockErr, selfTest)
+		}
+		allowUnisolated := server.AllowUnisolatedFromEnv() || *devNoIsolation
+		isolation, err = server.EnforceIsolation(runtime.GOOS, priv, selfTest, allowUnisolated)
+		if err != nil {
+			slog.Error("[config] enforce isolation failed", "err", err)
+			return 1
+		}
 	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
