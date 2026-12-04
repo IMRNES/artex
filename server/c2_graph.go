@@ -187,7 +187,9 @@ Rules:
 4. Labels in English, commands in English
 5. If the user is asking an analytical question (not requesting command execution), output an empty array []
 
-Output JSON only, no code fences and no explanatory text.`
+` + c2UntrustedGraphRule + `
+
+` + c2JSONTail
 
 // POST /api/tools/c2/ai — AI driving: natural language instruction -> plan -> execute -> create graph nodes.
 func (s *Server) c2AIDrive(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +307,7 @@ func (s *Server) c2AIPlan(graphCtx, instruction string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	userPrompt := fmt.Sprintf("Current graph context:\n%s\n\nUser instruction: %s\n\nPlan the commands to execute:", graphCtx, instruction)
+	userPrompt := fmt.Sprintf("Current graph context:\n%s\n\nUser instruction: %s\n\n%s\n\nPlan the commands to execute:", graphCtx, instruction, c2UntrustedGraphRule)
 	return streamCollectText(ctx, prov, c2AISystemPrompt, userPrompt, defaultCollectMaxTokens)
 }
 
@@ -343,7 +345,7 @@ func (s *Server) c2AISuggest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctxText := s.c2GraphContext(sid)
-	prompt := fmt.Sprintf("%s\n\nSuggest the 3 most valuable next commands (same format as the rules):", ctxText)
+	prompt := fmt.Sprintf("%s\n\n%s\n\nSuggest the 3 most valuable next commands (same format as the rules):", ctxText, c2UntrustedGraphRule)
 	result, err := s.c2AIPlan(ctxText, prompt)
 	if err != nil {
 		writeErr(w, 502, "AI failed: "+err.Error())

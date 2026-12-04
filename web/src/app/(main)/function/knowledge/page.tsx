@@ -3,26 +3,33 @@
 // The agent has the same capability through kb_search (search past findings before starting a task).
 "use client";
 
-import { apiFetch } from "@/lib/api-fetch";
-
 import React from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+
+import { BookOpen, DownloadIcon, PlayIcon, PlusIcon, RefreshCw, TrashIcon } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { api, type DictEntry, type KBSummary, type KBSummaryDetail } from "@/lib/api";
-import { BookOpen, PlayIcon, RefreshCw, DownloadIcon, PlusIcon, TrashIcon } from "lucide-react";
+import { apiFetch } from "@/lib/api-fetch";
 
 export default function KnowledgePage() {
   const [mod, setMod] = React.useState<"summaries" | "dicts">("summaries");
   return (
     <div className="space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
+        <h1 className="flex items-center gap-2 font-semibold text-xl tracking-tight">
           <BookOpen className="size-5" /> Knowledge Base
         </h1>
         <div className="flex gap-1 rounded border p-0.5 text-sm">
-          {([["summaries", "Experience Summaries"], ["dicts", "Dictionary Center"]] as const).map(([k, label]) => (
+          {(
+            [
+              ["summaries", "Experience Summaries"],
+              ["dicts", "Dictionary Center"],
+            ] as const
+          ).map(([k, label]) => (
             <button
+              type="button"
               key={k}
               className={`rounded px-3 py-1 ${mod === k ? "bg-muted font-semibold" : "text-muted-foreground hover:bg-muted/50"}`}
               onClick={() => setMod(k)}
@@ -40,7 +47,13 @@ export default function KnowledgePage() {
 function SummariesModule() {
   const [q, setQ] = React.useState("");
   const [list, setList] = React.useState<KBSummary[]>([]);
-  const [ov, setOv] = React.useState<{ total: number; done: number; failed: number; vulns: number; chunks: number } | null>(null);
+  const [ov, setOv] = React.useState<{
+    total: number;
+    done: number;
+    failed: number;
+    vulns: number;
+    chunks: number;
+  } | null>(null);
   const [cur, setCur] = React.useState<KBSummaryDetail | null>(null);
   const [busy, setBusy] = React.useState(false);
   const searchDeb = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -56,7 +69,7 @@ function SummariesModule() {
   }, []);
 
   React.useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const onSearch = (v: string) => {
@@ -75,29 +88,39 @@ function SummariesModule() {
   };
 
   const regen = async (taskId: number) => {
-    if (!window.confirm(`Regenerate the knowledge summary for task #${taskId}? (This runs the LLM and takes about 30–120 seconds.)`)) return;
+    if (
+      !window.confirm(
+        `Regenerate the knowledge summary for task #${taskId}? (This runs the LLM and takes about 30–120 seconds.)`,
+      )
+    )
+      return;
     setBusy(true);
     try {
       await api.kbRegenerate(taskId);
       window.alert("Regeneration started. Refresh in a moment to check the result.");
       setTimeout(() => load(q.trim() || undefined), 5000);
     } catch (e) {
-      window.alert("Failed: " + (e instanceof Error ? e.message : String(e)));
+      window.alert(`Failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
   };
 
-  const statusColor = (st: string) =>
-    st === "done" ? "bg-green-500/15 text-green-600" : st === "failed" ? "bg-red-500/15 text-red-500" : "bg-amber-500/15 text-amber-500";
+  const statusColor = (st: string) => {
+    if (st === "done") return "bg-green-500/15 text-green-600";
+    if (st === "failed") return "bg-red-500/15 text-red-500";
+    return "bg-amber-500/15 text-amber-500";
+  };
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2 text-muted-foreground text-xs">
           {ov && (
             <>
-              <span className="rounded bg-muted px-2 py-1">Summaries {ov.total} (successful {ov.done} / fallback {ov.failed})</span>
+              <span className="rounded bg-muted px-2 py-1">
+                Summaries {ov.total} (successful {ov.done} / fallback {ov.failed})
+              </span>
               <span className="rounded bg-muted px-2 py-1">Recorded vulnerabilities {ov.vulns}</span>
               <span className="rounded bg-muted px-2 py-1">Indexed chunks {ov.chunks}</span>
             </>
@@ -108,28 +131,38 @@ function SummariesModule() {
         </div>
       </div>
 
-      <div className="rounded border bg-muted/30 p-3 text-xs text-muted-foreground">
-        How it works: When a task reaches a terminal state (done/failed/timeout), it is automatically distilled into a four-part knowledge summary — execution overview / vulnerabilities and reusable techniques (including targets and
-        PoC) / lessons learned / recommendations; if the LLM fails, a template is used instead. Distillation also records paths, credentials, and parameter names from findings/facts in the Dictionary Center; the agent can retrieve them with kb_search / dict_query.
+      <div className="rounded border bg-muted/30 p-3 text-muted-foreground text-xs">
+        How it works: When a task reaches a terminal state (done/failed/timeout), it is automatically distilled into a
+        four-part knowledge summary — execution overview / vulnerabilities and reusable techniques (including targets
+        and PoC) / lessons learned / recommendations; if the LLM fails, a template is used instead. Distillation also
+        records paths, credentials, and parameter names from findings/facts in the Dictionary Center; the agent can
+        retrieve them with kb_search / dict_query.
       </div>
 
       <div className="grid gap-3 md:grid-cols-3">
         <Card className="md:col-span-1">
           <CardHeader className="py-2">
             <CardTitle className="text-sm">
-              <Input className="h-7 text-xs" placeholder="Search titles or content…" value={q} onChange={(e) => onSearch(e.target.value)} />
+              <Input
+                className="h-7 text-xs"
+                placeholder="Search titles or content…"
+                value={q}
+                onChange={(e) => onSearch(e.target.value)}
+              />
             </CardTitle>
           </CardHeader>
           <CardContent className="max-h-[620px] space-y-1 overflow-auto p-2">
             {list.length === 0 && (
-              <div className="py-8 text-center text-xs text-muted-foreground">
-                No summaries yet. Tasks are distilled automatically within 30 seconds of completion; you can also regenerate one from its details.
+              <div className="py-8 text-center text-muted-foreground text-xs">
+                No summaries yet. Tasks are distilled automatically within 30 seconds of completion; you can also
+                regenerate one from its details.
               </div>
             )}
             {list.map((it) => (
-              <div
+              <button
+                type="button"
                 key={it.task_id}
-                className={`cursor-pointer rounded border p-2 text-xs hover:bg-muted/60 ${cur?.task_id === it.task_id ? "border-primary bg-muted" : ""}`}
+                className={`w-full cursor-pointer rounded border p-2 text-left text-xs hover:bg-muted/60 ${cur?.task_id === it.task_id ? "border-primary bg-muted" : ""}`}
                 onClick={() => openDetail(it.task_id)}
               >
                 <div className="flex items-center justify-between gap-1">
@@ -143,7 +176,7 @@ function SummariesModule() {
                   <span>{it.updated_at}</span>
                   {it.source === "manual" && <span className="rounded bg-blue-500/15 px-1 text-blue-500">Manual</span>}
                 </div>
-              </div>
+              </button>
             ))}
           </CardContent>
         </Card>
@@ -158,21 +191,37 @@ function SummariesModule() {
             )}
           </CardHeader>
           <CardContent className="p-2">
-            {!cur && <div className="py-16 text-center text-sm text-muted-foreground">(Select a summary on the left to view it.)
-              {list.length === 0 ? (
-                <div className="mt-4 rounded-md border border-dashed p-3 text-left text-xs text-muted-foreground">
-                  <p className="mb-1.5 font-medium text-foreground">No knowledge recorded yet. Get started in one of three ways:</p>
-                  <ol className="list-decimal space-y-1 pl-4">
-                    <li>Complete a penetration test task to automatically distill a four-part summary (overview / reusable techniques / lessons learned / recommendations)</li>
-                    <li>Ask the agent in chat to use <code className="rounded bg-muted px-1">kb_search</code> to reuse past lessons, and <code className="rounded bg-muted px-1">dict_query</code> to query the growing dictionary</li>
-                    <li>After a task report is delivered, these lessons are automatically applied to similar targets, improving with use</li>
-                  </ol>
-                </div>
-              ) : null}</div>}
+            {!cur && (
+              <div className="py-16 text-center text-muted-foreground text-sm">
+                (Select a summary on the left to view it.)
+                {list.length === 0 ? (
+                  <div className="mt-4 rounded-md border border-dashed p-3 text-left text-muted-foreground text-xs">
+                    <p className="mb-1.5 font-medium text-foreground">
+                      No knowledge recorded yet. Get started in one of three ways:
+                    </p>
+                    <ol className="list-decimal space-y-1 pl-4">
+                      <li>
+                        Complete a penetration test task to automatically distill a four-part summary (overview /
+                        reusable techniques / lessons learned / recommendations)
+                      </li>
+                      <li>
+                        Ask the agent in chat to use <code className="rounded bg-muted px-1">kb_search</code> to reuse
+                        past lessons, and <code className="rounded bg-muted px-1">dict_query</code> to query the growing
+                        dictionary
+                      </li>
+                      <li>
+                        After a task report is delivered, these lessons are automatically applied to similar targets,
+                        improving with use
+                      </li>
+                    </ol>
+                  </div>
+                ) : null}
+              </div>
+            )}
             {cur && (
               <>
                 {cur.status === "failed" && cur.error && (
-                  <div className="mb-2 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-600">
+                  <div className="mb-2 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-amber-600 text-xs">
                     LLM distillation failed; using a fallback template:{cur.error}
                   </div>
                 )}
@@ -219,7 +268,7 @@ function DictsModule() {
   }, []);
 
   React.useEffect(() => {
-    load(kind);
+    void load(kind);
   }, [kind, load]);
 
   const onSearch = (v: string) => {
@@ -235,10 +284,10 @@ function DictsModule() {
       setAddOpen(false);
       setAddValues("");
       setAddNote("");
-      load(kind, q.trim() || undefined);
+      await load(kind, q.trim() || undefined);
       window.alert(`Added ${r.added} entries`);
     } catch (e) {
-      window.alert("Failed: " + (e instanceof Error ? e.message : String(e)));
+      window.alert(`Failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -246,16 +295,18 @@ function DictsModule() {
     if (!window.confirm("Delete this entry? (Built-in entries cannot be deleted.)")) return;
     try {
       await api.kbDictDelete(id);
-      load(kind, q.trim() || undefined);
+      await load(kind, q.trim() || undefined);
     } catch (e) {
-      window.alert("Failed: " + (e instanceof Error ? e.message : String(e)));
+      window.alert(`Failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
   const exportDict = async () => {
     try {
       const token = localStorage.getItem("artex_token") || "";
-      const resp = await apiFetch(api.kbDictExportUrl(kind).slice(4), { headers: { Authorization: `Bearer ${token}` } });
+      const resp = await apiFetch(api.kbDictExportUrl(kind).slice(4), {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       const blob = await resp.blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -263,21 +314,24 @@ function DictsModule() {
       a.click();
       URL.revokeObjectURL(a.href);
     } catch (e) {
-      window.alert("ExportFailed: " + (e instanceof Error ? e.message : String(e)));
+      window.alert(`ExportFailed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
   return (
     <div className="space-y-3">
-      <div className="rounded border bg-muted/30 p-3 text-xs text-muted-foreground">
-        Five reusable dictionary categories: <b>Paths / Directories / APIs</b> (directories and APIs share one category), Username, Password, Sensitive Parameters, Subdomains.
-        Three ways to populate them: task distillation extracts paths and credentials from findings/facts; directory scan matches are added automatically (hit counts increase with each match);
-        agent uses dict_add to add entries. Directory scans use this dictionary by default (frequently matched paths are tested first). Export the TXT file for use with hydra / dirsearch / Intruder.
+      <div className="rounded border bg-muted/30 p-3 text-muted-foreground text-xs">
+        Five reusable dictionary categories: <b>Paths / Directories / APIs</b> (directories and APIs share one
+        category), Username, Password, Sensitive Parameters, Subdomains. Three ways to populate them: task distillation
+        extracts paths and credentials from findings/facts; directory scan matches are added automatically (hit counts
+        increase with each match); agent uses dict_add to add entries. Directory scans use this dictionary by default
+        (frequently matched paths are tested first). Export the TXT file for use with hydra / dirsearch / Intruder.
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
         {DICT_KINDS.map((k) => (
           <button
+            type="button"
             key={k.key}
             className={`rounded px-2.5 py-1 text-sm ${kind === k.key ? "bg-muted font-semibold" : "text-muted-foreground hover:bg-muted/50"}`}
             onClick={() => setKind(k.key)}
@@ -304,7 +358,7 @@ function DictsModule() {
       {addOpen && (
         <Card>
           <CardContent className="space-y-2 p-3 text-sm">
-            <div className="text-xs text-muted-foreground">
+            <div className="text-muted-foreground text-xs">
               Add multiple entries to “{DICT_KINDS.find((k) => k.key === kind)?.label}”: one entry per line
             </div>
             <textarea
@@ -313,8 +367,15 @@ function DictsModule() {
               onChange={(e) => setAddValues(e.target.value)}
               placeholder={kind === "path" ? "/actuator/env\n/admin/login" : "admin\ntest"}
             />
-            <Input className="text-xs" placeholder="Notes (optional, e.g. default Nacos credentials)" value={addNote} onChange={(e) => setAddNote(e.target.value)} />
-            <Button size="sm" onClick={add}>Submit</Button>
+            <Input
+              className="text-xs"
+              placeholder="Notes (optional, e.g. default Nacos credentials)"
+              value={addNote}
+              onChange={(e) => setAddNote(e.target.value)}
+            />
+            <Button size="sm" onClick={add}>
+              Submit
+            </Button>
           </CardContent>
         </Card>
       )}
@@ -343,37 +404,35 @@ function DictsModule() {
                 </tr>
               )}
               {entries.map((e) => (
-                <tr key={e.id} className="border-b border-border/40">
-                  <td className="py-1 font-mono">
-                    {kind === "path" ? "/" + e.value.replace(/^\/+/, "") : e.value}
+                <tr key={e.id} className="border-border/40 border-b">
+                  <td className="py-1 font-mono">{kind === "path" ? `/${e.value.replace(/^\/+/, "")}` : e.value}</td>
+                  <td className={e.hit_count > 1 ? "font-semibold text-green-600" : "text-muted-foreground"}>
+                    {e.hit_count}
                   </td>
-                  <td className={e.hit_count > 1 ? "font-semibold text-green-600" : "text-muted-foreground"}>{e.hit_count}</td>
                   {kind === "path" && (
                     <td>
-                      {e.last_status > 0 && (
-                        <span
-                          className={`rounded px-1 ${
-                            e.last_status < 300
-                              ? "bg-green-500/15 text-green-600"
-                              : e.last_status < 400
-                                ? "bg-amber-500/15 text-amber-500"
-                                : "bg-orange-500/15 text-orange-500"
-                          }`}
-                        >
-                          {e.last_status}
-                        </span>
-                      )}
+                      {e.last_status > 0 &&
+                        (() => {
+                          let statusCls = "bg-orange-500/15 text-orange-500";
+                          if (e.last_status < 300) statusCls = "bg-green-500/15 text-green-600";
+                          else if (e.last_status < 400) statusCls = "bg-amber-500/15 text-amber-500";
+                          return <span className={`rounded px-1 ${statusCls}`}>{e.last_status}</span>;
+                        })()}
                     </td>
                   )}
                   <td>
                     <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">{e.source}</span>
                   </td>
-                  <td className="truncate text-muted-foreground" title={e.context}>{e.context || "-"}</td>
-                  <td className="truncate text-muted-foreground" title={e.note}>{e.note || "-"}</td>
+                  <td className="truncate text-muted-foreground" title={e.context}>
+                    {e.context || "-"}
+                  </td>
+                  <td className="truncate text-muted-foreground" title={e.note}>
+                    {e.note || "-"}
+                  </td>
                   <td className="text-muted-foreground">{e.updated_at}</td>
                   <td>
                     {e.source !== "builtin" && (
-                      <button title="Delete" onClick={() => remove(e.id)}>
+                      <button type="button" title="Delete" onClick={() => remove(e.id)}>
                         <TrashIcon className="size-3.5 text-red-400" />
                       </button>
                     )}

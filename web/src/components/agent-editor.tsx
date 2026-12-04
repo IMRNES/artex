@@ -42,7 +42,12 @@ import { cn } from "@/lib/utils";
 
 // Renders a translated string, turning <b>…</b> spans into bold elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
-  return s.split(/<b>(.*?)<\/b>/).map((part, i) => (i % 2 === 1 ? <b key={i}>{part}</b> : part));
+  let offset = 0;
+  return s.split(/<b>(.*?)<\/b>/).map((part, i) => {
+    const start = offset;
+    offset += part.length;
+    return i % 2 === 1 ? <b key={`${start}-${part}`}>{part}</b> : part;
+  });
 }
 
 // Traffic tools are host tools gated by the global traffic capture switch: bindable, but
@@ -289,7 +294,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
   if (loaded && !detail) {
     return (
-      <div className="text-muted-foreground p-6 text-center text-sm">
+      <div className="p-6 text-center text-muted-foreground text-sm">
         {t("Agent not found: {key}", { key: agentKey })}
       </div>
     );
@@ -303,7 +308,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   // interactive shell (persistent PTY session tool family) is likewise open to all agents except goals; no global gate.
   const showInteractiveShell = agentKey !== "goals";
   // Every agent (including goals/mainagent) runs on some LLM, so the "default model" binding is open to all agents.
-  const showLLM = true;
   // triggers (P3) only attach to custom agents.
   const isCustom = !!detail && !detail.agent?.builtin;
 
@@ -321,114 +325,108 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       {/* config + prompt */}
       <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <div className="grid gap-4">
-          {(showLLM || showConfig || showWebSearch || showInteractiveShell) && (
-            <div className="grid gap-3 rounded-md border p-3">
-              {showLLM && (
-                <div className="grid gap-1.5">
-                  <Label htmlFor="llm-profile" className="text-xs">
-                    {t("Default model (LLM profile)")}
-                  </Label>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Select
-                      value={llmProfileId || "__follow__"}
-                      onValueChange={(v) => setLlmProfileId(v === "__follow__" ? "" : v)}
-                    >
-                      <SelectTrigger id="llm-profile" className="h-8 w-72">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__follow__">{t("Follow task / globally active profile")}</SelectItem>
-                        {llmProfiles.map((p) => (
-                          <SelectItem key={p.id} value={String(p.id)}>
-                            {p.is_default
-                              ? t("{name} ({model}) · default", { name: p.name, model: p.model })
-                              : `${p.name} (${p.model})`}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <span className="text-muted-foreground max-w-md text-xs">
-                      {t(
-                        'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
-                      )}
-                    </span>
-                  </div>
-                </div>
-              )}
-              <div className="flex flex-wrap items-end gap-3">
-                {showConfig && (
-                  <>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="max-turns" className="text-xs">
-                        {t("Max loop turns (0 = unlimited)")}
-                      </Label>
-                      <Input
-                        id="max-turns"
-                        type="number"
-                        min={0}
-                        className="h-8 w-32"
-                        value={maxTurns}
-                        onChange={(e) => setMaxTurns(e.target.value)}
-                      />
-                    </div>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="run-seconds" className="text-xs">
-                        {t("Run duration (seconds, 0 = unlimited)")}
-                      </Label>
-                      <Input
-                        id="run-seconds"
-                        type="number"
-                        min={0}
-                        className="h-8 w-32"
-                        value={runSecs}
-                        onChange={(e) => setRunSecs(e.target.value)}
-                      />
-                    </div>
-                  </>
-                )}
-                <Button size="sm" variant="outline" onClick={saveConfig}>
-                  <SaveIcon /> {t("Save config")}
-                </Button>
+          <div className="grid gap-3 rounded-md border p-3">
+            <div className="grid gap-1.5">
+              <Label htmlFor="llm-profile" className="text-xs">
+                {t("Default model (LLM profile)")}
+              </Label>
+              <div className="flex flex-wrap items-center gap-3">
+                <Select
+                  value={llmProfileId || "__follow__"}
+                  onValueChange={(v) => setLlmProfileId(v === "__follow__" ? "" : v)}
+                >
+                  <SelectTrigger id="llm-profile" className="h-8 w-72">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__follow__">{t("Follow task / globally active profile")}</SelectItem>
+                    {llmProfiles.map((p) => (
+                      <SelectItem key={p.id} value={String(p.id)}>
+                        {p.is_default
+                          ? t("{name} ({model}) · default", { name: p.name, model: p.model })
+                          : `${p.name} (${p.model})`}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <span className="max-w-md text-muted-foreground text-xs">
+                  {t(
+                    'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
+                  )}
+                </span>
               </div>
-              {showWebSearch && (
-                <div className="flex items-center gap-3 border-t pt-3">
-                  <Switch
-                    id="web-search"
-                    checked={webSearch}
-                    disabled={!webSearchGlobalOn}
-                    onCheckedChange={setWebSearch}
-                  />
-                  <div className="grid gap-0.5">
-                    <Label htmlFor="web-search" className="text-sm">
-                      {t("Web search")}
-                    </Label>
-                    <span className="text-muted-foreground text-xs">
-                      {webSearchGlobalOn
-                        ? t(
-                            "Once enabled for this Agent (click Save above to apply), web_search can search the internet",
-                          )
-                        : t("Enable web search in System settings and configure a backend before enabling it here")}
-                    </span>
-                  </div>
-                </div>
-              )}
-              {showInteractiveShell && (
-                <div className="flex items-center gap-3 border-t pt-3">
-                  <Switch id="interactive-shell" checked={interactiveShell} onCheckedChange={setInteractiveShell} />
-                  <div className="grid gap-0.5">
-                    <Label htmlFor="interactive-shell" className="text-sm">
-                      {t("Interactive shell")}
-                    </Label>
-                    <span className="text-muted-foreground text-xs">
-                      {t(
-                        "Once enabled for this Agent (click Save above to apply), persistent PTY session tools (shell_open/send/read/close/list) can drive interactive programs such as msfconsole/ssh/REPL",
-                      )}
-                    </span>
-                  </div>
-                </div>
-              )}
             </div>
-          )}
+            <div className="flex flex-wrap items-end gap-3">
+              {showConfig && (
+                <>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="max-turns" className="text-xs">
+                      {t("Max loop turns (0 = unlimited)")}
+                    </Label>
+                    <Input
+                      id="max-turns"
+                      type="number"
+                      min={0}
+                      className="h-8 w-32"
+                      value={maxTurns}
+                      onChange={(e) => setMaxTurns(e.target.value)}
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="run-seconds" className="text-xs">
+                      {t("Run duration (seconds, 0 = unlimited)")}
+                    </Label>
+                    <Input
+                      id="run-seconds"
+                      type="number"
+                      min={0}
+                      className="h-8 w-32"
+                      value={runSecs}
+                      onChange={(e) => setRunSecs(e.target.value)}
+                    />
+                  </div>
+                </>
+              )}
+              <Button size="sm" variant="outline" onClick={saveConfig}>
+                <SaveIcon /> {t("Save config")}
+              </Button>
+            </div>
+            {showWebSearch && (
+              <div className="flex items-center gap-3 border-t pt-3">
+                <Switch
+                  id="web-search"
+                  checked={webSearch}
+                  disabled={!webSearchGlobalOn}
+                  onCheckedChange={setWebSearch}
+                />
+                <div className="grid gap-0.5">
+                  <Label htmlFor="web-search" className="text-sm">
+                    {t("Web search")}
+                  </Label>
+                  <span className="text-muted-foreground text-xs">
+                    {webSearchGlobalOn
+                      ? t("Once enabled for this Agent (click Save above to apply), web_search can search the internet")
+                      : t("Enable web search in System settings and configure a backend before enabling it here")}
+                  </span>
+                </div>
+              </div>
+            )}
+            {showInteractiveShell && (
+              <div className="flex items-center gap-3 border-t pt-3">
+                <Switch id="interactive-shell" checked={interactiveShell} onCheckedChange={setInteractiveShell} />
+                <div className="grid gap-0.5">
+                  <Label htmlFor="interactive-shell" className="text-sm">
+                    {t("Interactive shell")}
+                  </Label>
+                  <span className="text-muted-foreground text-xs">
+                    {t(
+                      "Once enabled for this Agent (click Save above to apply), persistent PTY session tools (shell_open/send/read/close/list) can drive interactive programs such as msfconsole/ssh/REPL",
+                    )}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="grid gap-2">
             <Label className="text-muted-foreground text-xs">
@@ -441,7 +439,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     <button
                       type="button"
                       onClick={() => setPrompt((p) => `${p}{{.${v.name}}}`)}
-                      className="hover:bg-muted inline-flex items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 font-mono text-xs"
+                      className="inline-flex items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 font-mono text-xs hover:bg-muted"
                     >
                       {`{{.${v.name}}}`}
                       <Badge variant="secondary" className="px-1 py-0 text-[10px]">
@@ -451,7 +449,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   </TooltipTrigger>
                   <TooltipContent className="max-w-xs">
                     <p className="font-medium">{v.description}</p>
-                    <p className="text-muted-foreground mt-1">{t("Example: {example}", { example: v.example })}</p>
+                    <p className="mt-1 text-muted-foreground">{t("Example: {example}", { example: v.example })}</p>
                   </TooltipContent>
                 </Tooltip>
               ))}
@@ -503,15 +501,15 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   key={ver.version}
                   className="flex items-center gap-2 rounded-md px-1 py-0.5 text-xs hover:bg-muted/50"
                 >
-                  <span className="font-mono shrink-0">v{ver.version}</span>
+                  <span className="shrink-0 font-mono">v{ver.version}</span>
                   {i === 0 && (
-                    <Badge variant="secondary" className="px-1.5 py-0 shrink-0">
+                    <Badge variant="secondary" className="shrink-0 px-1.5 py-0">
                       {t("Current")}
                     </Badge>
                   )}
-                  <span className="text-muted-foreground truncate flex-1">{ver.note}</span>
+                  <span className="flex-1 truncate text-muted-foreground">{ver.note}</span>
                   {ver.ts && (
-                    <span className="text-muted-foreground/60 shrink-0 tabular-nums">
+                    <span className="shrink-0 text-muted-foreground/60 tabular-nums">
                       {new Date(ver.ts).toLocaleDateString(intlLocale, {
                         month: "2-digit",
                         day: "2-digit",
@@ -578,10 +576,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   )}
                 </DialogDescription>
               </DialogHeader>
-              <pre className="bg-muted max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-xs">
+              <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 font-mono text-xs">
                 {viewVer?.template_text || t("(empty)")}
               </pre>
-              <div className="flex gap-2 justify-end">
+              <div className="flex justify-end gap-2">
                 {viewVer && viewVer.version !== versions[0]?.version && (
                   <Button
                     variant="outline"
@@ -707,7 +705,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 <Label className="text-muted-foreground text-xs">
                   {t("Built-in default (read-only, for reference)")}
                 </Label>
-                <pre className="text-muted-foreground max-h-40 overflow-y-auto rounded-md border bg-muted/30 p-2 text-xs whitespace-pre-wrap">
+                <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-2 text-muted-foreground text-xs">
                   {wrapupDefault}
                 </pre>
               </div>
@@ -771,7 +769,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   <Label className="text-muted-foreground text-xs">
                     {t("Built-in default (read-only, for reference)")}
                   </Label>
-                  <pre className="text-muted-foreground max-h-40 overflow-y-auto rounded-md border bg-muted/30 p-2 text-xs whitespace-pre-wrap">
+                  <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-2 text-muted-foreground text-xs">
                     {ttWrapupDefault}
                   </pre>
                 </div>
@@ -783,7 +781,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
       {/* MCP visibility */}
       <TabsContent value="mcp" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="text-muted-foreground mb-3 text-xs">{t("Check the MCP servers visible to this Agent.")}</p>
+        <p className="mb-3 text-muted-foreground text-xs">{t("Check the MCP servers visible to this Agent.")}</p>
         <div className="grid gap-2">
           {mcp.map((m) => (
             <div key={m.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
@@ -793,7 +791,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 onCheckedChange={() => toggleMcp(m.id)}
               />
               {m.name}
-              <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
+              <span className="ml-auto text-muted-foreground text-xs">{m.transport}</span>
             </div>
           ))}
           {mcp.length === 0 && <span className="text-muted-foreground text-xs">{t("(no MCP servers)")}</span>}
@@ -802,7 +800,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
       {/* Skill visibility */}
       <TabsContent value="skill" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="text-muted-foreground mb-3 text-xs">{t("Check the Skills visible to this Agent.")}</p>
+        <p className="mb-3 text-muted-foreground text-xs">{t("Check the Skills visible to this Agent.")}</p>
         <div className="grid gap-2">
           {skills.map((s) => (
             <div key={s.name} className="flex items-center gap-2 rounded-md border p-2 text-sm">
@@ -812,7 +810,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 onCheckedChange={() => toggleSkill(s.name)}
               />
               <span className="font-mono text-xs">{s.name}</span>
-              {s.description && <span className="text-muted-foreground ml-auto truncate text-xs">{s.description}</span>}
+              {s.description && <span className="ml-auto truncate text-muted-foreground text-xs">{s.description}</span>}
             </div>
           ))}
           {skills.length === 0 && <span className="text-muted-foreground text-xs">{t("(no Skills)")}</span>}
@@ -821,7 +819,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
       {/* Tools bindings */}
       <TabsContent value="tools" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="text-muted-foreground mb-3 text-xs">{t("Check the built-in tools bound to this Agent.")}</p>
+        <p className="mb-3 text-muted-foreground text-xs">{t("Check the built-in tools bound to this Agent.")}</p>
         <div className="grid gap-2">
           {tools.map((tool) => {
             const isTraffic = TRAFFIC_TOOL_KEYS.has(tool.key);
@@ -844,15 +842,15 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   </Badge>
                 )}
                 {!tool.enabled && (
-                  <Badge variant="outline" className="text-destructive px-1 py-0 text-[9px]">
+                  <Badge variant="outline" className="px-1 py-0 text-[9px] text-destructive">
                     {t("Disabled")}
                   </Badge>
                 )}
                 {gated ? (
-                  <span className="text-muted-foreground ml-auto text-xs">{t("Requires traffic capture")}</span>
+                  <span className="ml-auto text-muted-foreground text-xs">{t("Requires traffic capture")}</span>
                 ) : (
                   tool.description && (
-                    <span className="text-muted-foreground ml-auto line-clamp-1 max-w-[55%] text-xs">
+                    <span className="ml-auto line-clamp-1 max-w-[55%] text-muted-foreground text-xs">
                       {tool.description}
                     </span>
                   )
@@ -908,22 +906,32 @@ function computeDiff(oldText: string, newText: string): DiffLine[] {
 
 function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
   const lines = React.useMemo(() => computeDiff(oldText, newText), [oldText, newText]);
+  let lineNum = 0;
   return (
     <pre className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-2 font-mono text-xs leading-5">
-      {lines.map((l, idx) => (
-        <div
-          key={idx}
-          className={cn(
-            "whitespace-pre-wrap px-1",
-            l.type === "del" && "bg-red-500/15 text-red-700 dark:text-red-400",
-            l.type === "add" && "bg-green-500/15 text-green-700 dark:text-green-400",
-            l.type === "same" && "text-muted-foreground",
-          )}
-        >
-          <span className="select-none mr-1 opacity-50">{l.type === "del" ? "-" : l.type === "add" ? "+" : " "}</span>
-          {l.text}
-        </div>
-      ))}
+      {lines.map((l) => {
+        lineNum += 1;
+        let prefix = " ";
+        if (l.type === "del") {
+          prefix = "-";
+        } else if (l.type === "add") {
+          prefix = "+";
+        }
+        return (
+          <div
+            key={`diff-${lineNum}-${l.type}`}
+            className={cn(
+              "whitespace-pre-wrap px-1",
+              l.type === "del" && "bg-red-500/15 text-red-700 dark:text-red-400",
+              l.type === "add" && "bg-green-500/15 text-green-700 dark:text-green-400",
+              l.type === "same" && "text-muted-foreground",
+            )}
+          >
+            <span className="mr-1 select-none opacity-50">{prefix}</span>
+            {l.text}
+          </div>
+        );
+      })}
     </pre>
   );
 }
@@ -1028,7 +1036,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     setTaskTimeoutMsg(trg.task_timeout_message);
     setToolCallMsg(trg.tool_call_message);
     setTaskCreateMsg(trg.task_create_message);
-    setToolNames(trg.tool_names ?? []);
+    setToolNames(trg.tool_names);
   }
 
   // submit creates or saves changes based on editingId; editing keeps the trigger's enabled state.
@@ -1200,19 +1208,24 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
           )}
         </div>
         <p className="text-muted-foreground text-xs">
-          {runMode === "parallel"
-            ? t(
+          {(() => {
+            if (runMode === "parallel") {
+              return t(
                 "Parallel: each trigger immediately starts its own concurrent session, no merging; triggers beyond the max concurrency queue for a free slot.",
-              )
-            : mergeMode === "by_task"
-              ? t(
-                  "Serial · merge by task: one run at a time per agent; queued events for the same task merge into one conversation.",
-                )
-              : mergeMode === "all"
-                ? t(
-                    "Serial · merge all: one run at a time per agent; when dequeuing, all currently queued triggers merge into one conversation.",
-                  )
-                : t("Serial · no merge: one run at a time per agent; each trigger gets its own conversation.")}
+              );
+            }
+            if (mergeMode === "by_task") {
+              return t(
+                "Serial · merge by task: one run at a time per agent; queued events for the same task merge into one conversation.",
+              );
+            }
+            if (mergeMode === "all") {
+              return t(
+                "Serial · merge all: one run at a time per agent; when dequeuing, all currently queued triggers merge into one conversation.",
+              );
+            }
+            return t("Serial · no merge: one run at a time per agent; each trigger gets its own conversation.");
+          })()}
         </p>
       </div>
 
@@ -1364,7 +1377,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                       <span className="min-w-0">
                         <span className="font-medium">{tool.key}</span>
                         {tool.description && (
-                          <span className="text-muted-foreground line-clamp-1"> {tool.description}</span>
+                          <span className="line-clamp-1 text-muted-foreground"> {tool.description}</span>
                         )}
                       </span>
                     </div>
@@ -1436,12 +1449,12 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium">{condLabel(trg)}</span>
                 {!trg.enabled && (
-                  <Badge variant="outline" className="text-destructive px-1 py-0 text-[9px]">
+                  <Badge variant="outline" className="px-1 py-0 text-[9px] text-destructive">
                     {t("Disabled")}
                   </Badge>
                 )}
               </div>
-              <div className="text-muted-foreground grid gap-0.5 text-xs">
+              <div className="grid gap-0.5 text-muted-foreground text-xs">
                 {trg.interval_sec > 0 && trg.interval_message && (
                   <div className="line-clamp-1">{t("Schedule: {message}", { message: trg.interval_message })}</div>
                 )}

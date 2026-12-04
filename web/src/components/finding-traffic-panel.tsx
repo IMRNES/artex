@@ -129,19 +129,23 @@ export function FindingTrafficPanel({
               </AlertDescription>
             </Alert>
           ) : null}
-          {!data ? (
-            <Skeleton className="h-28 w-full" />
-          ) : data.bindings.length === 0 ? (
-            <Empty>
-              <EmptyHeader>
-                <EmptyTitle>{t("No linked traffic")}</EmptyTitle>
-                <EmptyDescription>
-                  {t("Link baseline, vulnerability proof, and supplementary verification requests.")}
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : (
-            data.bindings.map((b, index) => (
+          {(() => {
+            if (!data) {
+              return <Skeleton className="h-28 w-full" />;
+            }
+            if (data.bindings.length === 0) {
+              return (
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyTitle>{t("No linked traffic")}</EmptyTitle>
+                    <EmptyDescription>
+                      {t("Link baseline, vulnerability proof, and supplementary verification requests.")}
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              );
+            }
+            return data.bindings.map((b, index) => (
               <div key={b.id} className="flex min-w-0 flex-col gap-2 rounded-md border p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="outline">
@@ -150,18 +154,18 @@ export function FindingTrafficPanel({
                   <Badge variant="secondary">
                     {b.snapshot.method} · {b.snapshot.status}
                   </Badge>
-                  <span className="text-xs text-muted-foreground">{t("Evidence #{id}", { id: b.id })}</span>
+                  <span className="text-muted-foreground text-xs">{t("Evidence #{id}", { id: b.id })}</span>
                 </div>
                 <Button
                   variant="link"
-                  className="h-auto justify-start p-0 text-left whitespace-normal"
+                  className="h-auto justify-start whitespace-normal p-0 text-left"
                   onClick={() => setPreview(b.id)}
                 >
                   <span className="break-all font-mono text-xs">{b.snapshot.url}</span>
                 </Button>
-                {b.note ? <p className="text-sm whitespace-pre-wrap">{b.note}</p> : null}
+                {b.note ? <p className="whitespace-pre-wrap text-sm">{b.note}</p> : null}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-muted-foreground text-xs">
                     {new Date(b.snapshot.captured_at * 1000).toLocaleString(intlLocale)}
                   </span>
                   <div className="flex flex-wrap gap-1">
@@ -215,8 +219,8 @@ export function FindingTrafficPanel({
                   </div>
                 </div>
               </div>
-            ))
-          )}
+            ));
+          })()}
         </CardContent>
       </Card>
       {adding && data ? (

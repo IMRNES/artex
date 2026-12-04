@@ -37,7 +37,10 @@ skill even when no approval prompt appears — the prompt is a backstop, not the
 ## After an approved download, before executing
 1. Compute `sha256sum` of every downloaded file and check `$HOME/third-party-blocklist.txt`.
    If the hash is listed, delete the file and do not run it. The blocklist lives in the executor
-   home, which is writable in both normal and isolated runs.
+   home, which is writable in both normal and isolated runs. The file may not exist: nothing
+   provisions it — treat a missing file as "no blocklist entries", not an error. Consistent with
+   the gate above, the blocklist check is best-effort and backed by no hardening rule; the file
+   is only ever created by you (step 3 below).
 2. Read the code (`cat`/`sed -n`), then write a short review for the operator:
    - what it does, step by step;
    - every network destination it contacts (hosts, IPs, ports) and whether they are in scope;

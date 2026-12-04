@@ -39,9 +39,10 @@ Rules:
 2. At most 1 tunnel action (one SOCKS tunnel is enough)
 3. Prefer scanning the common ports (22,80,443,3306,5432,6379,8080,8443) on the /24 the target machine sits in
 4. If new live hosts turn up, probe their open services
-5. Output JSON only, no code fences, no explanation
 
-Output JSON only.`
+` + c2UntrustedNetworkRule + `
+
+` + c2JSONTail
 
 // C2TunnelAction is a pivoting action planned by the AI.
 type C2TunnelAction struct {
@@ -96,7 +97,7 @@ func (s *Server) c2TunnelAuto(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	prompt := fmt.Sprintf("Network information for target host %s (%s):\n%s\n\nPlan an internal pivoting strategy:", b.Hostname, b.InternalIP, truncateStr(networkInfo, 2000))
+	prompt := fmt.Sprintf("Network information for target host %s (%s):\n%s\n\n%s\n\nPlan an internal pivoting strategy:", b.Hostname, b.InternalIP, truncateStr(networkInfo, 2000), c2UntrustedNetworkRule)
 	aiRaw, err := streamCollectText(ctx, prov, c2TunnelAutoPrompt, prompt, defaultCollectMaxTokens)
 	if err != nil {
 		results = append(results, TunnelAutoResult{Step: "AI analysis", Detail: err.Error(), OK: false})

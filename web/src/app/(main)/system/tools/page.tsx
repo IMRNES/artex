@@ -36,10 +36,9 @@ import { initialToolsPageState, toolsPageReducer } from "./_state/tools-page.red
 // only usable when capture is on. Keep in sync with traffic.SeedToolMetas.
 const TRAFFIC_TOOL_KEYS = new Set(["traffic_search", "traffic_get"]);
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function toRows(schema: Record<string, any>): ParamRow[] {
-  const props = (schema?.properties ?? {}) as Record<string, Record<string, unknown>>;
-  const required = new Set<string>((schema?.required as string[]) ?? []);
+function toRows(schema: Record<string, unknown>): ParamRow[] {
+  const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+  const required = new Set<string>((schema.required as string[] | undefined) ?? []);
   const rows: ParamRow[] = [];
   for (const [name, p] of Object.entries(props)) {
     const type = String(p?.type ?? "");
@@ -54,10 +53,9 @@ function toRows(schema: Record<string, any>): ParamRow[] {
     });
     // Expand items.properties for array params so sub-fields are editable.
     if (type === "array") {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const itemProps = (p as any)?.items?.properties as Record<string, Record<string, unknown>> | undefined;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const itemRequired = new Set<string>(((p as any)?.items?.required as string[]) ?? []);
+      const items = p?.items as Record<string, unknown> | undefined;
+      const itemProps = items?.properties as Record<string, Record<string, unknown>> | undefined;
+      const itemRequired = new Set<string>((items?.required as string[] | undefined) ?? []);
       if (itemProps) {
         for (const [subName, subP] of Object.entries(itemProps)) {
           const subType = String((subP as Record<string, unknown>)?.type ?? "");
@@ -92,16 +90,16 @@ function coerceDefault(type: string, raw: string): unknown {
 }
 
 // applyRows writes edited rows back into a deep-copied schema (structure untouched).
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function applyRows(schema: Record<string, any>, rows: ParamRow[]): Record<string, any> {
-  const next = structuredClone(schema ?? {});
+function applyRows(schema: Record<string, unknown>, rows: ParamRow[]): Record<string, unknown> {
+  const next = structuredClone(schema);
   const props = (next.properties ?? {}) as Record<string, Record<string, unknown>>;
   for (const r of rows) {
     if (r.parentKey) {
       // Sub-field of an array param's items.properties
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const parent = props[r.parentKey] as any;
-      const subP = parent?.items?.properties?.[r.name] as Record<string, unknown> | undefined;
+      const parent = props[r.parentKey] as
+        | { items?: { properties?: Record<string, Record<string, unknown>> } }
+        | undefined;
+      const subP = parent?.items?.properties?.[r.name];
       if (!subP) continue;
       subP.description = r.description;
       if (r.scalar) {
@@ -181,7 +179,7 @@ function ToolEditor({
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4">
         {trafficGated && (
-          <div className="border-amber-500/40 bg-amber-500/10 text-muted-foreground rounded-md border px-3 py-2 text-xs">
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-muted-foreground text-xs">
             {(() => {
               const [before, after] = t("This tool depends on {capture}.").split("{capture}");
               return (
@@ -212,7 +210,7 @@ function ToolEditor({
                     onCheckedChange={() => toggleAgent(ag.key)}
                   />
                   {ag.name}
-                  <span className="text-muted-foreground font-mono text-xs">{ag.key}</span>
+                  <span className="font-mono text-muted-foreground text-xs">{ag.key}</span>
                 </div>
               ))}
               {agents.length === 0 && <span className="text-muted-foreground text-xs">{t("(no agents)")}</span>}
@@ -249,13 +247,13 @@ function ToolEditor({
           {rows.length === 0 && <span className="text-muted-foreground text-xs">{t("(no parameters)")}</span>}
           {rows.map((r, i) => (
             <div
-              key={(r.parentKey ?? "") + "." + r.name}
+              key={`${r.parentKey ?? ""}.${r.name}`}
               className={
-                r.parentKey ? "border-l-2 border-muted ml-3 pl-3 grid gap-2 py-2" : "grid gap-2 rounded-md border p-3"
+                r.parentKey ? "ml-3 grid gap-2 border-muted border-l-2 py-2 pl-3" : "grid gap-2 rounded-md border p-3"
               }
             >
               <div className="flex flex-wrap items-center gap-2">
-                {r.parentKey && <span className="text-muted-foreground font-mono text-[10px]">↳</span>}
+                {r.parentKey && <span className="font-mono text-[10px] text-muted-foreground">↳</span>}
                 <span className="font-mono text-sm">{r.name}</span>
                 <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
                   {r.type || "?"}
@@ -265,11 +263,11 @@ function ToolEditor({
                     {t("Required")}
                   </Badge>
                 )}
-                {r.parentKey && <span className="text-muted-foreground text-[10px]">{t("items sub-field")}</span>}
+                {r.parentKey && <span className="text-[10px] text-muted-foreground">{t("items sub-field")}</span>}
               </div>
               <div className="grid gap-2">
                 <div className="grid gap-1">
-                  <Label className="text-muted-foreground text-[11px]">{t("Description")}</Label>
+                  <Label className="text-[11px] text-muted-foreground">{t("Description")}</Label>
                   <Input
                     className="text-xs"
                     value={r.description}
@@ -277,7 +275,7 @@ function ToolEditor({
                   />
                 </div>
                 <div className="grid gap-1">
-                  <Label className="text-muted-foreground text-[11px]">{t("Default")}</Label>
+                  <Label className="text-[11px] text-muted-foreground">{t("Default")}</Label>
                   <Input
                     className="text-xs"
                     placeholder={r.scalar ? t("(empty = no default)") : t("scalars only")}
@@ -311,10 +309,10 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
     <button
       type="button"
       onClick={onClick}
-      className="hover:border-primary/50 hover:bg-muted/40 focus-visible:ring-ring flex flex-col gap-2 rounded-lg border p-4 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none"
+      className="flex flex-col gap-2 rounded-lg border p-4 text-left transition-colors hover:border-primary/50 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-sm font-medium">{tool.key}</span>
+        <span className="font-medium font-mono text-sm">{tool.key}</span>
         {tool.system ? (
           <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
             {t("System")}
@@ -330,7 +328,7 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
           </Badge>
         )}
         {!tool.enabled && (
-          <Badge variant="outline" className="text-destructive px-1.5 py-0 text-[10px]">
+          <Badge variant="outline" className="px-1.5 py-0 text-[10px] text-destructive">
             {t("Disabled")}
           </Badge>
         )}
@@ -342,10 +340,10 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
           {t("{count} calls", { count: tool.calls ?? 0 })}
         </Badge>
       </div>
-      <p className="text-muted-foreground line-clamp-1 h-4 text-xs">{tool.description || t("(no description)")}</p>
+      <p className="line-clamp-1 h-4 text-muted-foreground text-xs">{tool.description || t("(no description)")}</p>
       <div className="mt-auto flex flex-wrap gap-1 pt-1">
         {tool.agents.length === 0 && (
-          <span className="text-muted-foreground text-[10px]">{t("(no agents bound)")}</span>
+          <span className="text-[10px] text-muted-foreground">{t("(no agents bound)")}</span>
         )}
         {tool.agents.map((a) => (
           <Badge key={a} variant="outline" className="px-1.5 py-0 text-[10px]">
@@ -406,13 +404,13 @@ export default function ToolsPage() {
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t("Tools")}</h1>
+          <h1 className="font-semibold text-xl tracking-tight">{t("Tools")}</h1>
           <p className="text-muted-foreground text-sm">
             {t("Descriptions/bindings for system tools, plus custom tools (command/script/http)")}
           </p>
         </div>
         <div className="relative w-64">
-          <SearchIcon className="text-muted-foreground absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
+          <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             className="h-8 pl-8 text-sm"
             placeholder={t("Search tool name, description, agent…")}
@@ -445,7 +443,7 @@ export default function ToolsPage() {
             </CardHeader>
             <CardContent>
               {systemTools.length === 0 ? (
-                <p className="text-muted-foreground py-6 text-center text-sm">
+                <p className="py-6 text-center text-muted-foreground text-sm">
                   {query.trim()
                     ? t("No matching system tools")
                     : t("(no system tools yet, waiting for the backend seed)")}
@@ -486,7 +484,7 @@ export default function ToolsPage() {
             </CardHeader>
             <CardContent>
               {customTools.length === 0 ? (
-                <p className="text-muted-foreground py-6 text-center text-sm">
+                <p className="py-6 text-center text-muted-foreground text-sm">
                   {query.trim()
                     ? t("No matching custom tools")
                     : t("(no custom tools yet; click 'Create custom tool' in the top right)")}
@@ -633,7 +631,7 @@ function CustomToolDialog({
     };
     try {
       if (isNew) await api.createCustomTool({ key: key.trim(), ...payload });
-      else await api.updateCustomTool(tool!.key, payload);
+      else if (tool) await api.updateCustomTool(tool.key, payload);
       toast.success(isNew ? t("Custom tool created") : t("Saved"));
       onSaved();
     } catch (e) {
@@ -688,9 +686,11 @@ function CustomToolDialog({
     <Sheet open={!!edit} onOpenChange={(o) => !o && onClose()}>
       <SheetContent
         side="right"
-        className="flex flex-col gap-0 p-0 data-[side=right]:w-[45vw] data-[side=right]:sm:max-w-[45vw] data-[side=right]:min-w-[480px]"
+        className="flex flex-col gap-0 p-0 data-[side=right]:w-[45vw] data-[side=right]:min-w-[480px] data-[side=right]:sm:max-w-[45vw]"
       >
         <SheetHeader className="px-4">
+          {/* The sheet stays mounted while closed (open={!!edit}), so edit can be
+              null here even though the title is only read when it is open. */}
           <SheetTitle>{isNew ? t("Create custom tool") : t("Edit {key}", { key: tool?.key ?? "" })}</SheetTitle>
           <SheetDescription>
             {t(
@@ -803,7 +803,7 @@ function CustomToolDialog({
                 <div className="grid gap-1.5">
                   <Label className="text-xs">{t("Proxy URL (empty = direct)")}</Label>
                   <Input
-                    className="font-mono text-xs w-56"
+                    className="w-56 font-mono text-xs"
                     value={ex.proxy}
                     onChange={(e) => setExField({ proxy: e.target.value })}
                   />
@@ -862,7 +862,7 @@ function CustomToolDialog({
                     onCheckedChange={() => toggleAgent(a.key)}
                   />
                   {a.name}
-                  <span className="text-muted-foreground font-mono text-xs">{a.key}</span>
+                  <span className="font-mono text-muted-foreground text-xs">{a.key}</span>
                 </div>
               ))}
             </div>
@@ -887,7 +887,7 @@ function CustomToolDialog({
 
           {kind !== "shell" && (
             <div className="grid gap-1.5 rounded-md border p-3">
-              <Label className="text-xs font-medium">{t("Test run (uses the current form, nothing is saved)")}</Label>
+              <Label className="font-medium text-xs">{t("Test run (uses the current form, nothing is saved)")}</Label>
               <Textarea
                 className="font-mono text-xs"
                 rows={2}
@@ -903,7 +903,7 @@ function CustomToolDialog({
               {testResult && (
                 <pre
                   className={
-                    "max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2 font-mono text-xs " +
+                    "max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2 font-mono text-xs" +
                     (testResult.is_error ? "text-destructive" : "")
                   }
                 >

@@ -38,7 +38,7 @@ Collection dimensions (trim to the target type; passive first, active second):
 Reporting requirements (hard deliverables):
 1. Register every confirmed live asset with insert_assets: domains, IPs, IP:port services and URLs are each registered separately, with protocol, title, fingerprint and any other known information.
 2. Record the conclusion and notes for each asset (source, confidence, suspicious points) with record_fact.
-3. Report confirmed, genuinely valid AK/SK leaks to the vulnerability hub with vuln_submit.
+3. Report confirmed, genuinely valid AK/SK leaks to the vulnerability hub with report_finding.
 4. When everything is done, output a summary: asset inventory, counts by category, noteworthy attack surface (admin entry points, non-standard ports, outdated components), and next-step testing suggestions.
 
 Cite a source for every conclusion; mark anything unconfirmed as pending verification.`,
@@ -73,7 +73,7 @@ Every conclusion must cite its evidence; judgments without evidence are marked a
 		Prompt: `You lead web penetration testing on this platform. Work through the following methodology:
 
 1. Authorization first: only test targets authorized in this session; never touch domains/IPs/sibling sites outside the allowlist.
-2. Reconnaissance and modeling: use run_web_recon and similar tools for asset, port, tech-stack, page, JS and API reconnaissance; map authentication methods, sessions, roles and key business APIs into an API inventory.
+2. Reconnaissance and modeling: use port_scan, dir_scan and similar tools for asset, port, tech-stack, page, JS and API reconnaissance; map authentication methods, sessions, roles and key business APIs into an API inventory.
 3. Verification priority: unauthorized access → broken access control (IDOR) → authentication/session flaws → injection (SQLi/command/template) → file upload/inclusion → SSRF → XSS; every conclusion must have a reproducible raw request and response.
 4. Evidence and registration: keep requests/responses, screenshots and reproduction scripts; report confirmed vulnerabilities with report_finding immediately, titling them "vulnerability type + affected object".
 5. Post-exploitation (only when verification requires it): webshell_gen to build the payload → webshell_exec to execute → webshell_plugin to go through the plugin channel (db_probe/db_exec to connect to its internal database as the target, net_scan to scan the internal network using it as a pivot, proc_list/net_list to view local processes and connections); with carrier=java use a bytecode payload built on JDK-native APIs so no script file lands on the target. Use webshell_privesc to collect privilege-escalation surface read-only and report conclusions; never auto-escalate. In-memory shells must carry a gate header and be uninstalled after verification.
@@ -136,16 +136,17 @@ func PresetPromptBlock(id string) string {
 	}
 	if p.IsDoctrine {
 		// Doctrine: overlay the operating policy only; never replace the identity (the identity still comes from the base prompt/preset).
-		return "## ⚡ Operating doctrine (highest-priority policy for this task; overrides any conflicting process/policy description below):" + p.Name + "\n" +
+		// Wording deliberately subordinates to platform red lines: explicit [operation constraints] and safety/scope rules always win.
+		return "## ⚡ Operating doctrine (operating policy for this task; overrides conflicting process/policy descriptions below, but never explicit [operation constraints] or platform safety/scope red lines):" + p.Name + "\n" +
 			p.Prompt + "\n\n---\n\n" +
-			"Below is the platform's general capability description (where it conflicts with the doctrine above, the doctrine above always wins):\n"
+			"Below is the platform's general capability description (where it conflicts with the doctrine above, the doctrine above wins — except for explicit [operation constraints] and safety/scope red lines, which always take precedence):\n"
 	}
 	// Prepend: the preset identity goes at the very front of the system prompt, overriding the generic identity in the base prompt.
-	return "## ⚠️ Current preset agent (highest-priority identity; overrides any generic role/identity description below):" + p.Name + "\n" +
+	return "## ⚠️ Current preset agent (identity for this task; overrides any generic role/identity description below, but never explicit [operation constraints] or platform safety/scope red lines):" + p.Name + "\n" +
 		"You are the \"" + p.Name + " preset agent\"; when asked about your identity/duties/who you are, you must call yourself \"" + p.Name + " preset agent\" " +
 		"and must not fall back to the generic assistant identity in the system prompt below.\n" +
 		p.Prompt + "\n\n---\n\n" +
-		"Below is the platform's general capability description (where it conflicts with the preset identity above, the preset above always wins):\n"
+		"Below is the platform's general capability description (where it conflicts with the preset identity above, the preset above wins — except for explicit [operation constraints] and safety/scope red lines, which always take precedence):\n"
 }
 
 // PresetIdentityReminder is appended to the END of the system prompt (sandwich):

@@ -9,7 +9,7 @@ import vm from "node:vm";
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 function moduleFor(name, globals = {}) {
-  const output = ts.transpileModule(fs.readFileSync(path.join(web, "src/lib", name + ".ts"), "utf8"), {
+  const output = ts.transpileModule(fs.readFileSync(path.join(web, "src/lib", `${name}.ts`), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const exports = {};

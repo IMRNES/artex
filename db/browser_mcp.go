@@ -11,13 +11,14 @@ import (
 const (
 	browserMCPName    = "browser"
 	browserMCPCommand = "playwright-mcp"
-	// browserMCPURL is the seeded transport. Camoufox runs as its own service
-	// (Dockerfile.camoufox) and speaks MCP over HTTP; a stdio browser MCP is
-	// skipped outright while ARTEX_SANDBOX=required, because the panel must not
-	// start agent-controlled local processes.
-	browserMCPURL = "http://camoufox:9420/mcp"
-	// BrowserMCPTokenEnv names the variable holding the Camoufox service token.
-	// It is the same value on both containers, set in .env.
+	// browserMCPURL is the seeded transport. gomoufox runs as a local HTTP MCP
+	// sidecar inside the panel container on loopback (127.0.0.1:9420); a stdio
+	// browser MCP is skipped outright while ARTEX_SANDBOX=required, because the
+	// panel must not start agent-controlled local processes.
+	browserMCPURL = "http://127.0.0.1:9420/mcp"
+	// BrowserMCPTokenEnv names the variable holding the gomoufox sidecar token.
+	// The panel writes it onto the seeded row and start.sh passes it to the
+	// sidecar, so both read the same value from .env.
 	BrowserMCPTokenEnv = "CAMOUFOX_AGENT_TOKEN"
 	// browserMCPDirectBinSetting gates the older rewrite from `npx
 	// @playwright/mcp` to the image's playwright-mcp binary. It stays because a
@@ -103,8 +104,8 @@ func isSeededBrowserRow(transport, command string) bool {
 	return command == "" || command == browserMCPCommand
 }
 
-// migrateBrowserMCPToCamoufox makes the browser row point at the Camoufox HTTP
-// service with a working Authorization header. The row it replaces is the stdio
+// MigrateBrowserMCPToCamoufox makes the browser row point at the gomoufox HTTP
+// sidecar with a working Authorization header. The row it replaces is the stdio
 // Playwright MCP, which ARTEX_SANDBOX=required skips, so leaving it in place
 // would mean every task runs without a browser. Only a row this package seeds is
 // touched: a row the operator repointed (a different URL, a transport that is
@@ -112,10 +113,16 @@ func isSeededBrowserRow(transport, command string) bool {
 //
 // It runs on every start and is idempotent, because the token can be rotated in
 // .env and the row has to follow. Without a token it does nothing at all — the
-// service rejects every request unauthenticated, so a half-written row would be
+// sidecar refuses every request unauthenticated, so a half-written row would be
 // worse than the stdio row it replaces.
-// MigrateBrowserMCPToCamoufox is the entry point for startup: it must run after
-// InitSecrets, because it reads and writes the sealed mcp_servers.env column.
+//
+// The name keeps "Camoufox" because the env var it reads does
+// (CAMOUFOX_AGENT_TOKEN, already in every deployed .env) and because the browser
+// it points at is still Camoufox, now driven by gomoufox instead of
+// camoufox-agent. Renaming the exported function would be churn with no gain.
+//
+// It is the entry point for startup: it must run after InitSecrets, because it
+// reads and writes the sealed mcp_servers.env column.
 func (d *DB) MigrateBrowserMCPToCamoufox(token string) error {
 	return d.migrateBrowserMCPToCamoufox(token)
 }

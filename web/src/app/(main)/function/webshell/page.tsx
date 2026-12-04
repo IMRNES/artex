@@ -8,7 +8,7 @@ import WebshellConsole from "../toolbox/_components/webshell-console";
 export default function WebshellPage() {
   return (
     <div className="space-y-4 p-4">
-      <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
+      <h1 className="flex items-center gap-2 font-semibold text-xl tracking-tight">
         <ShieldIcon className="size-5" /> Webshell
       </h1>
       <WebshellConsole />

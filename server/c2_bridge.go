@@ -33,7 +33,9 @@ Rules:
 4. At most 3 entries
 5. If the output contains no security issues, output []
 
-Output only JSON, no code fences.`
+` + c2UntrustedFindingRule + `
+
+` + c2JSONTail
 
 // C2Finding is a finding extracted by the AI.
 type C2Finding struct {
@@ -62,7 +64,7 @@ func (s *Server) c2AnalyzeAndReport(ctx context.Context, sessionID, hostname, cm
 	}
 	llmCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	prompt := fmt.Sprintf("Host: %s\nCommand: %s\nOutput:\n%s\n\nAnalyse this and extract security findings:", hostname, cmd, truncateStr(output, 3000))
+	prompt := fmt.Sprintf("Host: %s\nCommand: %s\nOutput:\n%s\n\n%s\nAnalyse this and extract security findings:", hostname, cmd, truncateStr(output, 3000), c2UntrustedFindingRule)
 	raw, err := streamCollectText(llmCtx, prov, c2FindingPrompt, prompt, defaultCollectMaxTokens)
 	if err != nil {
 		return

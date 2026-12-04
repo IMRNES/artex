@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
+
 import { PocSourcesCard } from "./_components/poc-sources-card";
 
 interface Poc {
@@ -77,8 +78,9 @@ export default function PocsPage() {
         <div>
           <h1 className="font-semibold text-xl">POC Lifecycle</h1>
           <p className="text-muted-foreground text-sm">
-            POC library (nuclei templates + fingerprint keywords) → batch matching → precise verification → save only after successful verification.
-            The agent-side match_poc / run_poc_verify / save_poc tools reuse the same data.
+            POC library (nuclei templates + fingerprint keywords) → batch matching → precise verification → save only
+            after successful verification. The agent-side match_poc / run_poc_verify / save_poc tools reuse the same
+            data.
           </p>
         </div>
         <div className="flex gap-2">
@@ -130,8 +132,9 @@ export default function PocsPage() {
             <TableBody>
               {pocs.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-muted-foreground text-center">
-                    The POC library is empty. Create a POC manually, or have the agent verify one successfully during a penetration test to add it automatically (save_poc).
+                  <TableCell colSpan={8} className="text-center text-muted-foreground">
+                    The POC library is empty. Create a POC manually, or have the agent verify one successfully during a
+                    penetration test to add it automatically (save_poc).
                   </TableCell>
                 </TableRow>
               ) : (
@@ -204,7 +207,7 @@ export default function PocsPage() {
 function PocEditor({
   initial,
   onDone,
-  onCancel,
+  onCancel: _onCancel,
 }: {
   initial: Poc | null;
   onDone: () => void;
@@ -226,7 +229,11 @@ function PocEditor({
         <div className="grid gap-3 md:grid-cols-4">
           <div className="space-y-1">
             <Label>Title</Label>
-            <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="RuoYi default credential check" />
+            <Input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="RuoYi default credential check"
+            />
           </div>
           <div className="space-y-1">
             <Label>Fingerprint keywords (comma-separated)</Label>
@@ -240,7 +247,12 @@ function PocEditor({
             <Label>Severity</Label>
             <div className="flex gap-1">
               {SEVERITIES.map((s) => (
-                <Button key={s} size="sm" variant={severity === s ? "default" : "outline"} onClick={() => setSeverity(s)}>
+                <Button
+                  key={s}
+                  size="sm"
+                  variant={severity === s ? "default" : "outline"}
+                  onClick={() => setSeverity(s)}
+                >
                   {s}
                 </Button>
               ))}
@@ -249,7 +261,12 @@ function PocEditor({
         </div>
         <div className="mt-3 space-y-1">
           <Label>nuclei template YAML</Label>
-          <Textarea rows={10} className="font-mono text-xs" value={template} onChange={(e) => setTemplate(e.target.value)} />
+          <Textarea
+            rows={10}
+            className="font-mono text-xs"
+            value={template}
+            onChange={(e) => setTemplate(e.target.value)}
+          />
         </div>
         <div className="mt-3">
           <Button

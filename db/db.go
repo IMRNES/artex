@@ -404,12 +404,25 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // builtinSkillVisibility maps a shipped skill's directory name → the built-in
 // agent keys that should see it by default. The skill FILES themselves live on the
 // filesystem (SkillDir, loaded by norma at runtime); DB only carries this visibility
-// binding. Skills omitted here (e.g. playwright-cli, scopesentry) ship invisible by
-// default — the user turns them on per-agent when needed. scopesentry additionally
-// declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
-// that MCP is enabled/configured.
+// binding. Skills omitted here (e.g. playwright-cli) ship invisible by default —
+// the user turns them on per-agent when needed.
+//
+// gomoufox-browser is on by default for the agents that drive a browser, because it
+// declares `mcps: browser` and is the only thing that tells them the tools are
+// named mcp__browser__*, that a session must be created before navigating, and
+// that a CAPTCHA is an ask_operator handoff rather than a problem to solve. Without
+// it the browser row connects and the model still has no idea how to use it.
+//
+// third-party-code-review is on by default for the same agents that do the
+// downloading: it gates third-party code behind operator approval and blocklist
+// review, and it must be loaded BEFORE the gated call happens, so it cannot wait
+// for a per-task enable. scopesentry stays opt-in: its `mcps: ScopeSentry`
+// declaration only takes effect once it's made visible and that MCP is
+// enabled/configured (the shipped data source row is disabled by default).
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"pentest", "worker"},
+	"api-recon":               {"pentest", "worker"},
+	"gomoufox-browser":        {"pentest", "worker", "planner"},
+	"third-party-code-review": {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

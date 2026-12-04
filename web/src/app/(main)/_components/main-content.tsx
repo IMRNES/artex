@@ -69,7 +69,7 @@ export function MainContent({ children }: { children: ReactNode }) {
       <div
         role="alert"
         title={degraded}
-        className="flex shrink-0 items-center justify-center gap-2 border-b border-destructive/40 bg-destructive/10 px-4 py-1 text-destructive text-xs"
+        className="flex shrink-0 items-center justify-center gap-2 border-destructive/40 border-b bg-destructive/10 px-4 py-1 text-destructive text-xs"
       >
         {t(
           "Agent isolation is degraded: agent shells, tools and file tools run with the server's identity and may read its keys, config and database credentials.",

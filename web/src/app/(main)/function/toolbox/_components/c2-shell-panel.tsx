@@ -6,6 +6,8 @@ import React from "react";
 
 import { CogIcon, DownloadIcon, PackageIcon, ShieldIcon, TerminalIcon, XIcon } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { ApiError, api, openSSE } from "@/lib/api";
 import { apiFetch } from "@/lib/api-fetch";
 
@@ -14,24 +16,26 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
   const [output, setOutput] = React.useState("");
   const [cmd, setCmd] = React.useState("");
   const [shellId, setShellId] = React.useState("");
+  const shellIdRef = React.useRef("");
   const [connected, setConnected] = React.useState(false);
   const esRef = React.useRef<ReturnType<typeof openSSE> | null>(null);
   const outRef = React.useRef<HTMLPreElement>(null);
   const histRef = React.useRef<string[]>([]);
   const hidxRef = React.useRef(-1);
 
-  const append = (s: string) => setOutput((o) => o + s + "\n");
+  const append = React.useCallback((s: string) => setOutput((o) => `${o + s}\n`), []);
   React.useEffect(() => {
     if (outRef.current) outRef.current.scrollTop = outRef.current.scrollHeight;
-  }, [output]);
+  }, []);
 
-  const connect = () => {
+  const connect = React.useCallback(() => {
     if (esRef.current) esRef.current.close();
     const es = openSSE(`/api/tools/c2/shell/ws?session_id=${beaconId}`);
     esRef.current = es;
 
     es.addEventListener("shell_open", (e) => {
       const d = JSON.parse((e as MessageEvent).data);
+      shellIdRef.current = d.shell_id;
       setShellId(d.shell_id);
       setConnected(true);
       setOutput(`[*] Shell established (${d.shell_id})\n`);
@@ -44,24 +48,24 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
       setConnected(false);
       append("[!] Shell connection lost");
     };
-  };
+  }, [beaconId, append]);
 
-  const disconnect = () => {
+  const disconnect = React.useCallback(() => {
     if (esRef.current) esRef.current.close();
     esRef.current = null;
     setConnected(false);
-    if (shellId) {
-      apiFetch(`/tools/c2/shell/${shellId}`, {
+    if (shellIdRef.current) {
+      void apiFetch(`/tools/c2/shell/${shellIdRef.current}`, {
         method: "DELETE",
       });
     }
-  };
+  }, []);
 
-  React.useEffect(() => () => disconnect(), []);
+  React.useEffect(() => () => disconnect(), [disconnect]);
   React.useEffect(() => {
     disconnect();
     connect();
-  }, [beaconId]); // eslint-disable-line
+  }, [disconnect, connect]);
 
   const send = async () => {
     if (!cmd.trim() || !shellId) return;
@@ -76,30 +80,32 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
         body: JSON.stringify({ shell_id: shellId, cmd }),
       });
     } catch (e) {
-      append("[!] Send failed: " + (e instanceof Error ? e.message : String(e)));
+      append(`[!] Send failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
   return (
     <div className="flex h-full flex-col text-[11px]">
-      <div className="flex items-center gap-1 border-b border-zinc-800 px-2 py-1">
-        <TerminalIcon className="size-3.5 text-red-400" />
-        <span className="font-semibold text-zinc-300">Reverse Shell</span>
+      <div className="flex items-center gap-1 border-border border-b px-2 py-1">
+        <TerminalIcon className="size-3.5 text-destructive" />
+        <span className="font-semibold text-foreground">Reverse Shell</span>
         <span
-          className={`rounded px-1.5 text-[9px] ${connected ? "bg-green-500/20 text-green-400" : "bg-red-500/20 text-red-400"}`}
+          className={`rounded px-1.5 text-[9px] ${connected ? "bg-green-500/20 text-green-700 dark:text-green-400" : "bg-red-500/20 text-destructive"}`}
         >
           {connected ? "Connected" : "Disconnected"}
         </span>
         {!connected ? (
           <button
-            className="ml-auto rounded border border-blue-500 bg-blue-500/10 px-1.5 py-0.5 text-blue-300 hover:bg-blue-500/20"
+            type="button"
+            className="ml-auto rounded border border-primary bg-primary/10 px-1.5 py-0.5 text-primary hover:bg-primary/20"
             onClick={connect}
           >
             Connect
           </button>
         ) : (
           <button
-            className="ml-auto rounded border border-red-800 bg-red-950/50 px-1.5 py-0.5 text-red-300 hover:bg-red-900/50"
+            type="button"
+            className="ml-auto rounded border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-destructive hover:bg-destructive/20"
             onClick={disconnect}
           >
             <XIcon className="size-3" />
@@ -108,20 +114,20 @@ export function C2ShellPanel({ beaconId }: { beaconId: string }) {
       </div>
       <pre
         ref={outRef}
-        className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap bg-black px-2 py-1 font-mono text-green-400"
+        className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap bg-background px-2 py-1 font-mono text-green-700 dark:text-green-400"
       >
         {output || "(Click “Connect” to establish an interactive shell)"}
       </pre>
-      <div className="flex items-center gap-1 border-t border-zinc-800 px-2 py-1">
-        <span className="shrink-0 font-mono text-red-400">shell&gt;</span>
+      <div className="flex items-center gap-1 border-border border-t px-2 py-1">
+        <span className="shrink-0 font-mono text-destructive">shell&gt;</span>
         <input
-          className="flex-1 bg-transparent font-mono text-zinc-200 outline-none placeholder:text-zinc-600"
+          className="flex-1 bg-transparent font-mono text-foreground outline-none placeholder:text-muted-foreground"
           placeholder={connected ? "Enter a command (Enter to send, ↑↓ for history)" : "Connect first…"}
           value={cmd}
           disabled={!connected}
           onChange={(e) => setCmd(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") send();
+            if (e.key === "Enter") void send();
             if (e.key === "ArrowUp") {
               e.preventDefault();
               const h = histRef.current;
@@ -194,7 +200,7 @@ export function C2AgentBuilder() {
         name: l.name,
         host: l.host,
         port: l.port,
-        protocol: l.protocol ?? "",
+        protocol: l.protocol,
       }));
       setListeners(list);
       setErr("");
@@ -311,20 +317,23 @@ export function C2AgentBuilder() {
   return (
     <div className="mx-auto max-w-2xl space-y-3 text-sm">
       <div className="flex items-center gap-2">
-        <PackageIcon className="size-5 text-blue-500" />
-        <span className="text-base font-semibold">Agent Generator</span>
+        <PackageIcon className="size-5 text-primary" />
+        <span className="font-semibold text-base">Agent Generator</span>
         <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
           Connection settings embedded at compile time · download and deploy
         </span>
       </div>
 
-      {err && <div className="rounded border border-red-500/40 bg-red-500/10 p-2 text-xs text-red-600">{err}</div>}
+      {err && <div className="rounded border border-red-500/40 bg-red-500/10 p-2 text-destructive text-xs">{err}</div>}
 
-      <div className="grid grid-cols-2 gap-3">
-        <div className="col-span-2">
-          <label className="mb-1 block text-xs text-muted-foreground">Listener (callback target)</label>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="sm:col-span-2">
+          <label htmlFor="c2-agent-listener" className="mb-1 block text-muted-foreground text-xs">
+            Listener (callback target)
+          </label>
           <select
-            className="w-full rounded border bg-zinc-900 p-2 text-sm text-zinc-100 [color-scheme:dark]"
+            id="c2-agent-listener"
+            className="w-full rounded border bg-card p-2 text-foreground text-sm"
             value={listenerId}
             onChange={(e) => setListenerId(e.target.value)}
           >
@@ -336,10 +345,13 @@ export function C2AgentBuilder() {
             ))}
           </select>
         </div>
-        <div className="col-span-2">
-          <label className="mb-1 block text-xs text-muted-foreground">Payload format</label>
+        <div className="sm:col-span-2">
+          <label htmlFor="c2-agent-format" className="mb-1 block text-muted-foreground text-xs">
+            Payload format
+          </label>
           <select
-            className="w-full rounded border bg-zinc-900 p-2 text-sm text-zinc-100 [color-scheme:dark]"
+            id="c2-agent-format"
+            className="w-full rounded border bg-card p-2 text-foreground text-sm"
             value={format}
             onChange={(e) => setFormat(e.target.value)}
           >
@@ -351,11 +363,12 @@ export function C2AgentBuilder() {
           </select>
         </div>
         <div>
-          <label className="mb-1 block text-xs text-muted-foreground">
+          <label htmlFor="c2-agent-srv" className="mb-1 block text-muted-foreground text-xs">
             Callback address override (optional, host:port — set for cloud/reverse proxy/cross-network deployments;
             blank = use current access address + listener port)
           </label>
-          <input
+          <Input
+            id="c2-agent-srv"
             type="text"
             className="w-full rounded border bg-transparent p-2 font-mono text-sm"
             value={srvOverride}
@@ -364,10 +377,11 @@ export function C2AgentBuilder() {
           />
         </div>
         <div>
-          <label className="mb-1 block text-xs text-muted-foreground">
+          <label htmlFor="c2-agent-interval" className="mb-1 block text-muted-foreground text-xs">
             Callback interval (seconds; adjustable with the sleep command after deployment)
           </label>
-          <input
+          <Input
+            id="c2-agent-interval"
             type="number"
             className="w-full rounded border bg-transparent p-2 text-sm"
             value={interval_}
@@ -375,8 +389,11 @@ export function C2AgentBuilder() {
           />
         </div>
         <div>
-          <label className="mb-1 block text-xs text-muted-foreground">Jitter (%)</label>
-          <input
+          <label htmlFor="c2-agent-jitter" className="mb-1 block text-muted-foreground text-xs">
+            Jitter (%)
+          </label>
+          <Input
+            id="c2-agent-jitter"
             type="number"
             className="w-full rounded border bg-transparent p-2 text-sm"
             value={jitter}
@@ -385,20 +402,16 @@ export function C2AgentBuilder() {
         </div>
       </div>
 
-      <button
-        className="flex items-center gap-2 rounded bg-blue-600 px-4 py-2 text-white hover:bg-blue-500 disabled:opacity-40"
-        onClick={build}
-        disabled={busy || listeners.length === 0}
-      >
+      <Button type="button" className="w-fit" onClick={build} disabled={busy || listeners.length === 0}>
         <CogIcon className="size-4" /> {busy ? "Generating…" : "Generate Agent Payload"}
-      </button>
+      </Button>
 
-      <div className="rounded border border-amber-500/40 bg-amber-500/5 p-3 space-y-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-amber-400">
+      <div className="space-y-2 rounded border border-amber-500/40 bg-amber-500/5 p-3">
+        <div className="flex items-center gap-2 font-semibold text-amber-700 text-xs dark:text-amber-400">
           <ShieldIcon className="size-4" /> Evasion loader (shellcode → randomized-key template → recompile)
         </div>
         <select
-          className="w-full rounded border bg-zinc-900 p-2 text-sm text-zinc-100 [color-scheme:dark]"
+          className="w-full rounded border bg-card p-2 text-foreground text-sm"
           value={technique}
           onChange={(e) => setTechnique(e.target.value)}
         >
@@ -412,7 +425,7 @@ export function C2AgentBuilder() {
             T3 High Evasion: + VEH protection + sleep obfuscation + deep sandbox detection + behavior delays
           </option>
         </select>
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        <label className="flex items-center gap-2 text-muted-foreground text-xs">
           <input
             type="checkbox"
             checked={aiPoly && technique !== "t0_drop"}
@@ -423,32 +436,25 @@ export function C2AgentBuilder() {
             ? "AI polymorphic transformation is supported only for shellcode builds (T1/T3) — T0 embeds the full EXE; the key is still randomized each time"
             : "AI source-level polymorphic transformation (LLM meaning-preserving rewrite + build verification; new source structure each time; +30–90 seconds)"}
         </label>
-        <button
-          className="flex items-center gap-2 rounded bg-amber-500 px-4 py-2 font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-40"
-          onClick={loaderBuild}
-          disabled={busy || listeners.length === 0}
-        >
-          <CogIcon className="size-4" />{" "}
-          {busy
-            ? aiPoly
-              ? "AI transformation + compiling (about 1–3 minutes)…"
-              : "Compiling (about 1–3 minutes)…"
-            : "Generate Evasive EXE"}
-        </button>
+        <Button type="button" className="w-fit" onClick={loaderBuild} disabled={busy || listeners.length === 0}>
+          <CogIcon className="size-4" /> {busy ? "Generating…" : "Generate Evasion Loader"}
+        </Button>
       </div>
 
       {result && (
         <div className="space-y-1 rounded border border-green-500/40 bg-green-500/10 p-3">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-green-600">
+            <span className="font-medium text-green-600 text-sm">
               ✓ {result.filename} generated ({result.size} bytes)
             </span>
-            <button
+            <Button
+              type="button"
               onClick={() => forceDownload(result.url, result.filename, result.downloadUrl)}
-              className="flex items-center gap-1 rounded border border-green-600 px-3 py-1 text-xs text-green-600 hover:bg-green-500/20"
+              variant="outline"
+              size="sm"
             >
               <DownloadIcon className="size-3" /> Download
-            </button>
+            </Button>
           </div>
           {result.sha256 && (
             <div className="break-all font-mono text-[10px] text-muted-foreground">sha256: {result.sha256}</div>

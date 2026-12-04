@@ -2,10 +2,13 @@
 
 // batch-create-sheet.tsx — batch task creation (plain HTML overlay, zero Radix dependencies)
 import React from "react";
+
 import Link from "next/link";
+
 import { LayersIcon, Loader2Icon, XIcon } from "lucide-react";
-import { apiFetch } from "@/lib/api-fetch";
+
 import { Button } from "@/components/ui/button";
+import { apiFetch } from "@/lib/api-fetch";
 
 export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
   const [open, setOpen] = React.useState(false);
@@ -20,19 +23,25 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
   const urlCount = urls.split("\n").filter((u) => u.trim().startsWith("http")).length;
 
   const submit = async () => {
-    const list = urls.split("\n").map((u) => u.trim()).filter((u) => u.startsWith("http"));
+    const list = urls
+      .split("\n")
+      .map((u) => u.trim())
+      .filter((u) => u.startsWith("http"));
     if (list.length === 0) return;
     setBusy(true);
     setResult("");
     try {
       const r = await apiFetch("/batch/create", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}` },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${localStorage.getItem("artex_token") || ""}`,
+        },
         body: JSON.stringify({ name: batchName || undefined, targets: list, goal_template: goalTemplate || undefined }),
       });
       const j = await r.json();
-      setResult((j.data && j.data.message) || j.error || "");
-      if (j.data && j.data.created) {
+      setResult(j.data?.message || j.error || "");
+      if (j.data?.created) {
         const ids = (j.data.targets ?? [])
           .map((t: { task_id?: number }) => t.task_id)
           .filter((id: number | undefined): id is number => typeof id === "number");
@@ -50,7 +59,7 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors hover:bg-muted/50"
+        className="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 font-medium text-sm transition-colors hover:bg-muted/50"
       >
         <LayersIcon className="h-4 w-4" />
         Batch create
@@ -59,12 +68,24 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => !busy && setOpen(false)}>
-      <div className="w-full max-w-2xl rounded-lg border bg-background p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) setOpen(false);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !busy) setOpen(false);
+      }}
+    >
+      <div className="w-full max-w-2xl rounded-lg border bg-background p-6 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
           <div>
-            <h2 className="text-lg font-semibold">Batch create tasks</h2>
-            <p className="text-sm text-muted-foreground">Enter several target URLs; the system fingerprints each one and creates an independent task per target.</p>
+            <h2 className="font-semibold text-lg">Batch create tasks</h2>
+            <p className="text-muted-foreground text-sm">
+              Enter several target URLs; the system fingerprints each one and creates an independent task per target.
+            </p>
           </div>
           <button type="button" onClick={() => setOpen(false)} className="rounded p-1 hover:bg-muted">
             <XIcon className="h-4 w-4" />
@@ -73,38 +94,49 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
 
         <div className="space-y-4">
           <div>
-            <label className="mb-1 block text-sm font-medium">Batch name</label>
+            <label htmlFor="batch-name" className="mb-1 block font-medium text-sm">
+              Batch name
+            </label>
             <input
+              id="batch-name"
               type="text"
               className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm"
-              placeholder={"Batch pentest (" + (urlCount || "N") + " targets)"}
+              placeholder={`Batch pentest (${urlCount || "N"} targets)`}
               value={batchName}
               onChange={(e) => setBatchName(e.target.value)}
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium">Target URLs (one per line, up to 100)</label>
+            <label htmlFor="batch-urls" className="mb-1 block font-medium text-sm">
+              Target URLs (one per line, up to 100)
+            </label>
             <textarea
+              id="batch-urls"
               className="min-h-32 w-full rounded-md border border-input bg-transparent p-2 font-mono text-xs"
               placeholder="http://target1.example.com&#10;http://target2.example.com:8080"
               value={urls}
               onChange={(e) => setUrls(e.target.value)}
             />
-            <p className="mt-1 text-xs text-muted-foreground">
-              {urlCount > 0 ? urlCount + (urlCount === 1 ? " valid URL" : " valid URLs") : "Enter URLs starting with http"}
+            <p className="mt-1 text-muted-foreground text-xs">
+              {urlCount > 0
+                ? urlCount + (urlCount === 1 ? " valid URL" : " valid URLs")
+                : "Enter URLs starting with http"}
             </p>
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium">Target template (optional)</label>
+            <label htmlFor="batch-goal-template" className="mb-1 block font-medium text-sm">
+              Target template (optional)
+            </label>
             <textarea
+              id="batch-goal-template"
               className="min-h-24 w-full rounded-md border border-input bg-transparent p-2 font-mono text-xs"
               placeholder="Penetration-test the target {URL}. Fingerprint: {FINGERPRINT}"
               value={goalTemplate}
               onChange={(e) => setGoalTemplate(e.target.value)}
             />
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-muted-foreground text-xs">
               <code className="rounded bg-muted px-1">{"{URL}"}</code> is replaced with the target address,
               <code className="rounded bg-muted px-1">{"{FINGERPRINT}"}</code> is replaced with the fingerprint result
             </p>
@@ -112,9 +144,11 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
 
           {result && (
             <div
-              className={"rounded-md border p-2.5 text-sm " + (result.includes("\u2705")
-                ? "border-green-500/40 bg-green-500/10 text-green-600"
-                : "border-red-500/40 bg-red-500/10 text-red-500")}
+              className={`rounded-md border p-2.5 text-sm${
+                result.includes("\u2705")
+                  ? "border-green-500/40 bg-green-500/10 text-green-600"
+                  : "border-red-500/40 bg-red-500/10 text-red-500"
+              }`}
             >
               {result}
               {createdIds.length > 0 && (
@@ -128,7 +162,16 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
                       #{id}
                     </Link>
                   ))}
-                  <Button size="sm" variant="outline" className="ml-auto h-7" onClick={() => { setOpen(false); setCreatedIds([]); setResult(""); }}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="ml-auto h-7"
+                    onClick={() => {
+                      setOpen(false);
+                      setCreatedIds([]);
+                      setResult("");
+                    }}
+                  >
                     Close
                   </Button>
                 </div>
@@ -140,7 +183,7 @@ export function BatchCreateSheet({ onCreated }: { onCreated: () => void }) {
             type="button"
             onClick={submit}
             disabled={busy || urlCount === 0}
-            className="flex h-10 w-full items-center justify-center gap-2 rounded-md bg-primary text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-md bg-primary font-medium text-primary-foreground text-sm transition-colors hover:bg-primary/90 disabled:opacity-40"
           >
             {busy ? (
               <>

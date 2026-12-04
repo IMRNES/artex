@@ -18,10 +18,14 @@ import (
 // take over the page, and what to do at a CAPTCHA.
 const sharedBrowserToolNote = "\nThis browser is shared with the human operator, who watches it live and can take over. " +
 	"At a CAPTCHA, a \"verify you are human\" page, an email/SMS code or a 2FA prompt: do not try to solve or bypass it; " +
-	"call ask_operator (attach a screenshot) and the operator completes it in this same browser, then continue after their reply."
+	"call ask_operator (attach a screenshot) and the operator completes it in this same browser, then continue after their reply. " +
+	"A session must exist before you navigate: call session_create with a stable session_id and reuse_if_exists, then navigate with require_existing."
 
 // isSharedBrowserMCP reports whether an MCP row is the browser MCP the shared
-// browser takes over: the seeded "browser" server running Playwright MCP.
+// browser takes over: the seeded "browser" server running Playwright MCP over
+// stdio. The gomoufox sidecar is an http row and is deliberately not matched
+// here: it drives its own Camoufox build, so there is no Chromium CDP endpoint to
+// point it at, and rewriting its args would break it.
 func isSharedBrowserMCP(m *db.MCPServer) bool {
 	if m == nil || m.Name != browserMCPName || m.Transport != "stdio" {
 		return false

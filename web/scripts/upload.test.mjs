@@ -39,7 +39,7 @@ function setup(mock = false) {
         }
         return loaded[name];
       }
-      throw new Error("Unexpected import: " + name);
+      throw new Error(`Unexpected import: ${name}`);
     },
     FormData: class {
       fields = [];
@@ -60,24 +60,24 @@ function setup(mock = false) {
 }
 
 for (const scope of ["task", "session", "staging"]) {
-  test(scope + ": rejects oversized single and combined files before FormData or fetch", async () => {
+  test(`${scope}: rejects oversized single and combined files before FormData or fetch`, async () => {
     const s = setup();
     for (const sizes of [[512 * MiB + 1], [256 * MiB, 256 * MiB + 1]]) {
-      const files = sizes.map((size, i) => ({ name: i + ".apk", size }));
+      const files = sizes.map((size, i) => ({ name: `${i}.apk`, size }));
       await assert.rejects(s.api.chatUpload(scope, "42", files), /512 MiB.*combined size/);
     }
     assert.equal(s.forms.length, 0);
     assert.equal(s.requests.length, 0);
   });
 
-  test(scope + ": accepts ordinary files and exactly 512 MiB, including combined files", async () => {
+  test(`${scope}: accepts ordinary files and exactly 512 MiB, including combined files`, async () => {
     for (const sizes of [[129 * MiB], [512 * MiB], [256 * MiB, 256 * MiB]]) {
       const s = setup();
-      const files = sizes.map((size, i) => ({ name: i + ".apk", size }));
+      const files = sizes.map((size, i) => ({ name: `${i}.apk`, size }));
       const result = await s.api.chatUpload(scope, "42", files);
       assert.equal(result.attachments.length, 0);
       assert.equal(s.requests.length, 1);
-      assert.equal(s.requests[0].url, "/api/chat/upload?scope=" + scope + "&id=42");
+      assert.equal(s.requests[0].url, `/api/chat/upload?scope=${scope}&id=42`);
       assert.equal(s.requests[0].init.method, "POST");
       assert.equal(s.requests[0].init.body, s.forms[0]);
       assert.deepEqual(

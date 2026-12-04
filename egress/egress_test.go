@@ -190,7 +190,7 @@ func TestBotCheckpointStopsRetries(t *testing.T) {
 								if resp != nil || !errors.As(err, &checkpoint) || checkpoint.Provider != tc.provider {
 									t.Fatalf("response=%v error=%v; want %s checkpoint error", resp, err, tc.provider)
 								}
-								for _, hint := range []string{"non-retryable", "stop raw HTTP retries", "playwright-cli", "Playwright MCP"} {
+								for _, hint := range []string{"non-retryable", "stop raw HTTP retries", "mcp__browser__", "gomoufox-browser"} {
 									if !strings.Contains(err.Error(), hint) {
 										t.Errorf("error %q missing guidance %q", err, hint)
 									}

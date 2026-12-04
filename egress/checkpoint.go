@@ -17,7 +17,7 @@ type BotCheckpoint struct {
 }
 
 func (c BotCheckpoint) Error() string {
-	return fmt.Sprintf("egress: non-retryable %s JS bot-mitigation checkpoint (%s); stop raw HTTP retries and use browser tooling (playwright-cli / Playwright MCP)", c.Provider, c.Reason)
+	return fmt.Sprintf("egress: non-retryable %s JS bot-mitigation checkpoint (%s); stop raw HTTP retries and use the browser tooling (mcp__browser__*, see the gomoufox-browser skill)", c.Provider, c.Reason)
 }
 
 // DetectBotCheckpoint recognizes explicit mitigation headers or Vercel HTML

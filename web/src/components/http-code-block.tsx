@@ -177,7 +177,7 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
         aria-multiline="true"
         aria-readonly="true"
         tabIndex={0}
-        className="max-h-[calc(100vh-15rem)] min-w-0 overflow-auto bg-background py-3 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="max-h-[calc(100vh-15rem)] min-w-0 overflow-auto bg-background py-3 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         onKeyDown={(event) => {
           if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "a") return;
           event.preventDefault();
@@ -189,22 +189,24 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
           selection.addRange(range);
         }}
       >
-        {lines.map((line, index) => (
-          <div
-            key={`${index}-${line}`}
-            data-line={index + 1}
-            className="grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-muted/20 before:px-1 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
-          >
-            <code
-              className={cn(
-                "min-h-[1lh] min-w-0 pr-16 pl-1.5 [tab-size:4]",
-                wrapLines ? "break-words whitespace-pre-wrap" : "whitespace-pre",
-              )}
+        {lines
+          .map((line, index) => ({ line, lineNumber: index + 1, rawIndex: index }))
+          .map(({ line, lineNumber, rawIndex }) => (
+            <div
+              key={`${lineNumber}-${line}`}
+              data-line={lineNumber}
+              className="grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-muted/20 before:px-1 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
             >
-              {renderLine(line, index)}
-            </code>
-          </div>
-        ))}
+              <code
+                className={cn(
+                  "min-h-[1lh] min-w-0 pr-16 pl-1.5 [tab-size:4]",
+                  wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre",
+                )}
+              >
+                {renderLine(line, rawIndex)}
+              </code>
+            </div>
+          ))}
       </div>
     </div>
   );

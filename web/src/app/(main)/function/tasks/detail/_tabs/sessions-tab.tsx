@@ -310,13 +310,10 @@ function SessionItem({
   controlling?: boolean;
   deleted?: boolean;
 }) {
-  const icon = deleted ? (
-    <Trash2Icon className="size-3.5 text-destructive" />
-  ) : s.role === "worker" ? (
-    statusIcon(s.status)
-  ) : s.live ? (
-    <Loader2Icon className="size-3.5 animate-spin text-blue-500" />
-  ) : null;
+  let icon: React.ReactNode = <span className="size-3.5 shrink-0" />;
+  if (deleted) icon = <Trash2Icon className="size-3.5 text-destructive" />;
+  else if (s.role === "worker") icon = statusIcon(s.status);
+  else if (s.live) icon = <Loader2Icon className="size-3.5 animate-spin text-blue-500" />;
 
   const cancellable =
     s.role === "worker" &&
@@ -336,9 +333,9 @@ function SessionItem({
         onClick={onClick}
         className="flex min-w-0 flex-1 items-center gap-1 px-2 py-1.5 text-left text-sm"
       >
-        {icon ?? <span className="size-3.5 shrink-0" />}
+        {icon}
         {s.intent_id && (
-          <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+          <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
             #{s.intent_id}
           </span>
         )}
@@ -348,7 +345,7 @@ function SessionItem({
           </Badge>
         )}
         <span
-          className={cn("min-w-0 flex-1 truncate text-sm font-medium", deleted && "text-muted-foreground line-through")}
+          className={cn("min-w-0 flex-1 truncate font-medium text-sm", deleted && "text-muted-foreground line-through")}
         >
           {displayTitle}
         </span>
@@ -359,12 +356,12 @@ function SessionItem({
         )}
         {hasPending && <ShieldAlertIcon className="size-3.5 shrink-0 text-amber-500" />}
         {!active && unread ? (
-          <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-blue-500/15 px-1 text-[10px] font-medium tabular-nums text-blue-600 dark:text-blue-400">
+          <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-blue-500/15 px-1 font-medium text-[10px] text-blue-600 tabular-nums dark:text-blue-400">
             {unread > 99 ? "99+" : unread}
           </span>
         ) : null}
         {s.live && (
-          <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+          <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 font-medium text-[10px] text-blue-600 dark:text-blue-400">
             <span className="size-1 animate-pulse rounded-full bg-blue-500" />
             {t("Live")}
           </span>
@@ -418,11 +415,11 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
           {displayAssets.map((asset) => (
             <div key={`${asset.intent_id}-${asset.asset_id}`} className="min-w-0">
               <div className="break-all font-mono text-xs">{asset.label.trim() || `#${asset.asset_id}`}</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">
+              <div className="mt-0.5 text-muted-foreground text-xs">
                 {taskAssetTypeLabel(asset.type)} · {taskAssetSourceLabel(asset.source)}
                 {asset.inherited ? ` · ${t("from source task #{id}", { id: asset.source_task_id ?? "" })}` : ""}
               </div>
-              <div className="mt-0.5 [overflow-wrap:anywhere] text-xs">{asset.source_summary}</div>
+              <div className="mt-0.5 text-xs [overflow-wrap:anywhere]">{asset.source_summary}</div>
             </div>
           ))}
         </div>
@@ -1086,13 +1083,13 @@ export function SessionsTab({
   };
 
   const active = sessions.find((s) => s.id === activeId) ?? MAIN_SESSION;
-  const side = useSideQuestions(
-    active.role === "mainagent"
-      ? `/api/tasks/${taskId}/chat`
-      : active.role === "worker" && !active.inherited && active.intent_id
-        ? `/api/tasks/${taskId}/intents/${active.intent_id}`
-        : null,
-  );
+  let sideQuestionPath: string | null = null;
+  if (active.role === "mainagent") {
+    sideQuestionPath = `/api/tasks/${taskId}/chat`;
+  } else if (active.role === "worker" && !active.inherited && active.intent_id) {
+    sideQuestionPath = `/api/tasks/${taskId}/intents/${active.intent_id}`;
+  }
+  const side = useSideQuestions(sideQuestionPath);
   const isMain = active.role === "mainagent";
   const isPlanner = active.role === "planner";
   const isSystem = active.role === "system";
@@ -1404,7 +1401,7 @@ export function SessionsTab({
                 onClick={() => dispatch({ type: "sessionListToggled" })}
                 aria-expanded={listOpen}
                 aria-controls="session-list-panel"
-                className="flex min-w-0 flex-1 items-center gap-1 text-left text-xs font-medium text-muted-foreground lg:pointer-events-none"
+                className="flex min-w-0 flex-1 items-center gap-1 text-left font-medium text-muted-foreground text-xs lg:pointer-events-none"
               >
                 <ChevronDownIcon
                   className={cn("size-3.5 shrink-0 transition-transform lg:hidden", !listOpen && "-rotate-90")}
@@ -1416,7 +1413,7 @@ export function SessionsTab({
                       · {activeDisplayTitle}
                     </span>
                     {hiddenUnread > 0 && (
-                      <span className="inline-flex min-w-4 shrink-0 items-center justify-center rounded-full bg-blue-500/15 px-1 text-[10px] font-medium tabular-nums text-blue-600 lg:hidden dark:text-blue-400">
+                      <span className="inline-flex min-w-4 shrink-0 items-center justify-center rounded-full bg-blue-500/15 px-1 font-medium text-[10px] text-blue-600 tabular-nums lg:hidden dark:text-blue-400">
                         {hiddenUnread > 99 ? "99+" : hiddenUnread}
                       </span>
                     )}
@@ -1452,7 +1449,7 @@ export function SessionsTab({
             {taskTokens && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                  <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-muted-foreground text-xs">
                     <span>{t("Task total")}</span>
                     <span>·</span>
                     <TokenMetrics
@@ -1477,7 +1474,7 @@ export function SessionsTab({
             id="session-list-panel"
             type="auto"
             className={cn(
-              "min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!",
+              "[&_[data-slot=scroll-area-viewport]>div]:block! min-h-0 flex-1",
               !listOpen && "max-lg:hidden",
             )}
           >
@@ -1488,7 +1485,7 @@ export function SessionsTab({
                 const Meta = roleMeta[role];
                 return (
                   <div key={role} className="flex flex-col gap-0.5">
-                    <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
+                    <div className="flex items-center gap-1.5 px-2 py-1 font-medium text-muted-foreground text-xs">
                       <Meta.icon className="size-3.5" />
                       {Meta.label}
                       {role === "mainagent" && (
@@ -1537,7 +1534,7 @@ export function SessionsTab({
                         type="button"
                         onClick={loadOlderIntents}
                         disabled={loadingOlderIntents}
-                        className="mt-0.5 flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent/50"
+                        className="mt-0.5 flex items-center justify-center gap-1 rounded-md px-2 py-1 text-muted-foreground text-xs hover:bg-accent/50"
                       >
                         {loadingOlderIntents ? (
                           <Loader2Icon className="size-3.5 animate-spin" />
@@ -1551,7 +1548,7 @@ export function SessionsTab({
                 );
               })}
               {mainLoaded && !workerSessions.length && (
-                <div className="px-2 py-1 text-xs text-muted-foreground">{t("No running worker sessions.")}</div>
+                <div className="px-2 py-1 text-muted-foreground text-xs">{t("No running worker sessions.")}</div>
               )}
             </div>
           </ScrollArea>
@@ -1566,7 +1563,7 @@ export function SessionsTab({
               : activeDisplayTitle
           }
         >
-          <div className="flex min-h-0 flex-1 min-w-0 flex-col overflow-hidden rounded-lg border bg-card">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 sm:px-4 sm:py-2.5">
               {(() => {
                 const isWorker = active.role === "worker";
@@ -1574,7 +1571,7 @@ export function SessionsTab({
                 // Worker: the intent moved into the transcript as a message, so the
                 // header shows a stable generic label (intent JSON stays on hover).
                 const title = isWorker ? t("Worker execution session") : active.title;
-                const titleEl = <span className="min-w-0 truncate text-sm font-medium">{title}</span>;
+                const titleEl = <span className="min-w-0 truncate font-medium text-sm">{title}</span>;
                 return meta?.json ? (
                   <Tooltip>
                     <TooltipTrigger asChild>{titleEl}</TooltipTrigger>
@@ -1618,7 +1615,7 @@ export function SessionsTab({
                 </Badge>
               )}
               {active.live && (
-                <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 font-medium text-[10px] text-blue-600 dark:text-blue-400">
                   <span className="size-1 animate-pulse rounded-full bg-blue-500" />
                   {t("Live")}
                 </span>
@@ -1628,7 +1625,7 @@ export function SessionsTab({
                   ↑ {t("Earlier history")}
                 </span>
               )}
-              <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground max-sm:w-full max-sm:flex-wrap">
+              <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-muted-foreground text-xs max-sm:w-full max-sm:flex-wrap">
                 {tokenTotal.any && (
                   <Tooltip>
                     {/* Mobile uses short labels (In/Cache/Out): long labels wrap this row onto two lines, further squeezing the transcript. */}
@@ -1673,7 +1670,7 @@ export function SessionsTab({
               const dm = active.role === "worker" ? sessionMeta.get(active.id) : undefined;
               if (!dm?.deleted) return null;
               return (
-                <div className="flex items-start gap-2 border-b border-destructive/30 bg-destructive/5 px-4 py-2.5 text-xs">
+                <div className="flex items-start gap-2 border-destructive/30 border-b bg-destructive/5 px-4 py-2.5 text-xs">
                   <Trash2Icon className="mt-0.5 size-3.5 shrink-0 text-destructive" />
                   <div className="min-w-0">
                     <span className="font-medium text-destructive">{t("This intent was deleted by the user")}</span>
@@ -1706,21 +1703,22 @@ export function SessionsTab({
             to block so wide/unbreakable steps (long commands, code, URLs) can't blow
             out the width and defeat the truncation below — the transcript wraps to
             the panel instead of overflowing horizontally. */}
-            <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
+            <ScrollArea type="auto" className="[&_[data-slot=scroll-area-viewport]>div]:block! min-h-0 min-w-0 flex-1">
               <div className="min-w-0 max-w-full p-4" ref={contentRef}>
                 {activeState?.loadingMore && (
-                  <div className="flex items-center justify-center gap-2 pb-2 text-xs text-muted-foreground">
+                  <div className="flex items-center justify-center gap-2 pb-2 text-muted-foreground text-xs">
                     <Loader2Icon className="size-3.5 animate-spin" />
                     {t("Loading earlier history…")}
                   </div>
                 )}
                 {showLoader ? (
-                  <div className="flex items-center gap-2 pl-9 text-xs text-muted-foreground">
+                  <div className="flex items-center gap-2 pl-9 text-muted-foreground text-xs">
                     <Loader2Icon className="size-3.5 animate-spin" />
                     {t("Loading activity stream…")}
                   </div>
-                ) : activeState?.error ? (
-                  <div className="flex items-center gap-2 pl-9 text-xs text-red-500">
+                ) : null}
+                {!(activeState?.loading && !activity.length) && activeState?.error && (
+                  <div className="flex items-center gap-2 pl-9 text-red-500 text-xs">
                     <CircleXIcon className="size-3.5" />
                     {t("Failed to load: {error}", { error: activeState.error })}
                     <Button
@@ -1732,16 +1730,18 @@ export function SessionsTab({
                       {t("Retry")}
                     </Button>
                   </div>
-                ) : activity.length ? (
+                )}
+                {!(activeState?.loading && !activity.length) && !activeState?.error && activity.length > 0 && (
                   <Transcript
                     activity={activity}
                     live={active.live}
                     taskId={taskId}
                     chat={isMain}
-                    focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
+                    focusedSeq={approvalFocus.state?.source?.seq}
                   />
-                ) : (
-                  <div className="pl-9 text-xs text-muted-foreground">
+                )}
+                {!(activeState?.loading && !activity.length) && !activeState?.error && !activity.length && (
+                  <div className="pl-9 text-muted-foreground text-xs">
                     {isMain
                       ? t(
                           "No conversation yet. Message the main agent below to steer exploration or step into the flow.",
@@ -1847,103 +1847,111 @@ export function SessionsTab({
                   </InputGroupAddon>
                 </InputGroup>
               </div>
-            ) : active.role === "worker" &&
+            ) : null}
+            {!isMain &&
+              active.role === "worker" &&
               !active.inherited &&
-              (active.status === "running" || active.status === "paused") ? (
-              <div className="border-t p-3">
-                <InputGroup className="min-h-9 has-disabled:opacity-100">
-                  <MentionTextarea
-                    inputGroup
-                    rows={1}
-                    aria-label={t("Message Worker #{id}", { id: active.intent_id ?? "" })}
-                    placeholder={t("Message Worker #{id}; @ to reference records and adjust execution direction…", {
-                      id: active.intent_id ?? "",
-                    })}
-                    value={workerMessage}
-                    onValueChange={(value) => dispatch({ type: "workerMessageChanged", message: value })}
-                    onKeyDown={(event) => {
-                      if (!shouldSubmitOnKey(event, sendMode)) return;
-                      event.preventDefault();
-                      sendWorkerChat();
-                    }}
-                    disabled={workerMessageSending}
-                    aria-invalid={workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS}
-                    className="max-h-36 min-h-9 overflow-y-auto"
-                  />
-                  <InputGroupAddon align="block-end">
-                    <span
-                      className={cn(
-                        "px-1 text-[10px] tabular-nums text-muted-foreground",
-                        workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS && "text-destructive",
-                      )}
-                    >
-                      {workerMessageCharCount(workerMessage)}/{MAX_WORKER_MESSAGE_CHARS}
-                    </span>
-                    {active.status === "running" && isBtwCommand(workerMessage) && (
-                      <InputGroupButton size="icon-xs" onClick={sendWorkerChat} aria-label={t("Send side question")}>
-                        <ArrowUpIcon />
-                      </InputGroupButton>
-                    )}
-                    {active.status === "running" ? (
-                      <InputGroupButton
-                        className="ml-auto"
-                        size="icon-xs"
-                        variant="destructive"
-                        onClick={() => void controlWorker(active, "pause")}
-                        disabled={controllingIntent === active.intent_id}
-                        title={t("Pause current worker")}
-                        aria-label={t("Pause current worker")}
-                      >
-                        {controllingIntent === active.intent_id ? (
-                          <Loader2Icon className="animate-spin" />
-                        ) : (
-                          <SquareIcon />
+              (active.status === "running" || active.status === "paused") && (
+                <div className="border-t p-3">
+                  <InputGroup className="min-h-9 has-disabled:opacity-100">
+                    <MentionTextarea
+                      inputGroup
+                      rows={1}
+                      aria-label={t("Message Worker #{id}", { id: active.intent_id ?? "" })}
+                      placeholder={t("Message Worker #{id}; @ to reference records and adjust execution direction…", {
+                        id: active.intent_id ?? "",
+                      })}
+                      value={workerMessage}
+                      onValueChange={(value) => dispatch({ type: "workerMessageChanged", message: value })}
+                      onKeyDown={(event) => {
+                        if (!shouldSubmitOnKey(event, sendMode)) return;
+                        event.preventDefault();
+                        sendWorkerChat();
+                      }}
+                      disabled={workerMessageSending}
+                      aria-invalid={workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS}
+                      className="max-h-36 min-h-9 overflow-y-auto"
+                    />
+                    <InputGroupAddon align="block-end">
+                      <span
+                        className={cn(
+                          "px-1 text-[10px] text-muted-foreground tabular-nums",
+                          workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS && "text-destructive",
                         )}
-                      </InputGroupButton>
-                    ) : (
-                      <>
+                      >
+                        {workerMessageCharCount(workerMessage)}/{MAX_WORKER_MESSAGE_CHARS}
+                      </span>
+                      {active.status === "running" && isBtwCommand(workerMessage) && (
+                        <InputGroupButton size="icon-xs" onClick={sendWorkerChat} aria-label={t("Send side question")}>
+                          <ArrowUpIcon />
+                        </InputGroupButton>
+                      )}
+                      {active.status === "running" ? (
                         <InputGroupButton
                           className="ml-auto"
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => void controlWorker(active, "resume")}
-                          disabled={controllingIntent === active.intent_id || workerMessageSending}
-                          title={t("Continue execution directly without sending a message")}
-                          aria-label={t("Continue execution directly")}
+                          size="icon-xs"
+                          variant="destructive"
+                          onClick={() => void controlWorker(active, "pause")}
+                          disabled={controllingIntent === active.intent_id}
+                          title={t("Pause current worker")}
+                          aria-label={t("Pause current worker")}
                         >
                           {controllingIntent === active.intent_id ? (
                             <Loader2Icon className="animate-spin" />
                           ) : (
-                            t("Continue directly")
+                            <SquareIcon />
                           )}
                         </InputGroupButton>
-                        <InputGroupButton
-                          size="icon-xs"
-                          variant="default"
-                          onClick={sendWorkerChat}
-                          disabled={
-                            workerMessageSending ||
-                            !workerMessage.trim() ||
-                            workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS
-                          }
-                          title={t("Send message")}
-                          aria-label={t("Send message")}
-                        >
-                          {workerMessageSending ? <Spinner /> : <ArrowUpIcon />}
-                        </InputGroupButton>
-                      </>
-                    )}
-                  </InputGroupAddon>
-                </InputGroup>
-              </div>
-            ) : (
-              <div className="flex items-center border-t px-4 py-2">
-                <TodoPopover
-                  seq={latestTodoSeq}
-                  fetchDetail={(seq) => api.activityDetail(seq, taskId).then((r) => r.detail ?? "")}
-                />
-              </div>
-            )}
+                      ) : (
+                        <>
+                          <InputGroupButton
+                            className="ml-auto"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => void controlWorker(active, "resume")}
+                            disabled={controllingIntent === active.intent_id || workerMessageSending}
+                            title={t("Continue execution directly without sending a message")}
+                            aria-label={t("Continue execution directly")}
+                          >
+                            {controllingIntent === active.intent_id ? (
+                              <Loader2Icon className="animate-spin" />
+                            ) : (
+                              t("Continue directly")
+                            )}
+                          </InputGroupButton>
+                          <InputGroupButton
+                            size="icon-xs"
+                            variant="default"
+                            onClick={sendWorkerChat}
+                            disabled={
+                              workerMessageSending ||
+                              !workerMessage.trim() ||
+                              workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS
+                            }
+                            title={t("Send message")}
+                            aria-label={t("Send message")}
+                          >
+                            {workerMessageSending ? <Spinner /> : <ArrowUpIcon />}
+                          </InputGroupButton>
+                        </>
+                      )}
+                    </InputGroupAddon>
+                  </InputGroup>
+                </div>
+              )}
+            {!isMain &&
+              !(
+                active.role === "worker" &&
+                !active.inherited &&
+                (active.status === "running" || active.status === "paused")
+              ) && (
+                <div className="flex items-center border-t px-4 py-2">
+                  <TodoPopover
+                    seq={latestTodoSeq}
+                    fetchDetail={(seq) => api.activityDetail(seq, taskId).then((r) => r.detail ?? "")}
+                  />
+                </div>
+              )}
           </div>
         </SideQuestionWorkspace>
         <AlertDialog
@@ -1957,7 +1965,7 @@ export function SessionsTab({
           <AlertDialogContent className="max-w-[min(32rem,calc(100vw-2rem))]">
             <AlertDialogHeader>
               <AlertDialogTitle>{t("Delete Worker #{id}?", { id: cancelIntent?.intent_id ?? "" })}</AlertDialogTitle>
-              <AlertDialogDescription className="break-words whitespace-normal">
+              <AlertDialogDescription className="whitespace-normal break-words">
                 {deleteMode === "hard"
                   ? boldMarkup(
                       t(
@@ -1982,7 +1990,7 @@ export function SessionsTab({
                   )}
                 >
                   <div className="font-medium">{t("Soft delete")}</div>
-                  <div className="text-xs text-muted-foreground">{t("Data kept, traceable")}</div>
+                  <div className="text-muted-foreground text-xs">{t("Data kept, traceable")}</div>
                 </button>
                 <button
                   type="button"
@@ -1993,11 +2001,11 @@ export function SessionsTab({
                   )}
                 >
                   <div className="font-medium">{t("Hard delete")}</div>
-                  <div className="text-xs text-muted-foreground">{t("Cascade removal, irreversible")}</div>
+                  <div className="text-muted-foreground text-xs">{t("Cascade removal, irreversible")}</div>
                 </button>
               </div>
               <div className="grid gap-2">
-                <label htmlFor="cancel-reason" className="text-sm font-medium">
+                <label htmlFor="cancel-reason" className="font-medium text-sm">
                   {t("Deletion reason (required)")}
                 </label>
                 <Textarea
@@ -2033,7 +2041,7 @@ export function SessionsTab({
           <AlertDialogContent className="max-w-[min(32rem,calc(100vw-2rem))]">
             <AlertDialogHeader>
               <AlertDialogTitle>{t("Start a new session?")}</AlertDialogTitle>
-              <AlertDialogDescription className="break-words whitespace-normal">
+              <AlertDialogDescription className="whitespace-normal break-words">
                 {t(
                   "The current session will be archived (you can switch back anytime) and the main agent continues with a clean context. The task's graph, assets, and goals are unaffected.",
                 )}

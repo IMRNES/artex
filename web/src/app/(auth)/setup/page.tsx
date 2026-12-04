@@ -80,7 +80,7 @@ export default function SetupPage() {
       <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
         <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
           <div className="space-y-4 text-center">
-            <h2 className="text-2xl font-medium tracking-tight">
+            <h2 className="font-medium text-2xl tracking-tight">
               {unavailable ? t("Cannot confirm initialization state") : t("Set initial password")}
             </h2>
             <p className="mx-auto max-w-xl text-muted-foreground">
@@ -95,7 +95,7 @@ export default function SetupPage() {
           </div>
           {unavailable ? (
             <div className="flex flex-col gap-4">
-              {error && <p className="text-center text-sm text-destructive">{error}</p>}
+              {error && <p className="text-center text-destructive text-sm">{error}</p>}
               <Button type="button" className="w-full" onClick={() => window.location.reload()}>
                 {t("Retry")}
               </Button>
@@ -135,7 +135,7 @@ export default function SetupPage() {
                   autoComplete="new-password"
                 />
               </div>
-              {error && <p className="text-sm text-destructive">{error}</p>}
+              {error && <p className="text-destructive text-sm">{error}</p>}
               <Button
                 type="submit"
                 className="w-full"
@@ -143,7 +143,7 @@ export default function SetupPage() {
               >
                 {loading ? t("Saving...") : t("Set password and sign in")}
               </Button>
-              <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              <p className="rounded-md border bg-muted/40 px-3 py-2 text-muted-foreground text-xs">
                 {t(
                   "Traffic capture is off by default. Enable it in System settings after setup if you need provable HTTP findings — captured traffic is required for findings to prove goals.",
                 )}

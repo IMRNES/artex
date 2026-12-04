@@ -10,12 +10,11 @@ import React from "react";
 
 import { FolderDownIcon, RefreshCw, ScrollTextIcon, SettingsIcon, TrashIcon } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { apiFetch } from "@/lib/api-fetch";
-
-const btn =
-  "flex items-center gap-1 rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-[12px] text-zinc-200 hover:bg-zinc-700 disabled:opacity-40";
-const field =
-  "rounded border border-zinc-700 bg-zinc-800 px-2 py-1 font-mono text-[12px] text-zinc-200 outline-none focus:border-blue-500";
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await apiFetch(path, init);
@@ -31,16 +30,16 @@ function post<T>(path: string, body: unknown): Promise<T> {
 }
 
 function Toolbar({ children }: { children: React.ReactNode }) {
-  return <div className="flex flex-wrap items-center gap-1 border-zinc-800 border-b px-2 py-1">{children}</div>;
+  return <div className="flex flex-wrap items-center gap-2 border-border border-b px-4 py-3">{children}</div>;
 }
 
 function Note({ text }: { text: string }) {
   if (!text) return null;
-  return <div className="px-2 py-1 text-[11px] text-amber-400">{text}</div>;
+  return <div className="px-2 py-1 text-[11px] text-amber-700 dark:text-amber-400">{text}</div>;
 }
 
 function Empty({ text }: { text: string }) {
-  return <div className="py-6 text-center text-[12px] text-zinc-500">{text}</div>;
+  return <div className="py-6 text-center text-[12px] text-muted-foreground">{text}</div>;
 }
 
 // ── Library ───────────────────────────────────────────────────────────────
@@ -125,53 +124,61 @@ export function ClassicLibrary({ agentId }: { agentId: string }) {
   };
 
   return (
-    <div className="flex h-full flex-col text-[12px]">
+    <div className="flex min-h-96 flex-col text-sm">
       <Toolbar>
-        <ScrollTextIcon className="size-3.5 text-emerald-400" />
-        <span className="font-semibold text-zinc-300">Library</span>
-        <span className="text-[11px] text-zinc-500">files the beacon sent back, stored on the server</span>
-        <button type="button" className={`${btn} ml-auto`} onClick={() => void load()}>
+        <ScrollTextIcon className="size-3.5 text-emerald-700 dark:text-emerald-400" />
+        <span className="font-semibold text-foreground">Library</span>
+        <span className="text-[11px] text-muted-foreground">files the beacon sent back, stored on the server</span>
+        <Button variant="outline" size="sm" type="button" className="ml-auto" onClick={() => void load()}>
           <RefreshCw className="size-3" /> Reload
-        </button>
+        </Button>
       </Toolbar>
       <Note text={note} />
-      <div className="flex min-h-0 flex-1">
-        <div className="w-64 shrink-0 overflow-auto border-zinc-800 border-r">
+      <div className="flex min-h-80 flex-1 flex-col sm:flex-row">
+        <div className="max-h-64 shrink-0 overflow-auto border-border border-b sm:max-h-none sm:w-64 sm:border-r sm:border-b-0">
           {files.length === 0 && <Empty text="Empty — run `upload <path>` on the beacon" />}
           {files.map((f) => (
-            <button
+            <Button
+              variant="ghost"
               type="button"
               key={f.path}
-              className={`flex w-full items-center gap-2 px-2 py-1 text-left hover:bg-zinc-800/60 ${
-                sel?.path === f.path ? "bg-blue-900/30" : ""
+              className={`flex h-auto w-full justify-start gap-2 rounded-none px-3 py-2 text-left hover:bg-muted/60 ${
+                sel?.path === f.path ? "bg-accent" : ""
               }`}
               onClick={() => void open(f)}
             >
               <span className="min-w-0 flex-1 truncate font-mono">{f.name}</span>
-              <span className="text-[10px] text-zinc-500">{f.size}</span>
-            </button>
+              <span className="text-[10px] text-muted-foreground">{f.size}</span>
+            </Button>
           ))}
         </div>
         <div className="flex min-w-0 flex-1 flex-col">
           {sel ? (
             <>
               <Toolbar>
-                <span className="truncate font-mono text-[11px] text-zinc-400">{sel.name}</span>
-                <button type="button" className={`${btn} ml-auto`} onClick={() => void download(sel)}>
+                <span className="truncate font-mono text-[11px] text-muted-foreground">{sel.name}</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  className="ml-auto"
+                  onClick={() => void download(sel)}
+                >
                   <FolderDownIcon className="size-3" /> Download
-                </button>
+                </Button>
                 {sel.is_text && (
-                  <button type="button" className={btn} onClick={() => void save()}>
+                  <Button type="button" onClick={() => void save()}>
                     Save
-                  </button>
+                  </Button>
                 )}
-                <button type="button" className={btn} onClick={() => void remove(sel)}>
+                <Button variant="outline" size="sm" type="button" onClick={() => void remove(sel)}>
                   <TrashIcon className="size-3" />
-                </button>
+                  <span className="sr-only">Delete file</span>
+                </Button>
               </Toolbar>
               {sel.is_text ? (
-                <textarea
-                  className="min-h-0 flex-1 resize-none bg-transparent px-2 py-1 font-mono text-[12px] text-zinc-200 outline-none"
+                <Textarea
+                  className="min-h-64 flex-1 resize-none rounded-none border-0 bg-transparent p-4 font-mono text-sm shadow-none focus-visible:ring-inset"
                   value={text}
                   onChange={(e) => setText(e.target.value)}
                 />
@@ -221,19 +228,26 @@ export function ClassicReport({ agentId }: { agentId: string }) {
   };
 
   return (
-    <div className="flex h-full flex-col text-[12px]">
+    <div className="flex min-h-96 flex-col text-sm">
       <Toolbar>
-        <ScrollTextIcon className="size-3.5 text-blue-400" />
-        <span className="font-semibold text-zinc-300">Operation report</span>
-        {at && <span className="text-[11px] text-zinc-500">generated {at}</span>}
-        <button type="button" className={`${btn} ml-auto`} onClick={() => void load()} disabled={busy}>
+        <ScrollTextIcon className="size-3.5 text-primary" />
+        <span className="font-semibold text-foreground">Operation report</span>
+        {at && <span className="text-[11px] text-muted-foreground">generated {at}</span>}
+        <Button
+          variant="outline"
+          size="sm"
+          type="button"
+          className="ml-auto"
+          onClick={() => void load()}
+          disabled={busy}
+        >
           <RefreshCw className={`size-3 ${busy ? "animate-spin" : ""}`} /> Regenerate
-        </button>
-        <button type="button" className={btn} onClick={download} disabled={!md}>
+        </Button>
+        <Button variant="outline" size="sm" type="button" onClick={download} disabled={!md}>
           <FolderDownIcon className="size-3" /> Download
-        </button>
+        </Button>
       </Toolbar>
-      <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap px-3 py-2 font-mono text-[12px] text-zinc-300">
+      <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap px-3 py-2 font-mono text-[12px] text-foreground">
         {md || "(generating…)"}
       </pre>
     </div>
@@ -263,31 +277,35 @@ export function ClassicSettings({ onSaved }: { onSaved: () => void }) {
   };
 
   return (
-    <div className="flex h-full flex-col gap-3 p-3 text-[12px]">
-      <div className="flex items-center gap-1 font-semibold text-zinc-300">
+    <div className="flex max-w-2xl flex-col gap-4 p-4 text-sm">
+      <div className="flex items-center gap-1 font-semibold text-foreground">
         <SettingsIcon className="size-3.5" /> goc2 teamserver
       </div>
-      <div className="text-[11px] text-zinc-400">
+      <div className="text-[11px] text-muted-foreground">
         The address and admin token of the goc2 teamserver the adapter talks to. The token is stored on the server only;
         leave a field blank to keep the current value.
       </div>
-      <input
-        className={`${field} w-full`}
+      <Label htmlFor="c2-settings-url">Teamserver URL</Label>
+      <Input
+        id="c2-settings-url"
+        className="w-full"
         placeholder="goc2 admin URL (blank = keep current)"
         value={url}
         onChange={(e) => setUrl(e.target.value)}
       />
-      <input
-        className={`${field} w-full`}
+      <Label htmlFor="c2-settings-token">Admin token</Label>
+      <Input
+        id="c2-settings-token"
+        className="w-full"
         placeholder="Admin token (blank = keep current)"
         type="password"
         value={token}
         onChange={(e) => setToken(e.target.value)}
       />
       <div>
-        <button type="button" className={btn} onClick={() => void save()}>
+        <Button type="button" onClick={() => void save()}>
           Save and test
-        </button>
+        </Button>
       </div>
       <Note text={msg} />
     </div>

@@ -25,6 +25,11 @@ RUN set -eux; \
 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
 RUN chmod 0755 /usr/local/bin/artex-exec-wrap
+# Curated skills/wordlists (e.g. skills/api-recon/wordlists/api.txt) that the
+# discovery-quality prompts in agent/worker.go and agent/planner.go reference at
+# /app/skills — copied into the image (like the main Dockerfile) because the
+# worker container has no skills mount of its own.
+COPY skills/ /app/skills/
 
 USER 10001:10001
 WORKDIR /workspace

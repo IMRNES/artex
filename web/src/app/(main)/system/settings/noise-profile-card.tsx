@@ -108,7 +108,7 @@ export function NoiseProfileCard() {
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <div className="flex items-center justify-between gap-4">
-          <Label htmlFor="noise-profile" className="text-sm font-normal text-muted-foreground">
+          <Label htmlFor="noise-profile" className="font-normal text-muted-foreground text-sm">
             {t("Profile")}
           </Label>
           <Select
@@ -175,11 +175,12 @@ export function NoiseProfileCard() {
               ))}
             </TableBody>
           </Table>
-        ) : reading.state === "ready" ? (
+        ) : null}
+        {reading.state === "ready" && reading.status.hosts.length === 0 && (
           <p className="text-muted-foreground text-sm">
             {reading.status.profile === "off" ? t("Off counts no request.") : t("No paced request yet.")}
           </p>
-        ) : null}
+        )}
       </CardContent>
     </Card>
   );

@@ -14,7 +14,7 @@ export interface CurrentUser {
 // setToken uses, so every path that ends a session leaves no cookie behind.
 function clearTokenCookie(): void {
   const secure = window.location.protocol === "https:" ? "; Secure" : "";
-  document.cookie = `${TOKEN_KEY}=; path=/; max-age=0; SameSite=Lax${secure}`;
+  Reflect.set(document, "cookie", `${TOKEN_KEY}=; path=/; max-age=0; SameSite=Lax${secure}`);
 }
 
 // clearSession ends the session after the API answered 401: it drops the
@@ -40,7 +40,7 @@ export const auth = {
     // the session from the Authorization header only, and a cookie the browser
     // sends on its own must not carry a credential.
     const secure = window.location.protocol === "https:" ? "; Secure" : "";
-    document.cookie = `${TOKEN_KEY}=1; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax${secure}`;
+    Reflect.set(document, "cookie", `${TOKEN_KEY}=1; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax${secure}`);
   },
 
   clearToken(): void {

@@ -903,7 +903,7 @@ export default function FindingsPage() {
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t("Findings")}</h1>
+          <h1 className="font-semibold text-xl tracking-tight">{t("Findings")}</h1>
           <p className="text-muted-foreground text-sm">{t("Cross-task vulnerability overview")}</p>
         </div>
         <Tabs
@@ -1090,7 +1090,7 @@ export default function FindingsPage() {
           <div className="ml-auto flex items-center gap-3">
             {selectedIds.size > 0 && (
               <div className="flex items-center gap-2">
-                <span className="text-xs text-muted-foreground tabular-nums">
+                <span className="text-muted-foreground text-xs tabular-nums">
                   {t("{count} selected", { count: selectedIds.size })}
                 </span>
                 <Select
@@ -1166,7 +1166,7 @@ export default function FindingsPage() {
               </CardContent>
             </Card>
             <div className="flex min-w-0 flex-col gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-1 text-sm text-muted-foreground">
+              <div className="flex min-w-0 flex-wrap items-center gap-1 text-muted-foreground text-sm">
                 <button
                   type="button"
                   className={cn("hover:text-foreground", assetScope === null && "font-medium text-foreground")}
@@ -1230,11 +1230,12 @@ export default function FindingsPage() {
                         />
                         <div className="flex min-w-0 flex-col gap-1">
                           <CardTitle className="truncate text-sm">
-                            {group.task_id === null
-                              ? t("Unlinked / task deleted")
-                              : group.task_name
-                                ? t("{name} (task #{id})", { name: group.task_name, id: group.task_id })
-                                : t("Task #{id}", { id: group.task_id })}
+                            {(() => {
+                              if (group.task_id === null) return t("Unlinked / task deleted");
+                              if (group.task_name)
+                                return t("{name} (task #{id})", { name: group.task_name, id: group.task_id });
+                              return t("Task #{id}", { id: group.task_id });
+                            })()}
                           </CardTitle>
                           <CardDescription className="truncate" title={group.task_description}>
                             {group.task_description || t("Source task unavailable")}
@@ -1249,11 +1250,11 @@ export default function FindingsPage() {
                           return (
                             <span key={level} className="inline-flex items-center gap-1">
                               <StatusBadge domain="severity" value={level} dot />
-                              <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
+                              <span className="text-muted-foreground text-xs tabular-nums">{count}</span>
                             </span>
                           );
                         })}
-                        <span className="text-xs tabular-nums text-muted-foreground">
+                        <span className="text-muted-foreground text-xs tabular-nums">
                           {formatShortDateTime(group.last_found_at, { seconds: false })}
                         </span>
                         {group.task_id !== null && (
@@ -1298,7 +1299,7 @@ export default function FindingsPage() {
             })}
             {groups.length === 0 && (
               <Card>
-                <CardContent className="py-12 text-center text-sm text-muted-foreground">
+                <CardContent className="py-12 text-center text-muted-foreground text-sm">
                   {t("No matching findings.")}
                 </CardContent>
               </Card>
@@ -1409,7 +1410,7 @@ export default function FindingsPage() {
 
           <div className="flex flex-col gap-5 py-1">
             <div className="flex flex-col gap-2">
-              <span className="text-xs text-muted-foreground">{t("Export scope")}</span>
+              <span className="text-muted-foreground text-xs">{t("Export scope")}</span>
               <RadioGroup
                 value={exportDialog.scope}
                 onValueChange={(v) => dispatch({ type: "exportDialogChanged", patch: { scope: v as ExportScope } })}
@@ -1432,7 +1433,7 @@ export default function FindingsPage() {
             </div>
 
             <div className="flex flex-col gap-2">
-              <span className="text-xs text-muted-foreground">{t("Export format")}</span>
+              <span className="text-muted-foreground text-xs">{t("Export format")}</span>
               <RadioGroup
                 value={exportDialog.format}
                 onValueChange={(v) => dispatch({ type: "exportDialogChanged", patch: { format: v as ExportFormat } })}

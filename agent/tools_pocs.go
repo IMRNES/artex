@@ -34,7 +34,7 @@ func (t *ToolSet) needPocs(name string, run func(context.Context, json.RawMessag
 
 func (t *ToolSet) matchPocTool() actool.CoreTool {
 	return readTool("match_poc",
-		"Batch-match the POC library: input [{target, component}] (component is a fingerprint name or keyword, e.g. shiro, ruoyi 4.7.1, thinkphp 5.0.23) and it returns matching POC candidates (id/title/cve/severity/matched keyword). Run run_web_recon first to get fingerprints, then call this tool once to look them all up; then precisely verify each candidate with run_poc_verify.",
+		"Batch-match the POC library: input [{target, component}] (component is a fingerprint name or keyword, e.g. shiro, ruoyi 4.7.1, thinkphp 5.0.23) and it returns matching POC candidates (id/title/cve/severity/matched keyword). Run port_scan and dir_scan first to get fingerprints and paths, then call this tool once to look them all up; then precisely verify each candidate with run_poc_verify.",
 		obj(map[string]any{
 			"assets": map[string]any{
 				"type": "array",

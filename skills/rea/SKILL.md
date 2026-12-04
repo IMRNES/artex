@@ -6,6 +6,8 @@ mcps: rea
 
 # rea: binary and application reverse engineering
 
+**Prerequisite — this skill depends on an MCP server that is not provisioned by default.** ARTEX ships no `rea` MCP server: the operator must manually configure one (named exactly `rea`) in the MCP servers settings, running the host-side rea MCP. If no such server exists and is enabled, the `mcp__rea__*` tools never appear and this skill's workflow is unavailable: report the gap in your result and stop — do not retry, and do not improvise a replacement path (for example `ghidra_*` tools belong to the separate `ghidra` skill and its own sidecar).
+
 The rea MCP server runs on the host machine, not inside this container. Its tools are named `mcp__rea__<tool>`. After this skill loads, their names appear as deferred tools: fetch each tool's schema with SearchExtraTools (for example `select:mcp__rea__open_binary`, or keywords like `rea strings`), then invoke it with ExecuteExtraTool. Use the tool that directly answers the question; do not enumerate the whole catalog.
 
 ## 1. File paths: container view vs host view

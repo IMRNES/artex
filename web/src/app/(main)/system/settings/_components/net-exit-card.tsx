@@ -29,9 +29,14 @@ export function NetExitCard() {
   const [result, setResult] = React.useState<Record<string, string>>({});
 
   const load = React.useCallback(() => {
-    api.netExitsGet().then(setCfg).catch(() => undefined);
+    api
+      .netExitsGet()
+      .then(setCfg)
+      .catch(() => undefined);
   }, []);
-  React.useEffect(() => { load(); }, [load]);
+  React.useEffect(() => {
+    load();
+  }, [load]);
 
   const patchExit = (i: number, p: Partial<NetExit>) =>
     setCfg((c) => ({ ...c, exits: c.exits.map((e, j) => (j === i ? { ...e, ...p } : e)) }));
@@ -39,14 +44,16 @@ export function NetExitCard() {
     setCfg((c) => ({ ...c, routes: c.routes.map((r, j) => (j === i ? { ...r, ...p } : r)) }));
 
   const save = () => {
-    api.netExitsSet(cfg)
+    api
+      .netExitsSet(cfg)
       .then(() => toast.success("Test network exits saved (effective within 5 seconds)"))
       .catch((e) => toast.error(e.message));
   };
 
   const check = (name: string) => {
     setChecking(name);
-    api.netExitCheck(name)
+    api
+      .netExitCheck(name)
       .then((r) => {
         setResult((s) => ({ ...s, [name]: r.ok ? `✅ ${r.detail ?? "reachable"}` : `❌ ${r.error ?? "failed"}` }));
         if (r.ok) toast.success(`${name} reachable (${r.ms}ms)`);
@@ -59,11 +66,14 @@ export function NetExitCard() {
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><CableIcon className="size-4" /> Test network exits (intranet / internet split)</CardTitle>
+        <CardTitle className="flex items-center gap-2">
+          <CableIcon className="size-4" /> Test network exits (intranet / internet split)
+        </CardTitle>
         <CardDescription>
-          Exits are chosen per target subnet: port/directory scans, fingerprinting and webshell connections take whichever exit the route matches.
-          When the cable reaches the intranet test entry, "Direct" is enough (system routing picks the right NIC); when the platform sits outside the intranet, use a SOCKS5/HTTP proxy exit.
-          The agent's Bash tool uses the "global proxy" setting instead; the two complement each other.
+          Exits are chosen per target subnet: port/directory scans, fingerprinting and webshell connections take
+          whichever exit the route matches. When the cable reaches the intranet test entry, "Direct" is enough (system
+          routing picks the right NIC); when the platform sits outside the intranet, use a SOCKS5/HTTP proxy exit. The
+          agent's Bash tool uses the "global proxy" setting instead; the two complement each other.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -71,25 +81,49 @@ export function NetExitCard() {
           <Label className="mb-1 block text-sm">Exits</Label>
           <div className="space-y-2">
             {cfg.exits.map((e, i) => (
-              <div key={i} className="flex flex-wrap items-center gap-2 rounded-md border p-2">
-                <Input className="h-8 w-32 shrink-0" placeholder="Name" value={e.name} onChange={(ev) => patchExit(i, { name: ev.target.value })} />
+              <div
+                key={e.name || `${e.type}-${e.addr}`}
+                className="flex flex-wrap items-center gap-2 rounded-md border p-2"
+              >
+                <Input
+                  className="h-8 w-32 shrink-0"
+                  placeholder="Name"
+                  value={e.name}
+                  onChange={(ev) => patchExit(i, { name: ev.target.value })}
+                />
                 <select
                   className="h-8 w-48 shrink-0 rounded-md border bg-transparent px-2 text-sm"
                   value={e.type}
                   onChange={(ev) => patchExit(i, { type: ev.target.value as NetExit["type"] })}
                 >
-                  {TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  {TYPES.map(([v, l]) => (
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
+                  ))}
                 </select>
                 <Input
                   className="h-8 min-w-48 flex-1"
-                  placeholder={e.type === "direct" ? "(no address needed for direct)" : "socks5://10.0.0.1:1080 or http://ip:port"}
+                  placeholder={
+                    e.type === "direct" ? "(no address needed for direct)" : "socks5://10.0.0.1:1080 or http://ip:port"
+                  }
                   value={e.addr}
                   disabled={e.type === "direct"}
                   onChange={(ev) => patchExit(i, { addr: ev.target.value })}
                 />
-                <Input className="h-8 w-36 shrink-0" placeholder="Note" value={e.note} onChange={(ev) => patchExit(i, { note: ev.target.value })} />
+                <Input
+                  className="h-8 w-36 shrink-0"
+                  placeholder="Note"
+                  value={e.note}
+                  onChange={(ev) => patchExit(i, { note: ev.target.value })}
+                />
                 <label className="flex items-center gap-1 text-xs">
-                  <input type="radio" name="default-exit" checked={cfg.default_exit === e.name} onChange={() => setCfg((c) => ({ ...c, default_exit: e.name }))} />
+                  <input
+                    type="radio"
+                    name="default-exit"
+                    checked={cfg.default_exit === e.name}
+                    onChange={() => setCfg((c) => ({ ...c, default_exit: e.name }))}
+                  />
                   Default
                 </label>
                 <Input
@@ -104,49 +138,92 @@ export function NetExitCard() {
                   value={e.probe_port ?? ""}
                   onChange={(ev) => patchExit(i, { probe_port: Number(ev.target.value) || undefined })}
                 />
-                <Button size="sm" variant="outline" className="h-8" disabled={checking === e.name} onClick={() => check(e.name)}>
-                  <ZapIcon className="mr-1 size-3" />{checking === e.name ? "Checking…" : "Self-check"}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8"
+                  disabled={checking === e.name}
+                  onClick={() => check(e.name)}
+                >
+                  <ZapIcon className="mr-1 size-3" />
+                  {checking === e.name ? "Checking…" : "Self-check"}
                 </Button>
-                <Button size="sm" variant="ghost" className="h-8 px-2" onClick={() => setCfg((c) => ({ ...c, exits: c.exits.filter((_, j) => j !== i) }))}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 px-2"
+                  onClick={() => setCfg((c) => ({ ...c, exits: c.exits.filter((_, j) => j !== i) }))}
+                >
                   <Trash2Icon className="size-3.5" />
                 </Button>
-                {result[e.name] ? <span className="w-full text-xs text-muted-foreground">{result[e.name]}</span> : null}
+                {result[e.name] ? <span className="w-full text-muted-foreground text-xs">{result[e.name]}</span> : null}
               </div>
             ))}
-            <Button size="sm" variant="outline" onClick={() => setCfg((c) => ({ ...c, exits: [...c.exits, { name: "", type: "direct", addr: "", note: "" }] }))}>
-              <PlusIcon className="mr-1 size-3.5" />Add exit
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                setCfg((c) => ({ ...c, exits: [...c.exits, { name: "", type: "direct", addr: "", note: "" }] }))
+              }
+            >
+              <PlusIcon className="mr-1 size-3.5" />
+              Add exit
             </Button>
           </div>
         </div>
 
         <div>
-          <Label className="mb-1 block text-sm">Subnet routes (matched in order; a miss falls to the default exit)</Label>
+          <Label className="mb-1 block text-sm">
+            Subnet routes (matched in order; a miss falls to the default exit)
+          </Label>
           <div className="space-y-2">
             {cfg.routes.map((r, i) => (
-              <div key={i} className="flex flex-wrap items-center gap-2">
-                <Input className="h-8 w-48" placeholder="192.168.0.0/16" value={r.cidr} onChange={(ev) => patchRoute(i, { cidr: ev.target.value })} />
-                <span className="text-xs text-muted-foreground">→</span>
+              <div key={`${r.cidr}-${r.exit_name}`} className="flex flex-wrap items-center gap-2">
+                <Input
+                  className="h-8 w-48"
+                  placeholder="192.168.0.0/16"
+                  value={r.cidr}
+                  onChange={(ev) => patchRoute(i, { cidr: ev.target.value })}
+                />
+                <span className="text-muted-foreground text-xs">→</span>
                 <select
                   className="h-8 w-40 rounded-md border bg-transparent px-2 text-sm"
                   value={r.exit_name}
                   onChange={(ev) => patchRoute(i, { exit_name: ev.target.value })}
                 >
-                  {cfg.exits.map((e) => <option key={e.name} value={e.name}>{e.name || "(unnamed)"}</option>)}
+                  {cfg.exits.map((e) => (
+                    <option key={e.name} value={e.name}>
+                      {e.name || "(unnamed)"}
+                    </option>
+                  ))}
                 </select>
-                <Button size="sm" variant="ghost" className="h-8 px-2" onClick={() => setCfg((c) => ({ ...c, routes: c.routes.filter((_, j) => j !== i) }))}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 px-2"
+                  onClick={() => setCfg((c) => ({ ...c, routes: c.routes.filter((_, j) => j !== i) }))}
+                >
                   <Trash2Icon className="size-3.5" />
                 </Button>
               </div>
             ))}
-            <Button size="sm" variant="outline" onClick={() => setCfg((c) => ({ ...c, routes: [...c.routes, { cidr: "", exit_name: c.default_exit ?? "" }] }))}>
-              <PlusIcon className="mr-1 size-3.5" />Add subnet
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                setCfg((c) => ({ ...c, routes: [...c.routes, { cidr: "", exit_name: c.default_exit ?? "" }] }))
+              }
+            >
+              <PlusIcon className="mr-1 size-3.5" />
+              Add subnet
             </Button>
           </div>
         </div>
 
         <div className="flex flex-wrap items-end gap-2">
-          <p className="text-xs text-muted-foreground">
-            Each exit's self-check IP/port is saved with the config: leave it blank on an internet exit to probe public DNS; on an intranet exit put the gateway address (e.g. 192.168.1.1:80) to verify the intranet line.
+          <p className="text-muted-foreground text-xs">
+            Each exit's self-check IP/port is saved with the config: leave it blank on an internet exit to probe public
+            DNS; on an intranet exit put the gateway address (e.g. 192.168.1.1:80) to verify the intranet line.
           </p>
           <Button onClick={save}>Save exit config</Button>
         </div>

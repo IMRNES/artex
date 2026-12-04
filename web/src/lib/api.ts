@@ -73,9 +73,7 @@ import type {
   MCPTool,
   MissingSkill,
   ModelTokenStat,
-  NetExit,
   NetExitConfig,
-  NetRoute,
   NotificationChannel,
   NotificationDelivery,
   NotificationFilter,
@@ -134,7 +132,6 @@ import type {
   TrafficStreamDirection,
   TrafficStreamPage,
   UpdateCheck,
-  UpdateProgress,
   UsageStats,
   WorkspaceFile,
   WorkspaceListing,
@@ -1695,7 +1692,7 @@ export const api = {
   kbOverview: () => get<{ total: number; done: number; failed: number; vulns: number; chunks: number }>("/kb/overview"),
   kbRegenerate: (taskId: number) => post<{ ok: boolean }>(`/kb/summaries/${taskId}/regenerate`, {}),
   kbSummaries: (q?: string) =>
-    get<{ data: KBSummary[] }>(`/kb/summaries${q ? "?" + new URLSearchParams({ q }).toString() : ""}`),
+    get<{ data: KBSummary[] }>(`/kb/summaries${q ? `?${new URLSearchParams({ q }).toString()}` : ""}`),
   kbSummaryDetail: (taskId: number) => get<{ data: KBSummaryDetail }>(`/kb/summaries/${taskId}`),
   mumuConfig: () => get<{ agent_url?: string; token_masked?: string; launch_path?: string }>("/tools/mumu/config"),
   mumuConfigSet: (payload: { launch_path?: string; agent_url?: string; token?: string }) =>
@@ -1748,7 +1745,7 @@ export const api = {
   repHistoryDelete: (id: number) => del<{ ok: boolean }>(`/tools/repeater/history/${id}`),
   repHistoryList: (q?: string, starred?: boolean) =>
     get<{ data: RepHistoryItem[] }>(
-      `/tools/repeater/history${q || starred ? "?" + new URLSearchParams({ ...(q ? { q } : {}), ...(starred ? { starred: "1" } : {}) }).toString() : ""}`,
+      `/tools/repeater/history${q || starred ? `?${new URLSearchParams({ ...(q ? { q } : {}), ...(starred ? { starred: "1" } : {}) }).toString()}` : ""}`,
     ),
   repHistoryStar: (id: number, starred: boolean) =>
     post<{ ok: boolean }>(`/tools/repeater/history/${id}/star`, { starred }),
@@ -1886,7 +1883,7 @@ export const api = {
   wsTargetDelete: (id: number) => del<{ ok: boolean }>(`/tools/webshell/targets/${id}`),
   wsTargetSave: (payload: Partial<WSTarget>) => post<{ ok: boolean; id: number }>("/tools/webshell/targets", payload),
   wsTargets: (q?: string) =>
-    get<{ data: WSTarget[] }>(`/tools/webshell/targets${q ? "?" + new URLSearchParams({ q }).toString() : ""}`),
+    get<{ data: WSTarget[] }>(`/tools/webshell/targets${q ? `?${new URLSearchParams({ q }).toString()}` : ""}`),
   wsTargetsCheck: (ids?: number[]) =>
     post<{ data: { id: number; alive: boolean; error: string }[] }>("/tools/webshell/targets/check", {
       ids: ids ?? [],

@@ -42,7 +42,7 @@ export default function MumuPanel() {
     }
   }, []);
   React.useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const append = (s: string) => setLog((o) => `${o}${o ? "\n" : ""}[${new Date().toLocaleTimeString()}] ${s}`);
@@ -51,9 +51,9 @@ export default function MumuPanel() {
     try {
       await api.mumuConfigSet({ launch_path: path, agent_url: cfgUrl || undefined, token: cfgToken || undefined });
       append(`Launch path saved: ${path || "(empty; agent will use default)"}`);
-      load();
+      await load();
     } catch (e) {
-      append("Failed to save: " + (e instanceof Error ? e.message : String(e)));
+      append(`Failed to save: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -74,9 +74,9 @@ export default function MumuPanel() {
       if (A.error) append(`adb: ${A.error}`);
       else append(`adb connect ${A.target} → ${A.connect}`);
       if (A.devices) append(`Devices: \n${A.devices}`);
-      load();
+      await load();
     } catch (e) {
-      append("Startup failed: " + (e instanceof Error ? e.message : String(e)));
+      append(`Startup failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -121,13 +121,16 @@ export default function MumuPanel() {
       if (j.id) {
         append(`Integrated task created: #${j.id}; opening task details…`);
         window.open(`/function/tasks/detail?id=${j.id}`, "_self");
-      } else append("Failed to create task: " + (j.error || r.status));
+      } else append(`Failed to create task: ${j.error || r.status}`);
     } catch (e) {
-      append("Failed to create task: " + (e instanceof Error ? e.message : String(e)));
+      append(`Failed to create task: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
   const ready = st?.android_started;
+  let statusText = "Not started";
+  if (ready) statusText = "Android ready";
+  else if (st?.process_started) statusText = "Starting…";
 
   return (
     <div className="mx-auto max-w-3xl space-y-3">
@@ -145,7 +148,7 @@ export default function MumuPanel() {
             <span
               className={`rounded px-2 py-1 ${ready ? "bg-green-500/15 text-green-600" : "bg-muted text-muted-foreground"}`}
             >
-              {ready ? "Android ready" : st?.process_started ? "Starting…" : "Not started"}
+              {statusText}
             </span>
             <Button variant="outline" size="sm" onClick={() => setCfgOpen(!cfgOpen)}>
               <SettingsIcon className="mr-1 size-3.5" /> Advanced
@@ -157,7 +160,7 @@ export default function MumuPanel() {
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <div>
-            <div className="mb-1 text-xs text-muted-foreground">
+            <div className="mb-1 text-muted-foreground text-xs">
               MuMu launch path (host installation directory or full path to MuMuManager.exe, e.g. D:\Program
               Files\Netease\MuMu Player 12)
             </div>
@@ -178,7 +181,7 @@ export default function MumuPanel() {
 
           {cfgOpen && (
             <div className="space-y-2 rounded border bg-muted/30 p-2">
-              <div className="text-xs font-semibold">Advanced settings (usually no changes needed)</div>
+              <div className="font-semibold text-xs">Advanced settings (usually no changes needed)</div>
               <div className="flex gap-2">
                 <Input
                   className="font-mono text-xs"
@@ -210,7 +213,7 @@ export default function MumuPanel() {
               <ZapIcon className="mr-1 size-4" /> Integrated test (create app testing task)
             </Button>
           </div>
-          <div className="text-xs text-muted-foreground">
+          <div className="text-muted-foreground text-xs">
             Start MuMu = the agent launches MuMu using the path above → waits for Android to be ready → runs adb connect
             automatically (emulator port 16384). Once ready, click “Integrated test” to automatically create a droid
             tool task for dynamic testing of apps in the emulator.

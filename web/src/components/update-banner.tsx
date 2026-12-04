@@ -7,6 +7,7 @@
 //   GitHub unreachable / already latest / dev build not comparable → stay silent, never interrupt.
 
 import * as React from "react";
+
 import Link from "next/link";
 
 import { ArrowUpCircleIcon, XIcon } from "lucide-react";
@@ -43,18 +44,18 @@ export function UpdateBanner() {
   if (!update) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 w-80 rounded-lg border border-primary/30 bg-card p-3 shadow-lg">
+    <div className="fixed right-4 bottom-4 z-50 w-80 rounded-lg border border-primary/30 bg-card p-3 shadow-lg">
       <div className="flex items-start gap-2">
         <ArrowUpCircleIcon className="mt-0.5 size-5 shrink-0 text-primary" />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium">Version {update.latest} is available</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+          <p className="font-medium text-sm">Version {update.latest} is available</p>
+          <p className="mt-0.5 text-muted-foreground text-xs">
             You are on {update.current} → {update.latest}. Update for the latest features and fixes.
           </p>
           <div className="mt-2 flex gap-2">
             <Link
               href="/system/settings"
-              className="inline-flex h-7 items-center rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+              className="inline-flex h-7 items-center rounded-md bg-primary px-2.5 font-medium text-primary-foreground text-xs hover:bg-primary/90"
             >
               Go update
             </Link>

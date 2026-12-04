@@ -334,6 +334,13 @@ worker remains confined to the intent it claimed.
   for every call.
 - **MCP servers, skills, memory and a workspace**: extend the agent with remote tools and reusable
   prompt/playbook material.
+- **A browser that is part of the image**: gomoufox drives a Camoufox (anti-detect Firefox) build as a
+  loopback HTTP MCP inside the console container, so one image covers the panel and the browser. It is
+  provisioned at build time (nothing is downloaded on boot) and `gomoufox doctor` runs in the same
+  layer, so an image whose browser cannot launch fails the build. `CAMOUFOX_AGENT_TOKEN` in `.env` is
+  the bearer: the console writes it onto the seeded `browser` row and `start.sh` passes it to the
+  sidecar. The `gomoufox-browser` skill teaches the agents the session-then-navigate order and that a
+  CAPTCHA is an `ask_operator` handoff, not something to solve.
 - **Optional Ghidra static analysis**: a self-hosted sidecar gives the agent `ghidra_*` tools to
   decompile functions, extract strings and rank attack surface in native binaries; see
   [`docs/ghidra.md`](docs/ghidra.md).

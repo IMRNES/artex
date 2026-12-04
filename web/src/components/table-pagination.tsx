@@ -52,7 +52,7 @@ export function TablePagination({
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 lg:px-6">
-      <div className="text-muted-foreground flex items-center gap-2 text-xs">
+      <div className="flex items-center gap-2 text-muted-foreground text-xs">
         <Select value={String(pageSize)} onValueChange={(v) => onPageSizeChange(Number(v))}>
           <SelectTrigger size="sm" className="h-7 w-16">
             <SelectValue />
@@ -87,24 +87,26 @@ export function TablePagination({
                 <ChevronLeftIcon className="size-4" />
               </Button>
             </PaginationItem>
-            {pageWindows(safePage, totalPages).map((p, i) =>
-              p === "..." ? (
-                <PaginationItem key={`el-${i}`}>
-                  <PaginationEllipsis />
-                </PaginationItem>
-              ) : (
-                <PaginationItem key={p}>
-                  <Button
-                    variant={p === safePage ? "outline" : "ghost"}
-                    size="icon-sm"
-                    onClick={() => onPageChange(p)}
-                    aria-current={p === safePage ? "page" : undefined}
-                  >
-                    {p}
-                  </Button>
-                </PaginationItem>
-              ),
-            )}
+            {pageWindows(safePage, totalPages)
+              .map((p, i) => ({ p, key: p === "..." ? `el-${i}` : String(p) }))
+              .map(({ p, key }) =>
+                p === "..." ? (
+                  <PaginationItem key={key}>
+                    <PaginationEllipsis />
+                  </PaginationItem>
+                ) : (
+                  <PaginationItem key={key}>
+                    <Button
+                      variant={p === safePage ? "outline" : "ghost"}
+                      size="icon-sm"
+                      onClick={() => onPageChange(p)}
+                      aria-current={p === safePage ? "page" : undefined}
+                    >
+                      {p}
+                    </Button>
+                  </PaginationItem>
+                ),
+              )}
             <PaginationItem>
               <Button
                 variant="ghost"

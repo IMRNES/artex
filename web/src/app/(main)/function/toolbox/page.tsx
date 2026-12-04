@@ -3,15 +3,29 @@
 "use client";
 
 import React from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+
+import Image from "next/image";
+
+import {
+  CameraIcon,
+  ChefHatIcon,
+  FolderSearchIcon,
+  HammerIcon,
+  PlayIcon,
+  RadarIcon,
+  SmartphoneIcon,
+  SquareIcon,
+  StarIcon,
+  TrashIcon,
+  WandIcon,
+} from "lucide-react";
+
 import { Button } from "@/components/ui/button";
-import { copyText } from "@/lib/utils";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { api, type RepHistoryItem, type ScanJob } from "@/lib/api";
-import {
-  CameraIcon, HammerIcon, PlayIcon, SquareIcon, WandIcon, StarIcon, TrashIcon,
-  RadarIcon, FolderSearchIcon, ChefHatIcon, TerminalIcon, ShieldIcon, SmartphoneIcon,
-} from "lucide-react";
+import { copyText } from "@/lib/utils";
+
 import MumuPanel from "./_components/mumu-panel";
 
 interface Hop {
@@ -43,51 +57,93 @@ interface JobResp {
   error?: string;
 }
 
-const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-// hlRequest request highlighting: first line method (purple), path (blue), version (purple); header names (green) + values.
-function hlRequest(text: string): string {
-  return esc(text)
-    .split("\n")
-    .map((line, i) => {
-      if (i === 0) {
-        const m = line.match(/^([A-Za-z]+) (\S+) (HTTP\/[\d.]+)$/);
-        if (m)
-          return (
-            `<span style="color:#c084fc">${m[1]}</span>` +
-            ` <span style="color:#60a5fa">${m[2]}</span>` +
-            ` <span style="color:#c084fc">${m[3]}</span>`
-          );
-      }
-      const h = line.match(/^([A-Za-z0-9-]+):(.*)$/);
-      if (h) return `<span style="color:#4ade80">${h[1]}:</span>${h[2]}`;
-      return line;
-    })
-    .join("\n");
+function statusBadgeClass(status: string): string {
+  if (status === "done") return "bg-green-500/15 text-green-600";
+  if (status === "running") return "bg-amber-500/15 text-amber-500";
+  return "bg-red-500/15 text-red-500";
 }
 
-// hlResponse response highlighting: status line colored by code (2xx green/3xx yellow/4xx orange/5xx red); header names green.
-function hlResponse(text: string): string {
-  return esc(text)
-    .split("\n")
-    .map((line) => {
-      if (line.startsWith("HTTP/")) {
-        const m = line.match(/HTTP\/[\d.]+ (\d{3})/);
-        if (m) {
-          const c = Number(m[1]);
-          const color = c < 300 ? "#4ade80" : c < 400 ? "#fbbf24" : c < 500 ? "#fb923c" : "#f87171";
-          return `<span style="color:${color};font-weight:700">${line}</span>`;
-        }
-      }
-      const h = line.match(/^([A-Za-z0-9-]+):(.*)$/);
-      if (h) return `<span style="color:#4ade80">${h[1]}:</span>${h[2]}`;
-      return line;
-    })
-    .join("\n");
+function httpStatusBadgeClass(status: number): string {
+  if (status < 300) return "bg-green-500/15 text-green-600";
+  if (status < 400) return "bg-amber-500/15 text-amber-500";
+  return "bg-orange-500/15 text-orange-500";
 }
 
-const defaultRaw =
-  "GET / HTTP/1.1\nHost: example.com\nUser-Agent: FORANG-Repeater\nAccept: */*\nConnection: close";
+// renderHighlightedRequest: first line method (purple), path (blue), version (purple); header names (green) + values.
+function renderHighlightedRequest(text: string): React.ReactNode {
+  const lines = text.split("\n");
+  const seen = new Map<string, number>();
+  return lines.map((line, i) => {
+    const count = (seen.get(line) ?? 0) + 1;
+    seen.set(line, count);
+    const key = `${line}#${count}`;
+    const suffix = i < lines.length - 1 ? "\n" : "";
+    if (i === 0) {
+      const m = line.match(/^([A-Za-z]+) (\S+) (HTTP\/[\d.]+)$/);
+      if (m) {
+        return (
+          <React.Fragment key={key}>
+            <span style={{ color: "#c084fc" }}>{m[1]}</span> <span style={{ color: "#60a5fa" }}>{m[2]}</span>{" "}
+            <span style={{ color: "#c084fc" }}>{m[3]}</span>
+            {suffix}
+          </React.Fragment>
+        );
+      }
+    }
+    const h = line.match(/^([A-Za-z0-9-]+):(.*)$/);
+    if (h) {
+      return (
+        <React.Fragment key={key}>
+          <span style={{ color: "#4ade80" }}>{h[1]}:</span>
+          {h[2]}
+          {suffix}
+        </React.Fragment>
+      );
+    }
+    return `${line}${suffix}`;
+  });
+}
+
+// renderHighlightedResponse: status line colored by code (2xx green/3xx yellow/4xx orange/5xx red); header names green.
+function renderHighlightedResponse(text: string): React.ReactNode {
+  const lines = text.split("\n");
+  const seen = new Map<string, number>();
+  return lines.map((line, i) => {
+    const count = (seen.get(line) ?? 0) + 1;
+    seen.set(line, count);
+    const key = `${line}#${count}`;
+    const suffix = i < lines.length - 1 ? "\n" : "";
+    if (line.startsWith("HTTP/")) {
+      const m = line.match(/HTTP\/[\d.]+ (\d{3})/);
+      if (m) {
+        const c = Number(m[1]);
+        let color = "#f87171";
+        if (c < 300) color = "#4ade80";
+        else if (c < 400) color = "#fbbf24";
+        else if (c < 500) color = "#fb923c";
+        return (
+          <React.Fragment key={key}>
+            <span style={{ color, fontWeight: 700 }}>{line}</span>
+            {suffix}
+          </React.Fragment>
+        );
+      }
+    }
+    const h = line.match(/^([A-Za-z0-9-]+):(.*)$/);
+    if (h) {
+      return (
+        <React.Fragment key={key}>
+          <span style={{ color: "#4ade80" }}>{h[1]}:</span>
+          {h[2]}
+          {suffix}
+        </React.Fragment>
+      );
+    }
+    return `${line}${suffix}`;
+  });
+}
+
+const defaultRaw = "GET / HTTP/1.1\nHost: example.com\nUser-Agent: FORANG-Repeater\nAccept: */*\nConnection: close";
 
 type Tab = "repeater" | "cyberchef" | "portscan" | "dirscan" | "mumu";
 
@@ -102,12 +158,13 @@ export default function ToolboxPage() {
   ];
   return (
     <div className="space-y-4 p-4">
-      <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
+      <h1 className="flex items-center gap-2 font-semibold text-xl tracking-tight">
         <HammerIcon className="size-5" /> Toolbox
       </h1>
       <div className="flex flex-wrap gap-1 border-b pb-2">
         {tabs.map((t) => (
           <button
+            type="button"
             key={t.key}
             className={`flex items-center gap-1.5 rounded-t px-3 py-1.5 text-sm ${
               tab === t.key ? "bg-muted font-semibold" : "text-muted-foreground hover:bg-muted/50"
@@ -139,7 +196,9 @@ function RepeaterTab() {
         sessionStorage.removeItem("forang_repeater_raw");
         return pre;
       }
-    } catch {}
+    } catch (err) {
+      console.debug("sessionStorage unavailable:", err);
+    }
     return defaultRaw;
   });
   const [forceHTTPS, setForceHTTPS] = React.useState(false);
@@ -161,7 +220,7 @@ function RepeaterTab() {
   const [histSearch, setHistSearch] = React.useState("");
   const [starOnly, setStarOnly] = React.useState(false);
   const [selectedId, setSelectedId] = React.useState<number | null>(null);
-  const [saveTitle, setSaveTitle] = React.useState("");
+  const [_saveTitle, _setSaveTitle] = React.useState("");
   const searchDeb = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const running = busy || capBusy;
@@ -176,7 +235,7 @@ function RepeaterTab() {
   }, []);
 
   React.useEffect(() => {
-    loadHistory();
+    void loadHistory();
   }, [loadHistory]);
 
   const onHistSearch = (v: string) => {
@@ -191,13 +250,13 @@ function RepeaterTab() {
         try {
           const r: JobResp = await api.repeaterJob(id);
           if (r.state === "running") return void setTimeout(tick, 400);
-          if (r.state === "error") throw new Error(r.error || "Task failed");
+          if (r.state === "error") throw new Error(r.error ?? "Task failed");
           resolve(r);
         } catch (e) {
           reject(e);
         }
       };
-      tick();
+      void tick();
     });
 
   const stop = async () => {
@@ -217,7 +276,13 @@ function RepeaterTab() {
     try {
       const payload =
         kind === "send"
-          ? { raw, force_https: forceHTTPS, follow_redirect: followRedirect, max_body_kb: maxBodyKB, timeout: timeoutSec }
+          ? {
+              raw,
+              force_https: forceHTTPS,
+              follow_redirect: followRedirect,
+              max_body_kb: maxBodyKB,
+              timeout: timeoutSec,
+            }
           : { raw, note: "", force_https: forceHTTPS, max_body_kb: maxBodyKB };
       const st = await api[kind === "send" ? "repeaterSend" : "repeaterCapture"](payload as never);
       const id = (st as { job_id: string }).job_id;
@@ -240,7 +305,10 @@ function RepeaterTab() {
   };
 
   const capture = async () => {
-    const n = window.prompt("Evidence description (shown in the evidence panel, e.g. evidence of unauthorized access to /admin)", "");
+    const n = window.prompt(
+      "Evidence description (shown in the evidence panel, e.g. evidence of unauthorized access to /admin)",
+      "",
+    );
     if (n === null) return;
     await startJob("capture");
   };
@@ -249,22 +317,35 @@ function RepeaterTab() {
   const onSave = async () => {
     if (!raw.trim()) return void window.alert("Request is empty");
     const guess = raw.split("\n")[0].slice(0, 80);
-    const title = window.prompt("Save title", selectedId ? history.find((h) => h.id === selectedId)?.title || guess : guess);
+    const title = window.prompt(
+      "Save title",
+      selectedId ? history.find((h) => h.id === selectedId)?.title || guess : guess,
+    );
     if (title === null) return;
     try {
       if (selectedId) {
         await api.repHistoryUpdate(selectedId, {
-          title, raw, follow_redirect: followRedirect, force_https: forceHTTPS, max_body_kb: maxBodyKB, timeout_sec: timeoutSec,
+          title,
+          raw,
+          follow_redirect: followRedirect,
+          force_https: forceHTTPS,
+          max_body_kb: maxBodyKB,
+          timeout_sec: timeoutSec,
         });
       } else {
         const r = await api.repHistoryCreate({
-          title, raw, follow_redirect: followRedirect, force_https: forceHTTPS, max_body_kb: maxBodyKB, timeout_sec: timeoutSec,
+          title,
+          raw,
+          follow_redirect: followRedirect,
+          force_https: forceHTTPS,
+          max_body_kb: maxBodyKB,
+          timeout_sec: timeoutSec,
         });
         setSelectedId(r.data?.id ?? null);
       }
-      loadHistory(histSearch.trim() || undefined, starOnly);
+      await loadHistory(histSearch.trim() || undefined, starOnly);
     } catch (e) {
-      window.alert("Save failed: " + (e instanceof Error ? e.message : String(e)));
+      window.alert(`Save failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -279,14 +360,14 @@ function RepeaterTab() {
 
   const toggleStar = async (h: RepHistoryItem) => {
     await api.repHistoryStar(h.id, !h.starred);
-    loadHistory(histSearch.trim() || undefined, starOnly);
+    await loadHistory(histSearch.trim() || undefined, starOnly);
   };
 
   const removeHistory = async (h: RepHistoryItem) => {
     if (!window.confirm(`Delete “${h.title || h.preview}”?`)) return;
     if (selectedId === h.id) setSelectedId(null);
     await api.repHistoryDelete(h.id);
-    loadHistory(histSearch.trim() || undefined, starOnly);
+    await loadHistory(histSearch.trim() || undefined, starOnly);
   };
 
   // copyURL extracts the target URL from the current request and copies it to the clipboard.
@@ -305,7 +386,7 @@ function RepeaterTab() {
     }
     let scheme = forceHTTPS ? "https" : "http";
     let port = scheme === "https" ? 443 : 80;
-    const absRe = new RegExp("^https?:" + String.fromCharCode(47) + String.fromCharCode(47), "i");
+    const absRe = new RegExp(`^https?:${String.fromCharCode(47)}${String.fromCharCode(47)}`, "i");
     if (absRe.test(path)) {
       try {
         const u = new URL(path);
@@ -327,7 +408,7 @@ function RepeaterTab() {
       return;
     }
     const defaultPort = (scheme === "https" && port === 443) || (scheme === "http" && port === 80);
-    const url = scheme + "://" + host + (defaultPort ? "" : ":" + port) + path;
+    const url = `${scheme}://${host}${defaultPort ? "" : `:${port}`}${path}`;
     if (await copyText(url)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
@@ -389,9 +470,7 @@ function RepeaterTab() {
         </div>
       </div>
 
-      {error && (
-        <div className="rounded border border-red-500/40 bg-red-500/10 p-2 text-sm text-red-500">{error}</div>
-      )}
+      {error && <div className="rounded border border-red-500/40 bg-red-500/10 p-2 text-red-500 text-sm">{error}</div>}
 
       <div className="flex gap-3">
         <div className={histOpen ? "w-56 shrink-0 space-y-2" : "hidden"}>
@@ -403,53 +482,60 @@ function RepeaterTab() {
                 value={histSearch}
                 onChange={(e) => onHistSearch(e.target.value)}
               />
-              <label className="flex items-center gap-1 text-xs text-muted-foreground">
+              <label className="flex items-center gap-1 text-muted-foreground text-xs">
                 <input
                   type="checkbox"
                   checked={starOnly}
                   onChange={(e) => {
                     setStarOnly(e.target.checked);
-                    loadHistory(histSearch.trim() || undefined, e.target.checked);
+                    void loadHistory(histSearch.trim() || undefined, e.target.checked);
                   }}
                 />
                 Show favorites only
               </label>
               <div className="max-h-[560px] space-y-1 overflow-auto">
                 {history.length === 0 && (
-                  <div className="py-4 text-center text-xs text-muted-foreground">No history</div>
+                  <div className="py-4 text-center text-muted-foreground text-xs">No history</div>
                 )}
                 {history.map((h) => (
                   <div
                     key={h.id}
-                    className={`group cursor-pointer rounded border p-1.5 text-xs hover:bg-muted/60 ${
+                    className={`group rounded border p-1.5 text-xs hover:bg-muted/60 ${
                       selectedId === h.id ? "border-primary bg-muted" : ""
                     }`}
-                    onClick={() => onSelectHistory(h)}
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="truncate font-medium">{h.title || h.preview}</span>
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 truncate text-left font-medium"
+                        onClick={() => onSelectHistory(h)}
+                      >
+                        {h.title || h.preview}
+                      </button>
                       <span className="hidden shrink-0 gap-0.5 group-hover:flex">
                         <button
+                          type="button"
                           title={h.starred ? "Unfavorite" : "Favorite"}
                           onClick={(e) => {
                             e.stopPropagation();
-                            toggleStar(h);
+                            void toggleStar(h);
                           }}
                         >
                           <StarIcon className={`size-3.5 ${h.starred ? "fill-amber-400 text-amber-400" : ""}`} />
                         </button>
                         <button
+                          type="button"
                           title="Delete"
                           onClick={(e) => {
                             e.stopPropagation();
-                            removeHistory(h);
+                            void removeHistory(h);
                           }}
                         >
                           <TrashIcon className="size-3.5 text-red-400" />
                         </button>
                       </span>
                       {h.starred && (
-                        <StarIcon className="shrink-0 fill-amber-400 text-amber-400 size-3.5 group-hover:hidden" />
+                        <StarIcon className="size-3.5 shrink-0 fill-amber-400 text-amber-400 group-hover:hidden" />
                       )}
                     </div>
                     <div className="truncate text-muted-foreground">{h.preview}</div>
@@ -465,16 +551,27 @@ function RepeaterTab() {
           <Card>
             <CardContent className="flex flex-wrap items-center gap-4 py-3 text-sm">
               <label className="flex items-center gap-1.5">
-                <input type="checkbox" checked={forceHTTPS} onChange={(e) => setForceHTTPS(e.target.checked)} disabled={running} />
+                <input
+                  type="checkbox"
+                  checked={forceHTTPS}
+                  onChange={(e) => setForceHTTPS(e.target.checked)}
+                  disabled={running}
+                />
                 Force HTTPS
               </label>
               <label className="flex items-center gap-1.5">
-                <input type="checkbox" checked={followRedirect} onChange={(e) => setFollowRedirect(e.target.checked)} disabled={running} />
+                <input
+                  type="checkbox"
+                  checked={followRedirect}
+                  onChange={(e) => setFollowRedirect(e.target.checked)}
+                  disabled={running}
+                />
                 Follow redirects
               </label>
-              <label className="flex items-center gap-1.5">
+              <label htmlFor="repeater-max-body-kb" className="flex items-center gap-1.5">
                 Response body limit
                 <Input
+                  id="repeater-max-body-kb"
                   className="h-7 w-24"
                   type="number"
                   value={maxBodyKB}
@@ -483,9 +580,10 @@ function RepeaterTab() {
                 />
                 KB
               </label>
-              <label className="flex items-center gap-1.5">
+              <label htmlFor="repeater-timeout-sec" className="flex items-center gap-1.5">
                 Timeout
                 <Input
+                  id="repeater-timeout-sec"
                   className="h-7 w-16"
                   type="number"
                   value={timeoutSec}
@@ -494,7 +592,7 @@ function RepeaterTab() {
                 />
                 seconds
               </label>
-              <span className="text-xs text-muted-foreground">
+              <span className="text-muted-foreground text-xs">
                 Faithful replay via raw TCP write; binary responses are automatically shown as a hex preview.
               </span>
             </CardContent>
@@ -511,10 +609,11 @@ function RepeaterTab() {
                     aria-hidden
                     ref={preRef}
                     className="pointer-events-none absolute inset-0 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/40 p-3 font-mono text-xs leading-relaxed"
-                    dangerouslySetInnerHTML={{ __html: hlRequest(raw) }}
-                  />
+                  >
+                    {renderHighlightedRequest(raw)}
+                  </pre>
                   <textarea
-                    className="absolute inset-0 h-full w-full resize-none rounded bg-transparent p-3 font-mono text-xs leading-relaxed text-transparent caret-foreground outline-none"
+                    className="absolute inset-0 h-full w-full resize-none rounded bg-transparent p-3 font-mono text-transparent text-xs leading-relaxed caret-foreground outline-none"
                     value={raw}
                     onChange={(e) => setRaw(e.target.value)}
                     onScroll={(e) => {
@@ -531,15 +630,12 @@ function RepeaterTab() {
             </Card>
             <Card>
               <CardHeader className="py-2">
-                <CardTitle className="text-sm">
-                  Response{f ? ` · ${f.status_line} (${f.elapsed_ms} ms)` : ""}
-                </CardTitle>
+                <CardTitle className="text-sm">Response{f ? ` · ${f.status_line} (${f.elapsed_ms} ms)` : ""}</CardTitle>
               </CardHeader>
               <CardContent className="p-2">
-                <pre
-                  className="h-[420px] overflow-auto whitespace-pre-wrap break-all rounded bg-muted/40 p-3 font-mono text-xs leading-relaxed"
-                  dangerouslySetInnerHTML={{ __html: hlResponse(respText) }}
-                />
+                <pre className="h-[420px] overflow-auto whitespace-pre-wrap break-all rounded bg-muted/40 p-3 font-mono text-xs leading-relaxed">
+                  {renderHighlightedResponse(respText)}
+                </pre>
               </CardContent>
             </Card>
           </div>
@@ -555,14 +651,12 @@ function RepeaterTab() {
                     {result.scheme}://{result.host}:{result.port}
                   </span>
                 )}
-                {redirects.map((h, i) => (
-                  <React.Fragment key={i}>
+                {redirects.map((h) => (
+                  <React.Fragment key={`${h.status_line}-${h.elapsed_ms}-${h.request_sent}`}>
                     <span className="text-muted-foreground">→</span>
-                    <span
-                      className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-amber-500"
-                      title={h.headers}
-                    >
-                      {(h.headers.match(/^location:\s*(.+)$/im) || [])[1]?.trim() || "?"} ({h.status_line.split(" ")[1]})
+                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-amber-500" title={h.headers}>
+                      {(h.headers.match(/^location:\s*(.+)$/im) || [])[1]?.trim() || "?"} ({h.status_line.split(" ")[1]}
+                      )
                     </span>
                   </React.Fragment>
                 ))}
@@ -578,12 +672,19 @@ function RepeaterTab() {
             <Card>
               <CardHeader className="py-2">
                 <CardTitle className="text-sm">
-                  Evidence screenshot (saved to {shot.png} , {Math.round(shot.size / 1024)} KB — reference this path in vulnerabilities/reports)
+                  Evidence screenshot (saved to {shot.png} , {Math.round(shot.size / 1024)} KB — reference this path in
+                  vulnerabilities/reports)
                 </CardTitle>
               </CardHeader>
               <CardContent className="p-2">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={shot.png} alt="Evidence screenshot" className="max-h-[520px] w-auto rounded border" />
+                <Image
+                  src={shot.png}
+                  alt="Evidence screenshot"
+                  width={1200}
+                  height={800}
+                  unoptimized
+                  className="max-h-[520px] w-auto rounded border"
+                />
               </CardContent>
             </Card>
           )}
@@ -610,18 +711,16 @@ function CyberChefTab() {
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
-        <p className="text-sm text-muted-foreground">
-          CyberChef is the GCHQ open-source workbench for encoding, decoding, encryption and
-          data analysis. It opens in a new tab, so your recipe survives navigating around ARTEX.
+        <p className="text-muted-foreground text-sm">
+          CyberChef is the GCHQ open-source workbench for encoding, decoding, encryption and data analysis. It opens in
+          a new tab, so your recipe survives navigating around ARTEX.
         </p>
         <Button asChild>
           <a href={CYBERCHEF_URL} target="_blank" rel="noopener noreferrer">
             <ChefHatIcon className="size-4" /> Open CyberChef
           </a>
         </Button>
-        <p className="text-xs text-muted-foreground">
-          {CYBERCHEF_URL}
-        </p>
+        <p className="text-muted-foreground text-xs">{CYBERCHEF_URL}</p>
       </CardContent>
     </Card>
   );
@@ -648,7 +747,7 @@ function PortScanTab() {
   }, []);
 
   React.useEffect(() => {
-    loadJobs();
+    void loadJobs();
     return () => {
       if (pollRef.current) clearInterval(pollRef.current);
     };
@@ -662,7 +761,7 @@ function PortScanTab() {
       await loadJobs();
       poll(r.data?.job_id ?? 0);
     } catch (e) {
-      window.alert("Failed to start: " + (e instanceof Error ? e.message : String(e)));
+      window.alert(`Failed to start: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -677,7 +776,7 @@ function PortScanTab() {
         setCur(r.data || null);
         if (r.data?.status === "done" || r.data?.status === "error") {
           if (pollRef.current) clearInterval(pollRef.current);
-          loadJobs();
+          await loadJobs();
         }
       } catch {
         if (pollRef.current) clearInterval(pollRef.current);
@@ -687,7 +786,7 @@ function PortScanTab() {
 
   const openJob = (id: number) => {
     if (pollRef.current) clearInterval(pollRef.current);
-    api.portScanDetail(id).then((r) => setCur(r.data || null));
+    void api.portScanDetail(id).then((r) => setCur(r.data || null));
     const j = jobs.find((x) => x.id === id);
     if (j && j.status === "running") poll(id);
   };
@@ -698,22 +797,28 @@ function PortScanTab() {
       <Card>
         <CardContent className="grid gap-2 py-3 text-sm md:grid-cols-4">
           <div className="md:col-span-2">
-            <div className="mb-1 text-xs text-muted-foreground">Targets (comma-separated / a-b range / CIDR)</div>
-            <Input value={targets} onChange={(e) => setTargets(e.target.value)} placeholder="192.168.1.10-20, 192.168.1.0/24" />
+            <div className="mb-1 text-muted-foreground text-xs">Targets (comma-separated / a-b range / CIDR)</div>
+            <Input
+              value={targets}
+              onChange={(e) => setTargets(e.target.value)}
+              placeholder="192.168.1.10-20, 192.168.1.0/24"
+            />
           </div>
           <div>
-            <div className="mb-1 text-xs text-muted-foreground">Ports (top100 / 80,443 / 8000-8100)</div>
+            <div className="mb-1 text-muted-foreground text-xs">Ports (top100 / 80,443 / 8000-8100)</div>
             <Input value={ports} onChange={(e) => setPorts(e.target.value)} />
           </div>
           <div>
-            <div className="mb-1 text-xs text-muted-foreground">Total timeout (seconds)</div>
+            <div className="mb-1 text-muted-foreground text-xs">Total timeout (seconds)</div>
             <Input type="number" value={timeoutSec} onChange={(e) => setTimeoutSec(Number(e.target.value) || 300)} />
           </div>
           <div className="md:col-span-4">
             <Button size="sm" onClick={start} disabled={busy}>
               <PlayIcon className="mr-1 size-4" /> {busy ? "Starting…" : "Start Scan"}
             </Button>
-            <span className="ml-2 text-xs text-muted-foreground">Native concurrent TCP probing in Go (no nmap dependency); jobs are saved for later review.</span>
+            <span className="ml-2 text-muted-foreground text-xs">
+              Native concurrent TCP probing in Go (no nmap dependency); jobs are saved for later review.
+            </span>
           </div>
         </CardContent>
       </Card>
@@ -726,23 +831,20 @@ function PortScanTab() {
           <CardContent className="max-h-[460px] space-y-1 overflow-auto p-2 text-xs">
             {jobs.length === 0 && <div className="py-4 text-center text-muted-foreground">No jobs</div>}
             {jobs.map((j) => (
-              <div
+              <button
+                type="button"
                 key={j.id}
-                className={`cursor-pointer rounded border p-1.5 hover:bg-muted/60 ${cur?.id === j.id ? "border-primary bg-muted" : ""}`}
+                className={`w-full cursor-pointer rounded border p-1.5 text-left hover:bg-muted/60 ${cur?.id === j.id ? "border-primary bg-muted" : ""}`}
                 onClick={() => openJob(j.id)}
               >
                 <div className="flex items-center justify-between">
                   <span className="truncate font-mono">{j.targets}</span>
-                  <span
-                    className={`shrink-0 rounded px-1 ${
-                      j.status === "done" ? "bg-green-500/15 text-green-600" : j.status === "running" ? "bg-amber-500/15 text-amber-500" : "bg-red-500/15 text-red-500"
-                    }`}
-                  >
-                    {j.status}
-                  </span>
+                  <span className={`shrink-0 rounded px-1 ${statusBadgeClass(j.status)}`}>{j.status}</span>
                 </div>
-                <div className="text-[10px] text-muted-foreground">#{j.id} · {j.created_at}</div>
-              </div>
+                <div className="text-[10px] text-muted-foreground">
+                  #{j.id} · {j.created_at}
+                </div>
+              </button>
             ))}
           </CardContent>
         </Card>
@@ -750,11 +852,11 @@ function PortScanTab() {
           <CardHeader className="py-2">
             <CardTitle className="text-sm">
               Scan Results
-              {fin && fin.total ? ` · ${fin.scanned}/${fin.total} hosts · ${fin.open_total || 0} open ports` : ""}
+              {fin?.total ? ` · ${fin.scanned}/${fin.total} hosts · ${fin.open_total || 0} open ports` : ""}
             </CardTitle>
           </CardHeader>
           <CardContent className="max-h-[460px] overflow-auto p-2">
-            {!fin && <div className="py-8 text-center text-sm text-muted-foreground">(Shown after starting)</div>}
+            {!fin && <div className="py-8 text-center text-muted-foreground text-sm">(Shown after starting)</div>}
             {fin && (
               <div className="space-y-1 font-mono text-xs">
                 {(fin.hosts || []).length === 0 && (fin.scanned || 0) >= (fin.total || 0) && (
@@ -802,7 +904,7 @@ function DirScanTab() {
   }, []);
 
   React.useEffect(() => {
-    loadJobs();
+    void loadJobs();
     return () => {
       if (pollRef.current) clearInterval(pollRef.current);
     };
@@ -818,7 +920,7 @@ function DirScanTab() {
       const j = (r.data || [])[0];
       if (j) poll(j.id);
     } catch (e) {
-      window.alert("Failed to start: " + (e instanceof Error ? e.message : String(e)));
+      window.alert(`Failed to start: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -832,7 +934,7 @@ function DirScanTab() {
         setCur(r.data || null);
         if (r.data?.status === "done" || r.data?.status === "error") {
           if (pollRef.current) clearInterval(pollRef.current);
-          loadJobs();
+          await loadJobs();
         }
       } catch {
         if (pollRef.current) clearInterval(pollRef.current);
@@ -842,7 +944,7 @@ function DirScanTab() {
 
   const openJob = (id: number) => {
     if (pollRef.current) clearInterval(pollRef.current);
-    api.dirScanDetail(id).then((r) => setCur(r.data || null));
+    void api.dirScanDetail(id).then((r) => setCur(r.data || null));
     const j = jobs.find((x) => x.id === id);
     if (j && j.status === "running") poll(id);
   };
@@ -854,15 +956,23 @@ function DirScanTab() {
       <Card>
         <CardContent className="grid gap-2 py-3 text-sm md:grid-cols-4">
           <div className="md:col-span-2">
-            <div className="mb-1 text-xs text-muted-foreground">Target Base URL</div>
-            <Input value={baseURL} onChange={(e) => setBaseURL(e.target.value)} placeholder="http://target.example.com" />
+            <div className="mb-1 text-muted-foreground text-xs">Target Base URL</div>
+            <Input
+              value={baseURL}
+              onChange={(e) => setBaseURL(e.target.value)}
+              placeholder="http://target.example.com"
+            />
           </div>
           <div>
-            <div className="mb-1 text-xs text-muted-foreground">Additional extensions (comma-separated, e.g. php,jsp)</div>
+            <div className="mb-1 text-muted-foreground text-xs">
+              Additional extensions (comma-separated, e.g. php,jsp)
+            </div>
             <Input value={extensions} onChange={(e) => setExtensions(e.target.value)} placeholder="php,jsp,html" />
           </div>
           <div>
-            <div className="mb-1 text-xs text-muted-foreground">Custom wordlist (leave blank to use the built-in ~180 entries)</div>
+            <div className="mb-1 text-muted-foreground text-xs">
+              Custom wordlist (leave blank to use the built-in ~180 entries)
+            </div>
             <textarea
               className="h-[52px] w-full rounded border bg-transparent p-1.5 font-mono text-xs"
               value={wordlist}
@@ -874,7 +984,9 @@ function DirScanTab() {
             <Button size="sm" onClick={start} disabled={busy}>
               <PlayIcon className="mr-1 size-4" /> {busy ? "Starting…" : "Start Scan"}
             </Button>
-            <span className="ml-2 text-xs text-muted-foreground">Any response other than 404 counts as a hit; 301/302 show the redirect location (possibly a directory).</span>
+            <span className="ml-2 text-muted-foreground text-xs">
+              Any response other than 404 counts as a hit; 301/302 show the redirect location (possibly a directory).
+            </span>
           </div>
         </CardContent>
       </Card>
@@ -887,23 +999,20 @@ function DirScanTab() {
           <CardContent className="max-h-[460px] space-y-1 overflow-auto p-2 text-xs">
             {jobs.length === 0 && <div className="py-4 text-center text-muted-foreground">No jobs</div>}
             {jobs.map((j) => (
-              <div
+              <button
+                type="button"
                 key={j.id}
-                className={`cursor-pointer rounded border p-1.5 hover:bg-muted/60 ${cur?.id === j.id ? "border-primary bg-muted" : ""}`}
+                className={`w-full cursor-pointer rounded border p-1.5 text-left hover:bg-muted/60 ${cur?.id === j.id ? "border-primary bg-muted" : ""}`}
                 onClick={() => openJob(j.id)}
               >
                 <div className="flex items-center justify-between">
                   <span className="truncate font-mono">{j.targets}</span>
-                  <span
-                    className={`shrink-0 rounded px-1 ${
-                      j.status === "done" ? "bg-green-500/15 text-green-600" : j.status === "running" ? "bg-amber-500/15 text-amber-500" : "bg-red-500/15 text-red-500"
-                    }`}
-                  >
-                    {j.status}
-                  </span>
+                  <span className={`shrink-0 rounded px-1 ${statusBadgeClass(j.status)}`}>{j.status}</span>
                 </div>
-                <div className="text-[10px] text-muted-foreground">#{j.id} · {j.created_at}</div>
-              </div>
+                <div className="text-[10px] text-muted-foreground">
+                  #{j.id} · {j.created_at}
+                </div>
+              </button>
             ))}
           </CardContent>
         </Card>
@@ -915,7 +1024,7 @@ function DirScanTab() {
             </CardTitle>
           </CardHeader>
           <CardContent className="max-h-[460px] overflow-auto p-2">
-            {!fin && <div className="py-8 text-center text-sm text-muted-foreground">(Shown after starting)</div>}
+            {!fin && <div className="py-8 text-center text-muted-foreground text-sm">(Shown after starting)</div>}
             {fin && (
               <table className="w-full font-mono text-xs">
                 <thead>
@@ -928,20 +1037,14 @@ function DirScanTab() {
                 </thead>
                 <tbody>
                   {hits.map((h) => (
-                    <tr key={h.path} className="border-b border-border/40">
+                    <tr key={h.path} className="border-border/40 border-b">
                       <td className="py-1">/{h.path}</td>
                       <td>
-                        <span
-                          className={`rounded px-1 ${
-                            h.status < 300 ? "bg-green-500/15 text-green-600" : h.status < 400 ? "bg-amber-500/15 text-amber-500" : "bg-orange-500/15 text-orange-500"
-                          }`}
-                        >
-                          {h.status}
-                        </span>
+                        <span className={`rounded px-1 ${httpStatusBadgeClass(h.status)}`}>{h.status}</span>
                       </td>
-                      <td className="text-muted-foreground">{h.size > 0 ? Math.round(h.size / 1024) + "K" : "-"}</td>
+                      <td className="text-muted-foreground">{h.size > 0 ? `${Math.round(h.size / 1024)}K` : "-"}</td>
                       <td className="truncate text-muted-foreground" title={h.location}>
-                        {h.location ? "→ " + h.location : ""}
+                        {h.location ? `→ ${h.location}` : ""}
                       </td>
                     </tr>
                   ))}

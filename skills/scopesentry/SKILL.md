@@ -1,45 +1,14 @@
 ---
 name: scopesentry
 description: "Manage the security scanning platform (projects, tasks, templates, assets, nodes) through the ScopeSentry MCP. Invoke this skill when the task needs ScopeSentry operations: creating scans, querying assets, or reading scan results."
+mcps: ScopeSentry
 ---
 
 # ScopeSentry MCP usage guide
 
-For users with a **deployed ScopeSentry instance**. Connect to the platform through Cursor (or another MCP client); no local source code needed.
+For deployments with a **ScopeSentry instance** (an ASM asset-mapping platform). You do not configure any MCP client: when this skill is invoked, the ARTEX runtime unlocks the `ScopeSentry` MCP tools automatically, and they cover projects, tasks, scan templates, assets and scan nodes. The tools are named `mcp__ScopeSentry__*`.
 
-## 1. Preparation
-
-### 1.1 Confirm the service is reachable
-
-- Default web interface: `http://<host>`
-- MCP endpoint: `http://<host>/mcp` (if a reverse proxy or frontend proxy sits in front, use the actual `/mcp` address)
-
-### 1.2 Create an API Key
-
-1. Log in to the ScopeSentry web interface in a browser
-2. Go to the **API Key** management page to create a key (or create one through the admin-provided endpoint)
-3. Save the returned `ssk_...` string (**shown only once**)
-
-### 1.3 Configure the Cursor MCP
-
-Cursor → Settings → MCP → add a server:
-
-```json
-{
-  "mcpServers": {
-    "scopesentry": {
-      "url": "http://<your-host>:8082/mcp",
-      "headers": {
-        "X-API-Key": "ssk_your-key"
-      }
-    }
-  }
-}
-```
-
-You can also use: `Authorization: Bearer ssk_your-key`
-
-After configuring, restart the MCP or reload Cursor and confirm that `list_projects`, `list_assets`, etc. appear in the tool list.
+Prerequisite: the operator must have configured the `ScopeSentry` MCP data source on the Asset Sync page (server URL + `X-API-Key`; keys are `ssk_...` strings created in the ScopeSentry web interface). ARTEX ships that data source **disabled and empty by default**, and the server-side integration may be disabled entirely — if the tools are not present, report the gap instead of trying to reach ScopeSentry yourself.
 
 ---
 
@@ -355,8 +324,8 @@ Other types ignore `sort` and use the default time-based ordering.
 
 | Symptom        | Fix                                                 |
 | --------- | -------------------------------------------------- |
-| No MCP tools | Check the URL, the API Key, and whether ScopeSentry is running |
-| 401 / 403 | Recreate or replace the API Key |
+| No MCP tools | The `ScopeSentry` data source is not configured or enabled (Asset Sync page); ask the operator |
+| 401 / 403 | The operator must replace the configured API Key |
 | Assets not found | Confirm `filter.project` is an ObjectID; do not put project in search |
 | Template/task creation failed | `template` must be a template ObjectID; `node` takes an online node name |
 | Queries slow/stuck | Add `filter.project` when you have a project; in search use `==` or `^` prefixes on indexed fields, use `=` sparingly; reduce `pageSize` |

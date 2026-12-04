@@ -7,7 +7,6 @@ import React from "react";
 
 import { ArrowRightIcon, GlobeIcon, LayersIcon, PlayIcon, RefreshCw, SquareIcon, ZapIcon } from "lucide-react";
 
-import { api } from "@/lib/api";
 import { apiFetch } from "@/lib/api-fetch";
 
 interface TunnelEntry {
@@ -56,7 +55,7 @@ export default function C2TunnelPanel({
     }
   }, []);
   React.useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const aiAuto = async () => {
@@ -75,9 +74,9 @@ export default function C2TunnelPanel({
       setAiResults(j.data || []);
       const last = (j.data || []).slice(-1)[0];
       if (last?.ok) setMsg(last.detail);
-      load();
+      await load();
     } catch (e) {
-      setMsg("AI-assisted tunneling failed: " + (e instanceof Error ? e.message : String(e)));
+      setMsg(`AI-assisted tunneling failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setAiBusy(false);
     }
@@ -94,9 +93,9 @@ export default function C2TunnelPanel({
       });
       const j = (await r.json()) as { data?: { message?: string }; error?: string };
       setMsg(j.data?.message || j.error || "Complete");
-      load();
+      await load();
     } catch (e) {
-      setMsg("Failed: " + (e instanceof Error ? e.message : String(e)));
+      setMsg(`Failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -111,7 +110,7 @@ export default function C2TunnelPanel({
         body: "{}",
       });
       setMsg("All tunnels stopped");
-      load();
+      await load();
     } finally {
       setBusy(false);
     }
@@ -123,24 +122,25 @@ export default function C2TunnelPanel({
   return (
     <div className="flex h-full flex-col text-[11px]">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-zinc-800 px-2 py-1">
-        <GlobeIcon className="size-3.5 text-blue-400" />
-        <span className="font-semibold text-zinc-300">Internal Network Tunneling</span>
+      <div className="flex flex-wrap items-center gap-1 border-border border-b px-2 py-1">
+        <GlobeIcon className="size-3.5 text-primary" />
+        <span className="font-semibold text-foreground">Internal Network Tunneling</span>
         <span
-          className={`rounded px-1.5 text-[9px] ${state?.socks_running ? "bg-green-500/20 text-green-400" : "bg-muted text-zinc-500"}`}
+          className={`rounded px-1.5 text-[9px] ${state?.socks_running ? "bg-green-500/20 text-green-700 dark:text-green-400" : "bg-muted text-muted-foreground"}`}
         >
           SOCKS5 {state?.socks_running ? `:${state.socks_port}` : "Not running"}
         </span>
-        <span className="text-zinc-500">{state?.tunnels?.length || 0} tunnels</span>
+        <span className="text-muted-foreground">{state?.tunnels?.length || 0} tunnels</span>
         <input
           type="number"
-          className="ml-2 w-16 rounded border border-zinc-700 bg-zinc-800 px-1 py-0.5 text-zinc-200"
+          className="ml-2 w-16 rounded border border-border bg-muted px-1 py-0.5 text-foreground"
           value={socksPort}
           onChange={(e) => setSocksPort(Number(e.target.value) || 11080)}
           placeholder="Port"
         />
         <button
-          className="flex items-center gap-1 rounded border border-purple-500 bg-purple-500/10 px-2.5 py-0.5 font-semibold text-purple-300 hover:bg-purple-500/20 disabled:opacity-40"
+          type="button"
+          className="flex items-center gap-1 rounded border border-purple-500 bg-purple-500/10 px-2.5 py-0.5 font-semibold text-purple-700 hover:bg-purple-500/20 disabled:opacity-40 dark:text-purple-300"
           onClick={aiAuto}
           disabled={aiBusy}
         >
@@ -148,21 +148,24 @@ export default function C2TunnelPanel({
           {aiBusy ? "AI tunneling…" : "⚡ One-click AI Tunneling"}
         </button>
         <button
-          className="flex items-center gap-1 rounded border border-blue-500 bg-blue-500/10 px-2 py-0.5 text-blue-300 hover:bg-blue-500/20 disabled:opacity-40"
+          type="button"
+          className="flex items-center gap-1 rounded border border-primary bg-primary/10 px-2 py-0.5 text-primary hover:bg-primary/20 disabled:opacity-40"
           onClick={start}
           disabled={busy}
         >
           <PlayIcon className="size-3" /> Create Manually
         </button>
         <button
-          className="flex items-center gap-1 rounded border border-red-800 bg-red-950/50 px-2 py-0.5 text-red-300 hover:bg-red-900/50 disabled:opacity-40"
+          type="button"
+          className="flex items-center gap-1 rounded border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-destructive hover:bg-destructive/20 disabled:opacity-40"
           onClick={stop}
           disabled={busy || !state?.socks_running}
         >
           <SquareIcon className="size-3" /> Stop All
         </button>
         <button
-          className="ml-auto rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 hover:bg-zinc-700"
+          type="button"
+          className="ml-auto rounded border border-border bg-muted px-1.5 py-0.5 hover:bg-muted"
           onClick={load}
         >
           <RefreshCw className="size-3" />
@@ -170,15 +173,18 @@ export default function C2TunnelPanel({
       </div>
 
       {/* Messages */}
-      {msg && <div className="border-b border-zinc-800 bg-blue-950/30 px-2 py-1 text-[10px] text-blue-300">{msg}</div>}
+      {msg && <div className="border-border border-b bg-accent px-2 py-1 text-[10px] text-primary">{msg}</div>}
       {aiResults.length > 0 && (
-        <div className="max-h-40 overflow-auto border-b border-zinc-800 bg-black/30">
-          {aiResults.map((r, i) => (
-            <div key={i} className={`flex items-start gap-1.5 px-2 py-0.5 ${r.ok ? "text-zinc-300" : "text-red-400"}`}>
+        <div className="max-h-40 overflow-auto border-border border-b bg-background/30">
+          {aiResults.map((r) => (
+            <div
+              key={r.step}
+              className={`flex items-start gap-1.5 px-2 py-0.5 ${r.ok ? "text-foreground" : "text-destructive"}`}
+            >
               <span className="shrink-0">{r.ok ? "✓" : "✗"}</span>
-              <span className="font-semibold text-blue-300">{r.step}</span>
-              <span className="text-zinc-400">{r.detail}</span>
-              {r.output && <span className="font-mono text-[9px] text-zinc-600">{r.output.slice(0, 80)}</span>}
+              <span className="font-semibold text-primary">{r.step}</span>
+              <span className="text-muted-foreground">{r.detail}</span>
+              {r.output && <span className="font-mono text-[9px] text-muted-foreground">{r.output.slice(0, 80)}</span>}
             </div>
           ))}
         </div>
@@ -189,34 +195,36 @@ export default function C2TunnelPanel({
         {state?.tunnels?.length ? (
           <div className="space-y-3">
             {/* Chain topology graph */}
-            <div className="rounded border border-zinc-700 bg-black/30 p-3">
-              <div className="mb-2 flex items-center gap-1 text-[10px] font-semibold text-zinc-400">
+            <div className="rounded border border-border bg-background/30 p-3">
+              <div className="mb-2 flex items-center gap-1 font-semibold text-[10px] text-muted-foreground">
                 <LayersIcon className="size-3" /> Chain Topology
               </div>
-              {state.tunnels.map((t, i) => (
-                <div key={i} className="mb-2 flex items-center gap-1">
-                  <span className="rounded bg-zinc-700 px-1.5 py-0.5 text-[10px]">Browser/Proxy</span>
-                  <ArrowRightIcon className="size-3 text-zinc-500" />
-                  <span className="rounded bg-blue-900/50 px-1.5 py-0.5 text-[10px] text-blue-300">
+              {state.tunnels.map((t) => (
+                <div key={`${t.session_id}-${t.remote_port}`} className="mb-2 flex items-center gap-1">
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px]">Browser/Proxy</span>
+                  <ArrowRightIcon className="size-3 text-muted-foreground" />
+                  <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
                     SOCKS5 :{state.socks_port}
                   </span>
                   {t.chain.map((hop, j) => (
-                    <React.Fragment key={j}>
-                      <ArrowRightIcon className="size-3 text-zinc-500" />
+                    <React.Fragment key={hop}>
+                      <ArrowRightIcon className="size-3 text-muted-foreground" />
                       <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] ${j === t.chain.length - 1 ? "bg-green-900/50 text-green-300" : "bg-purple-900/50 text-purple-300"}`}
+                        className={`rounded px-1.5 py-0.5 text-[10px] ${j === t.chain.length - 1 ? "bg-green-900/50 text-green-700 dark:text-green-300" : "bg-purple-900/50 text-purple-700 dark:text-purple-300"}`}
                       >
                         {hop}
                         {j > 0 && <span className="ml-0.5 text-[8px] opacity-60">L{j + 1}</span>}
                       </span>
                     </React.Fragment>
                   ))}
-                  <ArrowRightIcon className="size-3 text-zinc-500" />
-                  <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">Internal Network</span>
+                  <ArrowRightIcon className="size-3 text-muted-foreground" />
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    Internal Network
+                  </span>
                 </div>
               ))}
               {maxDepth > 1 && (
-                <div className="mt-1 text-[9px] text-amber-400">
+                <div className="mt-1 text-[9px] text-amber-700 dark:text-amber-400">
                   ⚡ Multi-layer tunneling ({maxDepth} layers) — access the network containing the deepest beacon
                 </div>
               )}
@@ -224,8 +232,8 @@ export default function C2TunnelPanel({
 
             {/* Tunnel details table */}
             <table className="w-full">
-              <thead className="text-zinc-500">
-                <tr className="text-left border-b border-zinc-800">
+              <thead className="text-muted-foreground">
+                <tr className="border-border border-b text-left">
                   <th className="py-1 pl-2">Host</th>
                   <th>Internal Network IP</th>
                   <th>Remote port</th>
@@ -235,31 +243,31 @@ export default function C2TunnelPanel({
                 </tr>
               </thead>
               <tbody>
-                {state.tunnels.map((t, i) => (
-                  <tr key={i} className="border-b border-zinc-800/60">
-                    <td className="py-0.5 pl-2 font-semibold text-blue-400">{t.hostname}</td>
-                    <td className="font-mono text-zinc-300">{t.internal_ip}</td>
-                    <td className="font-mono text-zinc-400">:{t.remote_port}</td>
-                    <td className="text-zinc-400">{t.chain.join(" → ")}</td>
+                {state.tunnels.map((t) => (
+                  <tr key={`${t.session_id}-${t.remote_port}`} className="border-border/60 border-b">
+                    <td className="py-0.5 pl-2 font-semibold text-primary">{t.hostname}</td>
+                    <td className="font-mono text-foreground">{t.internal_ip}</td>
+                    <td className="font-mono text-muted-foreground">:{t.remote_port}</td>
+                    <td className="text-muted-foreground">{t.chain.join(" → ")}</td>
                     <td>
                       <span
-                        className={`rounded px-1 ${t.status === "active" ? "bg-green-500/15 text-green-400" : "bg-red-500/15 text-red-400"}`}
+                        className={`rounded px-1 ${t.status === "active" ? "bg-green-500/15 text-green-700 dark:text-green-400" : "bg-red-500/15 text-destructive"}`}
                       >
                         {t.status}
                       </span>
                     </td>
-                    <td className="text-zinc-500">{t.created_at}</td>
+                    <td className="text-muted-foreground">{t.created_at}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
 
             {/* Instructions */}
-            <div className="rounded border border-zinc-700 bg-zinc-800/50 p-2 text-[10px] text-zinc-400">
+            <div className="rounded border border-border bg-muted/50 p-2 text-[10px] text-muted-foreground">
               <div className="mb-1 font-semibold">How to Use</div>
               <div>
                 1. Connect using a browser or proxy tool (Burp/curl/browser) to{" "}
-                <code className="rounded bg-zinc-900 px-1">socks5://127.0.0.1:{state.socks_port}</code>
+                <code className="rounded bg-card px-1">socks5://127.0.0.1:{state.socks_port}</code>
               </div>
               <div>2. All traffic will pass through the target machine into its internal network</div>
               <div>
@@ -270,7 +278,7 @@ export default function C2TunnelPanel({
           </div>
         ) : (
           <div className="flex h-full items-center justify-center">
-            <div className="text-center text-zinc-500">
+            <div className="text-center text-muted-foreground">
               <GlobeIcon className="mx-auto mb-2 size-10 opacity-20" />
               <div className="text-sm">No tunnels yet</div>
               <div className="mt-1 text-[10px] opacity-50">

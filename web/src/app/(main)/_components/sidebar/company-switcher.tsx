@@ -94,11 +94,11 @@ export function CompanySwitcher() {
               <div className="grid flex-1 text-left leading-tight">
                 <span className="truncate font-medium text-sm">{companyName || t("All companies")}</span>
                 <span className="truncate text-muted-foreground text-xs">
-                  {companyId === null
-                    ? t("Every target in view")
-                    : active
-                      ? t("{count} assets", { count: active.asset_count })
-                      : t("Company")}
+                  {(() => {
+                    if (companyId === null) return t("Every target in view");
+                    if (active) return t("{count} assets", { count: active.asset_count });
+                    return t("Company");
+                  })()}
                 </span>
               </div>
               <ChevronsUpDown className="ml-auto size-4 shrink-0 opacity-60" />

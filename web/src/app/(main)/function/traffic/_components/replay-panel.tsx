@@ -241,7 +241,7 @@ export function ReplayPanel({
           {sending ? <Loader2Icon className="animate-spin" /> : <SendIcon />}
           {t("Send")}
         </Button>
-        <label htmlFor={applyRulesId} className="flex cursor-pointer items-center gap-2 text-xs select-none">
+        <label htmlFor={applyRulesId} className="flex cursor-pointer select-none items-center gap-2 text-xs">
           <Checkbox
             id={applyRulesId}
             checked={form.applyRules}

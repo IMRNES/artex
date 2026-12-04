@@ -50,6 +50,20 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     ARTEX_REVISION="${ARTEX_REVISION}" \
     bash ./build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
 
+# gomoufox: the browser driver the panel runs as a loopback MCP sidecar, so the
+# console ships one image instead of a separate artex-camoufox service. It is a
+# separate module, so it is installed by version rather than built from this
+# tree. `go install` is the only form that accepts pkg@version; `go build
+# pkg@version` is rejected in module mode. GOBIN is set (rather than relying on
+# a GOPATH/bin) because cross-compiling to TARGETARCH needs it.
+ARG GOMOUFOX_VERSION=v0.1.34
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/root/go/pkg/mod \
+    CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
+    GOBIN=/out \
+    go install -trimpath -ldflags "-s -w" \
+      "github.com/ehmo/gomoufox/cmd/gomoufox@${GOMOUFOX_VERSION}"
+
 # ------------------------------------------------------- third-party tools ---
 # Web-recon toolbox (drost-community take 1, #100): pinned release binaries, staged
 # on the build platform and copied into /usr/local/bin of the runtime image so hunt
@@ -297,8 +311,29 @@ ARG PLAYWRIGHT_VERSION=1.64.1
 RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}" "playwright@${PLAYWRIGHT_VERSION}" \
     && playwright-cli --help \
     && playwright install --with-deps chromium \
-    && "$(npm root -g)/@playwright/mcp/node_modules/.bin/playwright-core" install chromium \
-    && rm -rf /var/lib/apt/lists/*
+    && "$(npm root -g)/@playwright/mcp/node_modules/.bin/playwright-core" install chromium
+# gomoufox provisions its own pinned runtime (node 24.11.1, playwright-core
+# 1.57.0, the Camoufox build) into the cache named by --dir, so nothing is
+# fetched at container start. The download is 300-660 MB and happens here, in a
+# layer, rather than on every boot. `gomoufox doctor` then fails the build if the
+# tree it just wrote is not launchable — an image that boots and only discovers a
+# broken browser when an agent first calls a browser tool is worse than no image.
+#
+# The libraries Camoufox's Firefox needs are the ones the Debian package list
+# above already pulls for Chromium, plus libgtk-3 (Firefox links it where Chromium
+# does not). Without it the launch dies with "XPCOMGlueLoad error ...
+# libgtk-3.so.0: cannot open shared object".
+COPY --from=build /out/gomoufox /usr/local/bin/gomoufox
+RUN chmod +x /usr/local/bin/gomoufox \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+      libgtk-3-0 libasound2 libdbus-glib-1-2 libx11-xcb1 libxcomposite1 \
+      libxdamage1 libxfixes3 libxrandr2 libxtst6 libnss3 libgbm1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 0755 /opt/gomoufox /opt/gomoufox/.cache /opt/gomoufox/sessions \
+    && HOME=/opt/gomoufox XDG_CACHE_HOME=/opt/gomoufox/.cache gomoufox install \
+    && HOME=/opt/gomoufox XDG_CACHE_HOME=/opt/gomoufox/.cache gomoufox doctor >/dev/null \
+    && chmod -R a+rX /opt/gomoufox
 # Agent processes run as the executor with HOME and XDG_CACHE_HOME in the data
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's
 # cache, which /root's 0711 lets the executor reach.

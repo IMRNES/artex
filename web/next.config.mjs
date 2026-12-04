@@ -18,25 +18,29 @@ const nextConfig = {
   compiler: {
     removeConsole: process.env.NODE_ENV === "production",
   },
-  ...(isExport
-    ? {
+  ...(() => {
+    if (isExport) {
+      return {
         // Pure static export: no Node runtime; images unoptimized; each route emits <route>/index.html.
         output: "export",
         images: { unoptimized: true },
         trailingSlash: true,
-      }
-    : isMock
-      ? {
-          // Vercel mock demo: no backend, no /api reverse proxy needed.
-          images: { unoptimized: true },
-        }
-      : {
-          // Dev: reverse-proxy /api/* to the Go backend (default :8787, override with AUTOPENTEST_API).
-          async rewrites() {
-            const backend = process.env.AUTOPENTEST_API ?? "http://localhost:8787";
-            return [{ source: "/api/:path*", destination: `${backend}/api/:path*` }];
-          },
-        }),
+      };
+    }
+    if (isMock) {
+      return {
+        // Vercel mock demo: no backend, no /api reverse proxy needed.
+        images: { unoptimized: true },
+      };
+    }
+    return {
+      // Dev: reverse-proxy /api/* to the Go backend (default :8787, override with AUTOPENTEST_API).
+      async rewrites() {
+        const backend = process.env.AUTOPENTEST_API ?? "http://localhost:8787";
+        return [{ source: "/api/:path*", destination: `${backend}/api/:path*` }];
+      },
+    };
+  })(),
 };
 
 export default nextConfig;

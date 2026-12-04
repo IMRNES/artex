@@ -224,7 +224,9 @@ function settingsCard(b, name, initial = []) {
       const index = slot++;
       return [index in initial ? initial[index] : value, (next) => updates.push({ index, next })];
     },
-    useEffect: () => {},
+    useEffect: () => {
+      // no-op for test
+    },
     useCallback: (callback) => callback,
   };
   const jsx = (type, props) => ({ type, props });
@@ -425,9 +427,14 @@ test("progress uploads send the session and preserve response and progress", asy
 test("progress uploads use the shared 401/403 policy and settle on network failures", async () => {
   for (const status of [401, 403, 0, "network", "abort"]) {
     const b = browser(() => ({ status, body: '{"error":"Access denied"}' }));
-    await assert.rejects(b.apiUpload("/codeaudit/upload", new FormData(), () => {}), (error) => {
+    const noop = () => {
+      // no-op for test
+    };
+    await assert.rejects(b.apiUpload("/codeaudit/upload", new FormData(), noop), (error) => {
       if (status === 403) assert.ok(error instanceof b.ForbiddenError);
-      else assert.match(error.message, status === 401 ? /Unauthorized/ : status === "abort" ? /cancelled/ : /network/);
+      else if (status === 401) assert.match(error.message, /Unauthorized/);
+      else if (status === "abort") assert.match(error.message, /cancelled/);
+      else assert.match(error.message, /network/);
       return true;
     });
     assert.equal(b.storage.has("artex_token"), status !== 401);

@@ -40,7 +40,7 @@ function workerColor(name: string): string {
 }
 
 const chip = (worker: string) =>
-  "mt-0.5 shrink-0 rounded px-1 text-[9px] font-medium text-white " + workerColor(worker);
+  `mt-0.5 shrink-0 rounded px-1 text-[9px] font-medium text-white ${workerColor(worker)}`;
 
 // useInView latches true when the ref'd element first comes within `rootMargin` of
 // the enclosing scroll viewport. Blocks that always show their full body (user
@@ -128,7 +128,11 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
   return out;
 }
 
-const kindLabel = (k: string) => (k === "thinking" ? t("Thinking") : k === "result" ? t("Summary") : t("Note"));
+const kindLabel = (k: string) => {
+  if (k === "thinking") return t("Thinking");
+  if (k === "result") return t("Summary");
+  return t("Note");
+};
 
 function ActivityTime({ ts }: { ts: string }) {
   const date = new Date(ts);
@@ -169,10 +173,11 @@ function toolInputText(tool: string, raw: string): string {
   if (m) {
     try {
       // re-wrap the captured body and parse to unescape \n, \", \\, etc.
-      return JSON.parse('"' + m[1] + '"');
+      return JSON.parse(`"${m[1]}"`);
     } catch {
       // truncated mid-escape — unescape the common sequences best-effort.
-      return m[1].replace(/\\(["\\/nrt])/g, (_s, c) => (c === "n" ? "\n" : c === "r" ? "\r" : c === "t" ? "\t" : c));
+      const unescapeMap: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
+      return m[1].replace(/\\(["\\/nrt])/g, (_s, c: string) => unescapeMap[c] ?? c);
     }
   }
   return raw;
@@ -263,60 +268,66 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
     : null;
 
   return (
-    <div className="my-2 rounded-lg border border-amber-400/50 bg-amber-50/40 dark:bg-amber-950/15 p-3 text-xs">
+    <div className="my-2 rounded-lg border border-amber-400/50 bg-amber-50/40 p-3 text-xs dark:bg-amber-950/15">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-2 min-w-0">
+        <div className="flex min-w-0 items-start gap-2">
           <ShieldAlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-1.5 font-medium">
               <span className="text-amber-700 dark:text-amber-400">{t("Approval request")}</span>
-              <code className="rounded bg-amber-100 dark:bg-amber-900/50 px-1 font-mono text-amber-800 dark:text-amber-300">
+              <code className="rounded bg-amber-100 px-1 font-mono text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
                 {toolName}
               </code>
               {pendingId && <span className="text-muted-foreground">#{pendingId}</span>}
             </div>
-            {inputStr && <p className="font-mono text-muted-foreground truncate">{inputStr}</p>}
+            {inputStr && <p className="truncate font-mono text-muted-foreground">{inputStr}</p>}
           </div>
         </div>
 
-        {step.inherited ? (
-          <Badge variant="outline">{t("History · Read-only")}</Badge>
-        ) : decided ? (
-          <span
-            className={
-              "shrink-0 rounded px-2 py-0.5 text-[11px] font-medium " +
-              (decided === "allowed"
-                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400"
-                : decided === "timeout"
-                  ? "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                  : "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400")
+        {(() => {
+          if (step.inherited) {
+            return <Badge variant="outline">{t("History · Read-only")}</Badge>;
+          }
+          if (decided) {
+            let decidedClass = "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400";
+            let decidedLabel = t("Denied");
+            if (decided === "allowed") {
+              decidedClass = "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400";
+              decidedLabel = t("Allowed");
+            } else if (decided === "timeout") {
+              decidedClass = "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400";
+              decidedLabel = t("Timed out");
             }
-          >
-            {decided === "allowed" ? t("Allowed") : decided === "timeout" ? t("Timed out") : t("Denied")}
-          </span>
-        ) : (
-          <div className="flex shrink-0 gap-1.5">
-            <Button
-              size="sm"
-              className="h-6 px-2 text-xs"
-              disabled={deciding || !pendingId}
-              onClick={() => decide("allowed")}
-            >
-              <CheckIcon className="h-3 w-3" />
-              {t("Allow")}
-            </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              className="h-6 px-2 text-xs"
-              disabled={deciding || !pendingId}
-              onClick={() => decide("denied")}
-            >
-              <XIcon className="h-3 w-3" />
-              {t("Deny")}
-            </Button>
-          </div>
-        )}
+            return (
+              <span className={`shrink-0 rounded px-2 py-0.5 font-medium text-[11px]${decidedClass}`}>
+                {decidedLabel}
+              </span>
+            );
+          }
+          return (
+            <div className="flex shrink-0 gap-1.5">
+              <Button
+                size="sm"
+                className="h-6 px-2 text-xs"
+                disabled={deciding || !pendingId}
+                onClick={() => decide("allowed")}
+              >
+                <CheckIcon className="h-3 w-3" />
+                {t("Allow")}
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                className="h-6 px-2 text-xs"
+                disabled={deciding || !pendingId}
+                onClick={() => decide("denied")}
+              >
+                <XIcon className="h-3 w-3" />
+                {t("Deny")}
+              </Button>
+            </div>
+          );
+        })()}
       </div>
       {pendingId ? (
         <Collapsible open={expanded} onOpenChange={setExpanded} className="mt-2 min-w-0">
@@ -331,26 +342,32 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
             </Button>
           </CollapsibleTrigger>
           <CollapsibleContent>
-            {expanded && row ? (
-              <ApprovalDetail
-                row={row}
-                busy={deciding}
-                decide={(_id, decision) => decide(decision)}
-                revision={retry}
-                readOnly={Boolean(step.inherited)}
-                defaultExpanded
-                onResolved={setDecided}
-              />
-            ) : statusError ? (
-              <div className="flex flex-wrap items-center gap-2 p-3" role="alert">
-                <span>{statusError}</span>
-                <Button variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>
-                  {t("Retry details")}
-                </Button>
-              </div>
-            ) : (
-              <p className="p-3 text-muted-foreground">{t("Loading approval details…")}</p>
-            )}
+            {(() => {
+              if (expanded && row) {
+                return (
+                  <ApprovalDetail
+                    row={row}
+                    busy={deciding}
+                    decide={(_id, decision) => decide(decision)}
+                    revision={retry}
+                    readOnly={Boolean(step.inherited)}
+                    defaultExpanded
+                    onResolved={setDecided}
+                  />
+                );
+              }
+              if (statusError) {
+                return (
+                  <div className="flex flex-wrap items-center gap-2 p-3" role="alert">
+                    <span>{statusError}</span>
+                    <Button variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>
+                      {t("Retry details")}
+                    </Button>
+                  </div>
+                );
+              }
+              return <p className="p-3 text-muted-foreground">{t("Loading approval details…")}</p>;
+            })()}
           </CollapsibleContent>
         </Collapsible>
       ) : null}
@@ -385,16 +402,19 @@ function ToolBlock({
   const ToolIcon = toolName === "Bash" ? Terminal : Wrench;
   const running = !result;
   const ok = !!result && !result.is_error;
-  const statusTone = running
-    ? "text-muted-foreground"
-    : ok
-      ? "text-emerald-600 dark:text-emerald-400"
-      : "text-red-600 dark:text-red-400";
-  const rawCmd =
-    use && use.summary.startsWith(toolName) ? use.summary.slice(toolName.length).trimStart() : (use?.summary ?? "");
+  let statusTone = "text-red-600 dark:text-red-400";
+  let statusText = t("✕ Failed");
+  if (running) {
+    statusTone = "text-muted-foreground";
+    statusText = t("Running…");
+  } else if (ok) {
+    statusTone = "text-emerald-600 dark:text-emerald-400";
+    statusText = "✓";
+  }
+  const rawCmd = use?.summary.startsWith(toolName)
+    ? use.summary.slice(toolName.length).trimStart()
+    : (use?.summary ?? "");
   const cmd = toolInputText(toolName, rawCmd);
-  // status only — the full result lives behind the expand ([Output]), not previewed inline
-  const statusText = running ? t("Running…") : ok ? "✓" : t("✕ Failed");
 
   // key over the seqs we'd load; changes when the result (or command) arrives.
   const detailKey = `${use?.seq ?? ""}:${result?.seq ?? ""}`;
@@ -481,19 +501,19 @@ function ToolBlock({
         <span className="mt-0.5 text-muted-foreground">
           {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         </span>
-        <ToolIcon className={"mt-0.5 size-3.5 shrink-0 " + (running ? "text-sky-600 dark:text-sky-400" : statusTone)} />
+        <ToolIcon className={`mt-0.5 size-3.5 shrink-0 ${running ? "text-sky-600 dark:text-sky-400" : statusTone}`} />
         {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
         <span className="shrink-0 font-medium text-sky-600 dark:text-sky-400">{rawToolName || t("Tool")}</span>
         {cmd && <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{cmd}</span>}
-        <span className={"ml-auto shrink-0 font-medium " + statusTone}>{statusText}</span>
+        <span className={`ml-auto shrink-0 font-medium ${statusTone}`}>{statusText}</span>
       </button>
       {open && detail?.bashExit127 && (
-        <p className="ml-7 mb-1 text-muted-foreground" role="status">
+        <p className="mb-1 ml-7 text-muted-foreground" role="status">
           {t("Bash reported exit code 127. Check whether the command or its interpreter is available in this runtime.")}
         </p>
       )}
       {open && (
-        <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
+        <pre className="mb-1 ml-7 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
           {detail?.text ?? t("Loading…")}
         </pre>
       )}
@@ -554,15 +574,15 @@ function MessageBlock({
         <span className="mt-0.5 text-muted-foreground">
           {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
         </span>
-        <Icon className={"mt-0.5 size-3.5 shrink-0 " + tone} />
+        <Icon className={`mt-0.5 size-3.5 shrink-0 ${tone}`} />
         {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
-        <span className={"min-w-0 flex-1 truncate " + tone}>
+        <span className={`min-w-0 flex-1 truncate ${tone}`}>
           {body}
           {hasThinking && <span className="ml-1 text-[10px] text-muted-foreground">· {t("includes thinking")}</span>}
         </span>
       </button>
       {open && (
-        <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
+        <pre className="mb-1 ml-7 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
           {detail ?? t("Loading…")}
         </pre>
       )}
@@ -657,7 +677,7 @@ function UserRow({
           </div>
         )}
         {text && (
-          <div className="min-w-0 max-w-full whitespace-pre-wrap rounded-lg rounded-tr-sm bg-primary px-3 py-1.5 text-sm text-primary-foreground [overflow-wrap:anywhere]">
+          <div className="min-w-0 max-w-full whitespace-pre-wrap rounded-lg rounded-tr-sm bg-primary px-3 py-1.5 text-primary-foreground text-sm [overflow-wrap:anywhere]">
             {text}
           </div>
         )}
@@ -691,11 +711,11 @@ function AnswerBlock({ step, getDetail }: { step: Activity; getDetail: (seq: num
     };
   }, [inView, step.seq, getDetail, step.summary]);
   return (
-    <div ref={ref} className="mb-2 mt-1 flex min-w-0 flex-col gap-1">
+    <div ref={ref} className="mt-1 mb-2 flex min-w-0 flex-col gap-1">
       <div
         className={
-          "min-w-0 flex-1 break-words rounded-lg bg-muted px-3 py-2 " +
-          (step.is_error ? "text-sm text-red-600 dark:text-red-400" : "")
+          "min-w-0 flex-1 break-words rounded-lg bg-muted px-3 py-2" +
+          (step.is_error ? "text-red-600 text-sm dark:text-red-400" : "")
         }
       >
         {step.is_error ? (
@@ -735,31 +755,41 @@ function ExecView({
   );
   return (
     <div className="flex flex-col">
-      {groupSteps(activity, !!chat).map((g) =>
-        g.type === "round" ? (
-          <div key={"r" + g.key} className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            {g.label}
-            <span className="h-px flex-1 bg-border" />
-          </div>
-        ) : g.type === "user" ? (
-          <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} />
-        ) : g.type === "answer" ? (
-          <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />
-        ) : g.type === "tool" ? (
-          <ToolBlock
-            key={"t" + g.key}
-            group={g}
-            getDetail={getDetail}
-            showWorker={showWorker}
-            focused={focusedSeq != null && g.use?.seq === focusedSeq}
-          />
-        ) : g.type === "intercept" ? (
-          <InterceptCard key={"ic" + g.key} step={g.step} getDetail={getDetail} />
-        ) : (
-          <MessageBlock key={"m" + g.key} group={g} getDetail={getDetail} showWorker={showWorker} />
-        ),
-      )}
+      {groupSteps(activity, !!chat).map((g) => {
+        if (g.type === "round") {
+          return (
+            <div
+              key={`r${g.key}`}
+              className="my-2 flex items-center gap-2 font-medium text-[10px] text-muted-foreground"
+            >
+              <span className="h-px flex-1 bg-border" />
+              {g.label}
+              <span className="h-px flex-1 bg-border" />
+            </div>
+          );
+        }
+        if (g.type === "user") {
+          return <UserRow key={`u${g.key}`} step={g.step} intent={g.intent} getDetail={getDetail} />;
+        }
+        if (g.type === "answer") {
+          return <AnswerBlock key={`a${g.key}`} step={g.step} getDetail={getDetail} />;
+        }
+        if (g.type === "tool") {
+          return (
+            <ToolBlock
+              key={`t${g.key}`}
+              group={g}
+              getDetail={getDetail}
+              showWorker={showWorker}
+              focused={focusedSeq != null && g.use?.seq === focusedSeq}
+            />
+          );
+        }
+        if (g.type === "intercept") {
+          return <InterceptCard key={`ic${g.key}`} step={g.step} getDetail={getDetail} />;
+        }
+        return <MessageBlock key={`m${g.key}`} group={g} getDetail={getDetail} showWorker={showWorker} />;
+      })}
     </div>
   );
 }
@@ -805,7 +835,7 @@ export function Transcript({
     >
       <ExecView activity={activity} taskId={taskId} chat={chat} fetchDetail={fetchDetail} focusedSeq={focusedSeq} />
       {live && (
-        <div className="flex items-center gap-2 pl-2 pt-1 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2 pt-1 pl-2 text-muted-foreground text-xs">
           <span className="flex gap-1">
             <span className="size-1.5 animate-bounce rounded-full bg-blue-500 [animation-delay:-0.3s]" />
             <span className="size-1.5 animate-bounce rounded-full bg-blue-500 [animation-delay:-0.15s]" />

@@ -64,9 +64,10 @@ ensure_runner_token(){
   ok "ARTEX_RUNNER_TOKEN generated"
 }
 
-# ensure_camoufox_token fills CAMOUFOX_AGENT_TOKEN in .env once. The browser MCP
-# service refuses to bind a non-loopback address without it, and the console
-# sends it as a bearer.
+# ensure_camoufox_token fills CAMOUFOX_AGENT_TOKEN in .env once. The console
+# writes it as the bearer on the seeded browser row and start.sh passes the same
+# value to the gomoufox sidecar; without it the row is left alone and no browser
+# starts, so this is what makes the browser available on a fresh install.
 ensure_camoufox_token(){
   [ -f .env ] || return 0
   grep -q '^CAMOUFOX_AGENT_TOKEN=[^[:space:]]' .env && return 0

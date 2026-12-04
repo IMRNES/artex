@@ -273,7 +273,7 @@ export default function SharedBrowserPage() {
     <div className="flex flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t("Shared browser")}</h1>
+          <h1 className="font-semibold text-xl tracking-tight">{t("Shared browser")}</h1>
           <p className="text-muted-foreground text-sm">
             {t(
               "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.",
@@ -299,7 +299,7 @@ export default function SharedBrowserPage() {
       </div>
 
       {!status.enabled && (
-        <div className="rounded-lg border p-4 text-sm text-muted-foreground">
+        <div className="rounded-lg border p-4 text-muted-foreground text-sm">
           {t(
             "The shared browser is turned off on this server (-shared-browser=false). Each agent run uses a private headless browser instead.",
           )}
@@ -415,7 +415,7 @@ export default function SharedBrowserPage() {
         </div>
       )}
 
-      {error && <div className="text-sm text-red-600 dark:text-red-400">{error}</div>}
+      {error && <div className="text-red-600 text-sm dark:text-red-400">{error}</div>}
 
       {status.enabled && (
         <div
@@ -449,7 +449,7 @@ export default function SharedBrowserPage() {
             />
           ) : (
             <div
-              className="flex w-full flex-col items-center justify-center gap-3 p-8 text-center text-sm text-muted-foreground"
+              className="flex w-full flex-col items-center justify-center gap-3 p-8 text-center text-muted-foreground text-sm"
               style={{ aspectRatio: `${status.width} / ${status.height}` }}
             >
               <GlobeIcon className="size-10 opacity-40" />

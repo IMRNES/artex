@@ -3,6 +3,7 @@
 // codeaudit/page.tsx — Source code audit: upload a source ZIP (XHR progress bar, large archives supported) → one-click audit task.
 // Inside an audit task the agent only reads source (Read/Grep/Glob); the tool surface is narrowed per task: no egress, no command execution.
 import * as React from "react";
+
 import Link from "next/link";
 
 import { FileCode2Icon, FolderArchiveIcon, Loader2Icon, Trash2Icon, UploadIcon } from "lucide-react";
@@ -15,14 +16,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
 import { apiUpload, errorMessage } from "@/lib/api-fetch";
-import { cn } from "@/lib/utils";
 import type { CodeUpload } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 function fmtSize(n: number): string {
-  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(2) + " GB";
-  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1) + " MB";
-  if (n >= 1 << 10) return (n / (1 << 10)).toFixed(1) + " KB";
-  return n + " B";
+  if (n >= 1 << 30) return `${(n / (1 << 30)).toFixed(2)} GB`;
+  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
+  if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KB`;
+  return `${n} B`;
 }
 
 export default function CodeAuditPage() {
@@ -33,7 +34,10 @@ export default function CodeAuditPage() {
   const [creating, setCreating] = React.useState("");
 
   const load = React.useCallback(() => {
-    api.codeUploadsList().then(setUploads).catch(() => undefined);
+    api
+      .codeUploadsList()
+      .then(setUploads)
+      .catch(() => undefined);
   }, []);
   React.useEffect(() => {
     load();
@@ -76,19 +80,26 @@ export default function CodeAuditPage() {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-4 p-4 sm:p-6">
       <div>
-        <h1 className="flex items-center gap-2 text-lg font-semibold">
+        <h1 className="flex items-center gap-2 font-semibold text-lg">
           <FileCode2Icon className="size-5" /> Source Code Audit
         </h1>
-        <p className="text-sm text-muted-foreground">
-          Upload a source ZIP for an AI-powered static audit: endpoint inventory and authorization checks, SQL injection / command execution / unauthorized access / path traversal / hard-coded credentials,
-          Each finding includes a file:line reference and code snippet. Audit tasks do not access the network or execute commands; all conclusions are supported by source-code evidence.
+        <p className="text-muted-foreground text-sm">
+          Upload a source ZIP for an AI-powered static audit: endpoint inventory and authorization checks, SQL injection
+          / command execution / unauthorized access / path traversal / hard-coded credentials, Each finding includes a
+          file:line reference and code snippet. Audit tasks do not access the network or execute commands; all
+          conclusions are supported by source-code evidence.
         </p>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base"><FolderArchiveIcon className="size-4" /> Upload Source Package</CardTitle>
-          <CardDescription>ZIP only. Limits: 2 GB upload / 6 GB extracted / 300,000 files. Files are extracted immediately and moved into the task directory when a task is created.</CardDescription>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <FolderArchiveIcon className="size-4" /> Upload Source Package
+          </CardTitle>
+          <CardDescription>
+            ZIP only. Limits: 2 GB upload / 6 GB extracted / 300,000 files. Files are extracted immediately and moved
+            into the task directory when a task is created.
+          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="flex flex-wrap items-end gap-3">
@@ -101,13 +112,17 @@ export default function CodeAuditPage() {
                 className="mt-1"
               />
               {file ? (
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p className="mt-1 text-muted-foreground text-xs">
                   {file.name} · {fmtSize(file.size)}
                 </p>
               ) : null}
             </div>
             <Button onClick={upload} disabled={!file || progress >= 0}>
-              {progress >= 0 ? <Loader2Icon className="mr-1 size-4 animate-spin" /> : <UploadIcon className="mr-1 size-4" />}
+              {progress >= 0 ? (
+                <Loader2Icon className="mr-1 size-4 animate-spin" />
+              ) : (
+                <UploadIcon className="mr-1 size-4" />
+              )}
               {progress >= 0 ? `Uploading ${progress}%` : "Upload and Extract"}
             </Button>
           </div>
@@ -131,26 +146,45 @@ export default function CodeAuditPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Sources Awaiting Audit ({open.length})</CardTitle>
-          <CardDescription>Create an audit task at any time after uploading; uploads persist when you refresh the page.</CardDescription>
+          <CardDescription>
+            Create an audit task at any time after uploading; uploads persist when you refresh the page.
+          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
           {open.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">No source packages awaiting audit. Upload a ZIP to get started.</p>
+            <p className="py-6 text-center text-muted-foreground text-sm">
+              No source packages awaiting audit. Upload a ZIP to get started.
+            </p>
           ) : (
             open.map((u) => (
               <div key={u.id} className="flex flex-wrap items-center gap-3 rounded-md border p-3">
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{u.filename}</p>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="truncate font-medium text-sm">{u.filename}</p>
+                  <p className="text-muted-foreground text-xs">
                     {u.file_count} files · {fmtSize(u.total_bytes)} · {u.created_at}
-                    {u.entries?.length ? ` · Top-level: ${u.entries.slice(0, 5).join(", ")}${u.entries.length > 5 ? "…" : ""}` : ""}
+                    {u.entries?.length
+                      ? ` · Top-level: ${u.entries.slice(0, 5).join(", ")}${u.entries.length > 5 ? "…" : ""}`
+                      : ""}
                   </p>
                 </div>
                 <Button size="sm" disabled={creating === u.id} onClick={() => createTask(u)}>
-                  {creating === u.id ? <Loader2Icon className="mr-1 size-3.5 animate-spin" /> : <FileCode2Icon className="mr-1 size-3.5" />}
+                  {creating === u.id ? (
+                    <Loader2Icon className="mr-1 size-3.5 animate-spin" />
+                  ) : (
+                    <FileCode2Icon className="mr-1 size-3.5" />
+                  )}
                   {creating === u.id ? "Creating…" : "Start Audit"}
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => api.codeUploadDelete(u.id).then(load).catch((e) => toast.error(e.message))}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    api
+                      .codeUploadDelete(u.id)
+                      .then(load)
+                      .catch((e) => toast.error(e.message))
+                  }
+                >
                   <Trash2Icon className="size-3.5" />
                 </Button>
               </div>
@@ -169,19 +203,28 @@ export default function CodeAuditPage() {
               <div key={u.id} className="flex items-center gap-3 rounded-md border p-3">
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm">{u.filename}</p>
-                  <p className="text-xs text-muted-foreground">{u.file_count} files · {fmtSize(u.total_bytes)}</p>
+                  <p className="text-muted-foreground text-xs">
+                    {u.file_count} files · {fmtSize(u.total_bytes)}
+                  </p>
                 </div>
                 {u.task_id ? (
                   <div className="flex items-center gap-2">
-                    <Badge variant="outline" className={cn(
-                      "text-[10px]",
-                      u.task_status === "done" ? "border-green-500/40 text-green-600" : "border-blue-500/40 text-blue-600",
-                    )}>
-                      {u.task_status === "done" ? "Audit complete" : u.task_status === "running" ? "Auditing" : u.task_status === "failed" ? "Failed" : u.task_status || "—"}
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "text-[10px]",
+                        u.task_status === "done"
+                          ? "border-green-500/40 text-green-600"
+                          : "border-blue-500/40 text-blue-600",
+                      )}
+                    >
+                      {({ done: "Audit complete", running: "Auditing", failed: "Failed" }[u.task_status ?? ""] ??
+                        u.task_status) ||
+                        "—"}
                     </Badge>
                     <Link
                       href={`/function/tasks/detail?id=${u.task_id}`}
-                      className="text-sm text-primary hover:underline"
+                      className="text-primary text-sm hover:underline"
                     >
                       #{u.task_id} →
                     </Link>

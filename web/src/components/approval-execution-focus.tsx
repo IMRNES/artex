@@ -114,18 +114,18 @@ export function ApprovalExecutionFocus({
   const { state } = focus;
   if (!state) return null;
   const error = state.error || history.error;
+  let statusText = t("Loading the conversation position of approval #{id}…", { id: state.id });
+  if (error) {
+    statusText = t("Unable to locate: {error}", { error });
+  } else if (history.ready) {
+    statusText = t("Expanded the tool call for approval #{id}", { id: state.id });
+  }
   return (
     <div
       role="status"
       className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs"
     >
-      <span className={error ? "text-destructive" : "text-muted-foreground"}>
-        {error
-          ? t("Unable to locate: {error}", { error })
-          : history.ready
-            ? t("Expanded the tool call for approval #{id}", { id: state.id })
-            : t("Loading the conversation position of approval #{id}…", { id: state.id })}
-      </span>
+      <span className={error ? "text-destructive" : "text-muted-foreground"}>{statusText}</span>
       <div className="flex gap-2">
         {error ? (
           <Button size="sm" variant="outline" onClick={focus.retry}>

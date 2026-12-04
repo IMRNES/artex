@@ -12,12 +12,12 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { apiFetch } from "@/lib/api-fetch";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { api, sseConnect } from "@/lib/api";
+import { apiFetch } from "@/lib/api-fetch";
 import type { UpdateCheck, UpdateProgress } from "@/lib/types";
 
 /** How long to wait for a new version to come up. One upgrade restarts the process three
@@ -56,13 +56,13 @@ export function UpdateCard() {
       .then((r) => {
         setInfo(r);
         if (!quiet) {
-          if (r.error) toast.error("Update check failed: " + r.error);
+          if (r.error) toast.error(`Update check failed: ${r.error}`);
           else if (r.has_update) toast.success(`Version ${r.latest} is available`);
           else if (r.comparable) toast.success("Already up to date");
         }
       })
       .catch((e) => {
-        if (!quiet) toast.error("Update check failed: " + (e as Error).message);
+        if (!quiet) toast.error(`Update check failed: ${(e as Error).message}`);
       })
       .finally(() => setChecking(false));
   }, []);
@@ -96,7 +96,9 @@ export function UpdateCard() {
       }
     }
     setRestarting(false);
-    toast.error("Timed out waiting for the service to restart. Check the backend log, or confirm forang was started through start.sh / start.bat.");
+    toast.error(
+      "Timed out waiting for the service to restart. Check the backend log, or confirm forang was started through start.sh / start.bat.",
+    );
   }, []);
 
   // Subscribe to update progress. SSE bypasses Next's /api rewrite (that layer buffers, so events never surface).
@@ -104,7 +106,7 @@ export function UpdateCard() {
     (fromVersion: string) => {
       let es: Awaited<ReturnType<typeof sseConnect>> | null = null;
       let cancelled = false;
-      sseConnect("/api/update/stream").then((s) => {
+      void sseConnect("/api/update/stream").then((s) => {
         if (cancelled) {
           s.close();
           return;
@@ -121,7 +123,7 @@ export function UpdateCard() {
           if (p.phase === "failed") {
             s.close();
             setBusy(false);
-            toast.error("Update failed: " + (p.error || p.message));
+            toast.error(`Update failed: ${p.error || p.message}`);
             return;
           }
           if (p.phase === "staged") {
@@ -135,7 +137,10 @@ export function UpdateCard() {
           s.close();
         };
       });
-      return () => { cancelled = true; es?.close(); };
+      return () => {
+        cancelled = true;
+        es?.close();
+      };
     },
     [waitForNewVersion],
   );
@@ -160,7 +165,7 @@ export function UpdateCard() {
       closeStream();
       setBusy(false);
       setProgress(null);
-      toast.error("Failed to start the update: " + (e as Error).message);
+      toast.error(`Failed to start the update: ${(e as Error).message}`);
     });
   };
 
@@ -182,7 +187,7 @@ export function UpdateCard() {
       })
       .catch((e) => {
         setBusy(false);
-        toast.error("Rollback failed: " + (e as Error).message);
+        toast.error(`Rollback failed: ${(e as Error).message}`);
       });
   };
 
@@ -201,7 +206,9 @@ export function UpdateCard() {
           <DownloadIcon className="size-4" />
           Version &amp; updates
         </CardTitle>
-        <CardDescription>Check GitHub for a new version and install it. Updating restarts the program and interrupts running tasks.</CardDescription>
+        <CardDescription>
+          Check GitHub for a new version and install it. Updating restarts the program and interrupts running tasks.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -230,7 +237,7 @@ export function UpdateCard() {
               href={info.html_url}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-4 hover:underline"
+              className="inline-flex items-center gap-1 text-muted-foreground text-xs underline-offset-4 hover:underline"
             >
               Release notes <ExternalLinkIcon className="size-3" />
             </a>
@@ -238,45 +245,46 @@ export function UpdateCard() {
         </div>
 
         {info?.boot_notice && (
-          <p className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400">
+          <p className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-amber-700 text-xs dark:text-amber-400">
             <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
             {info.boot_notice}
           </p>
         )}
 
         {info?.error && (
-          <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
+          <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-destructive text-xs">
             <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-            Cannot reach GitHub: {info.error}
-            {" "}Configure a global proxy above and retry.
+            Cannot reach GitHub: {info.error} Configure a global proxy above and retry.
           </p>
         )}
 
-        {info && !info.comparable && info.reason && <p className="text-xs text-muted-foreground">{info.reason}</p>}
+        {info && !info.comparable && info.reason && <p className="text-muted-foreground text-xs">{info.reason}</p>}
 
         {info?.has_update && info.asset_available === false && (
-          <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
+          <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-destructive text-xs">
             <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-            {info.latest} ships no asset for {info.os}/{info.arch} (missing {info.asset}), so it cannot be installed automatically.
+            {info.latest} ships no asset for {info.os}/{info.arch} (missing {info.asset}), so it cannot be installed
+            automatically.
           </p>
         )}
 
         {info?.has_update && info.asset_available !== false && (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-muted-foreground text-xs">
             Will download <span className="font-mono">{info.asset}</span>
-            {info.size ? ` (${humanSize(info.size)})` : ""}. It is SHA256-verified and smoke-tested before replacing anything; on failure the current version is kept.
+            {info.size ? ` (${humanSize(info.size)})` : ""}. It is SHA256-verified and smoke-tested before replacing
+            anything; on failure the current version is kept.
           </p>
         )}
 
         {info && !info.has_update && info.comparable && !info.error && (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="flex items-center gap-2 text-muted-foreground text-xs">
             <CheckCircle2Icon className="size-3.5 text-emerald-600" />
             Already on the latest version.
           </p>
         )}
 
         {info?.mode === "docker" && info.has_update && (
-          <p className="text-xs text-muted-foreground">
+          <p className="text-muted-foreground text-xs">
             Under Docker an update replaces only the program, not the playwright / nmap toolchain in the image,
             <span className="font-mono"> docker compose up -d </span>
             and recreating the container reverts to the image's bundled version. To upgrade the image too, run
@@ -287,7 +295,7 @@ export function UpdateCard() {
         {showProgress && (
           <div className="space-y-1.5">
             <Progress value={pct} className={downloading ? undefined : "animate-pulse"} />
-            <p className="text-xs text-muted-foreground">
+            <p className="text-muted-foreground text-xs">
               {restarting ? "Restarting to apply the new version — the page refreshes itself…" : progress?.message}
             </p>
           </div>
@@ -304,11 +312,11 @@ export function UpdateCard() {
             disabled={busy || restarting || !info?.has_update || info?.asset_available === false}
           >
             <DownloadIcon className="size-4" />
-            {info?.has_update
-              ? `Update to ${info.latest}`
-              : info?.comparable && !info?.error
-                ? "Up to date"
-                : "Update now"}
+            {(() => {
+              if (info?.has_update) return `Update to ${info.latest}`;
+              if (info?.comparable && !info?.error) return "Up to date";
+              return "Update now";
+            })()}
           </Button>
           {info?.has_backup && (
             <Button variant="ghost" size="sm" onClick={doRollback} disabled={busy || restarting}>
@@ -318,9 +326,10 @@ export function UpdateCard() {
           )}
         </div>
 
-        <p className="text-xs text-muted-foreground">
-          One-click update relies on a supervisor script to restart the program. Start FORANG through <span className="font-mono">start.sh</span> (
-          <span className="font-mono"> start.bat</span> on Windows); when you run the forang binary directly, nothing restarts it after it exits.
+        <p className="text-muted-foreground text-xs">
+          One-click update relies on a supervisor script to restart the program. Start FORANG through{" "}
+          <span className="font-mono">start.sh</span> (<span className="font-mono"> start.bat</span> on Windows); when
+          you run the forang binary directly, nothing restarts it after it exits.
         </p>
       </CardContent>
     </Card>

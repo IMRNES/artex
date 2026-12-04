@@ -184,12 +184,9 @@ function fmtDuration(sec: number): string {
 function taskDuration(task: Task, nowSec: number): number {
   const start = task.created_unix ?? 0;
   if (!start) return 0;
-  const end =
-    task.status === "running"
-      ? nowSec
-      : task.completed_unix && task.completed_unix > 0
-        ? task.completed_unix
-        : (task.last_activity_unix ?? 0);
+  let end = task.last_activity_unix ?? 0;
+  if (task.status === "running") end = nowSec;
+  else if (task.completed_unix && task.completed_unix > 0) end = task.completed_unix;
   return end > start ? end - start : 0;
 }
 
@@ -552,13 +549,10 @@ export default function TasksPage() {
     async (id: string, action: "pause" | "resume") => {
       try {
         const result = await api.controlTask(id, action);
-        toast.success(
-          action === "pause"
-            ? t("Task #{id} paused", { id })
-            : result.queued
-              ? t("Task #{id} resumed, queued", { id })
-              : t("Task #{id} resumed", { id }),
-        );
+        let actionMsg = t("Task #{id} resumed", { id });
+        if (action === "pause") actionMsg = t("Task #{id} paused", { id });
+        else if (result.queued) actionMsg = t("Task #{id} resumed, queued", { id });
+        toast.success(actionMsg);
       } catch (e) {
         toast.error(
           action === "pause"
@@ -746,13 +740,12 @@ export default function TasksPage() {
         const succeeded = result.items.filter((item) => item.ok);
         const failed = result.items.filter((item) => !item.ok);
         if (succeeded.length > 0) {
-          toast.success(
-            action === "pause"
-              ? t("Paused {count} tasks", { count: succeeded.length })
-              : succeeded.some((item) => item.queued)
-                ? t("Resumed {count} tasks, some tasks were queued", { count: succeeded.length })
-                : t("Resumed {count} tasks", { count: succeeded.length }),
-          );
+          let batchMsg = t("Resumed {count} tasks", { count: succeeded.length });
+          if (action === "pause") batchMsg = t("Paused {count} tasks", { count: succeeded.length });
+          else if (succeeded.some((item) => item.queued)) {
+            batchMsg = t("Resumed {count} tasks, some tasks were queued", { count: succeeded.length });
+          }
+          toast.success(batchMsg);
         }
         if (failed.length > 0) {
           const details = failed
@@ -959,11 +952,13 @@ export default function TasksPage() {
               <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
                 {t('No tasks yet. Click "New task" at the top right to start.')}
               </div>
-            ) : filtered.length === 0 ? (
+            ) : null}
+            {tasks.length > 0 && filtered.length === 0 && (
               <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
                 {t("No matching tasks.")}
               </div>
-            ) : (
+            )}
+            {tasks.length > 0 && filtered.length > 0 && (
               <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
                 <TableHeader className="[&_tr]:border-t">
                   <TableRow>
@@ -1928,7 +1923,8 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
           <div className="flex justify-center py-20">
             <Spinner />
           </div>
-        ) : archives.length === 0 ? (
+        ) : null}
+        {!(loading && archives.length === 0) && archives.length === 0 && (
           <Empty className="mx-4 border border-dashed lg:mx-6">
             <EmptyHeader>
               <EmptyTitle>{t("No task archives")}</EmptyTitle>
@@ -1937,7 +1933,8 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
-        ) : (
+        )}
+        {!(loading && archives.length === 0) && archives.length > 0 && (
           <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
             <TableHeader className="[&_tr]:border-t">
               <TableRow>
@@ -2033,12 +2030,11 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                           </p>
                         ))}
                         <span className="text-muted-foreground text-xs">
-                          {archive.phase === "upload_and_verify"
-                            ? t("Uploading and verifying")
-                            : archive.phase === "download_and_verify"
-                              ? t("Downloading and verifying")
-                              : t(archive.phase)}{" "}
-                          · {archive.progress}%
+                          {(() => {
+                            if (archive.phase === "upload_and_verify") return t("Uploading and verifying");
+                            if (archive.phase === "download_and_verify") return t("Downloading and verifying");
+                            return t(archive.phase);
+                          })()} · {archive.progress}%
                         </span>
                       </div>
                     </TableCell>
@@ -3026,7 +3022,9 @@ function CategoryManagementSheet({
     void moveTask(task, destination.slice("category:".length));
   }
 
-  const saveLabel = saving ? t("Saving") : selectedView === "new" ? t("Create category") : t("Save changes");
+  let saveLabel = t("Save changes");
+  if (saving) saveLabel = t("Saving");
+  else if (selectedView === "new") saveLabel = t("Create category");
 
   return (
     <>
@@ -3528,7 +3526,7 @@ function CreateTaskSheet({
               <FieldLabel htmlFor="task-credentials">{t("Test accounts (optional)")}</FieldLabel>
               <div className="grid gap-2">
                 {credentials.map((c, i) => (
-                  <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                  <div key={`${c.domain}-${c.username}`} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
                     <Input
                       placeholder={t("domain (e.g. target.example.com)")}
                       value={c.domain}
@@ -3683,7 +3681,7 @@ function CreateTaskSheet({
                   </p>
                   {targetGateMode === "off" &&
                     interceptRules.some((r) => r.enabled && r.action !== "allow" && r.pattern.trim() !== "") && (
-                      <p className="text-xs text-amber-600 dark:text-amber-400">
+                      <p className="text-amber-600 text-xs dark:text-amber-400">
                         {t(
                           "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.",
                         )}
