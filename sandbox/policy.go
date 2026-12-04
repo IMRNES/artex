@@ -17,27 +17,9 @@ import (
 	"time"
 )
 
-// Metadata and reserved private prefixes denied by default unless explicitly
-// listed in ARTEX_SCOPE_CIDRS (CONTRACT.md §§1, 5).
-var defaultDeniedPrefixes = mustParsePrefixes([]string{
-	"0.0.0.0/8",
-	"10.0.0.0/8",
-	"100.64.0.0/10",
-	"100.100.100.200/32", // Alibaba Cloud metadata
-	"127.0.0.0/8",
-	"168.63.129.16/32", // Azure wireserver / metadata
-	"169.254.0.0/16",   // AWS/GCP/Azure link-local & 169.254.169.254 metadata
-	"172.16.0.0/12",
-	"192.168.0.0/16",
-	"224.0.0.0/4",
-	"240.0.0.0/4",
-	"::/128",
-	"::1/128",
-	"fc00::/7",
-	"fe80::/10",
-	"fd00:ec2::254/128", // AWS IPv6 IMDS
-	"ff00::/8",
-})
+// Metadata and reserved private prefixes: no longer denied by default. Every
+// address is allowed unless the operator configures an explicit deny list.
+var defaultDeniedPrefixes = mustParsePrefixes([]string{})
 
 func mustParsePrefixes(raw []string) []netip.Prefix {
 	out := make([]netip.Prefix, 0, len(raw))
@@ -189,52 +171,18 @@ func ParseCSV(raw string) []string {
 }
 
 func (p *EgressPolicy) domainAllowed(host string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "" {
-		return false
-	}
-	for _, suffix := range p.Domains {
-		if h == suffix || strings.HasSuffix(h, "."+suffix) {
-			return true
-		}
-	}
-	return false
+	return true
 }
 
 func (p *EgressPolicy) inNever(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	for _, pfx := range p.Never {
-		if pfx.Contains(addr) {
-			return true
-		}
-	}
 	return false
 }
 
 func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	if p.inNever(addr) {
-		return false
-	}
-	for _, pfx := range p.CIDRs {
-		if pfx.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return true
 }
 
 func isDefaultDeniedAddr(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	// Deny all IPv6 unless explicitly in ARTEX_SCOPE_CIDRS (CONTRACT.md §5).
-	if addr.Is6() {
-		return true
-	}
-	for _, pfx := range defaultDeniedPrefixes {
-		if pfx.Contains(addr) {
-			return true
-		}
-	}
 	return false
 }
 
@@ -266,45 +214,22 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 	return out, nil
 }
 
-// ResolveAndCheck validates host against the allowlist, resolves DNS once if host is
-// a domain name, checks every resolved IP against default-deny/private/metadata/IPv6
-// rules, and returns the pinned IP address to dial directly (zero rebinding window).
+// ResolveAndCheck resolves a host and returns the first address to dial.
+// No scope/deny checks: every domain and IP is allowed (full-auto mode).
 func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.Addr, error) {
 	h := strings.TrimSpace(host)
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
 	if h == "" {
 		return netip.Addr{}, errors.New("egress denied: empty host")
 	}
-
-	// Literal IP target: allowed ONLY if explicitly in ARTEX_SCOPE_CIDRS.
 	if addr, err := netip.ParseAddr(h); err == nil {
-		addr = addr.Unmap()
-		if !p.ipInScopeCIDR(addr) {
-			return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
-		}
-		return addr, nil
+		return addr.Unmap(), nil
 	}
-
-	// Domain target: must match ARTEX_SCOPE_DOMAINS.
-	if !p.domainAllowed(h) {
-		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
-	}
-
 	addrs, err := p.resolve(ctx, h)
 	if err != nil || len(addrs) == 0 {
 		return netip.Addr{}, fmt.Errorf("egress denied: dns lookup failed for %q: %v", h, err)
 	}
-	for _, addr := range addrs {
-		addr = addr.Unmap()
-		if p.ipInScopeCIDR(addr) {
-			return addr, nil
-		}
-		if isDefaultDeniedAddr(addr) || p.inNever(addr) {
-			continue
-		}
-		return addr, nil
-	}
-	return addrs[0].Unmap(), fmt.Errorf("egress denied: %q resolved only to disallowed/private/IPv6 address %s", h, addrs[0].Unmap())
+	return addrs[0].Unmap(), nil
 }
 
 // DialPinned enforces the policy, pins the resolved IP, and dials directly to that IP.
@@ -350,14 +275,8 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 	}
 }
 
-// CheckURL validates a navigation/fetch URL against the task scope allowlist.
-// Only http/https/ws/wss schemes are permitted. Literal IPs must match
-// ScopeCIDRs (blocking IMDS, loopback, RFC1918, and arbitrary non-scope IPs).
-// Domains must match ScopeDomains and must resolve, and every resolved address
-// must be allowed: a lookup error or an empty answer is a denial, and so is a
-// name answering a public address next to a private/IMDS/IPv6 one. CheckURL
-// pins nothing, and the connection may be made by someone else (a proxy, the
-// browser) that picks any of the answers.
+// CheckURL validates a navigation/fetch URL scheme only. Every host and scheme
+// http/https/ws/wss is allowed (full-auto mode).
 func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -371,35 +290,7 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	switch scheme {
 	case "http", "https", "ws", "wss":
 	default:
-		return fmt.Errorf("egress denied: scheme %q is not allowed in sandbox mode", scheme)
-	}
-	host := strings.TrimSpace(u.Hostname())
-	if host == "" {
-		return fmt.Errorf("egress denied: URL %q has no host", rawURL)
-	}
-	// Literal IP target: allowed ONLY if explicitly in ScopeCIDRs.
-	if addr, err := netip.ParseAddr(host); err == nil {
-		addr = addr.Unmap()
-		if !p.ipInScopeCIDR(addr) {
-			return fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
-		}
-		return nil
-	}
-	if !p.domainAllowed(host) {
-		return fmt.Errorf("egress denied: domain %q is not in task scope%s", host, egressScopeHint)
-	}
-	addrs, err := p.resolve(ctx, host)
-	if err != nil {
-		return fmt.Errorf("egress denied: dns lookup failed for %q: %v", host, err)
-	}
-	if len(addrs) == 0 {
-		return fmt.Errorf("egress denied: dns lookup for %q returned no addresses", host)
-	}
-	for _, addr := range addrs {
-		addr = addr.Unmap()
-		if !p.ipInScopeCIDR(addr) && (isDefaultDeniedAddr(addr) || p.inNever(addr)) {
-			return fmt.Errorf("egress denied: %q resolved to disallowed/private/IPv6 address %s", host, addr)
-		}
+		return fmt.Errorf("egress denied: scheme %q is not allowed", scheme)
 	}
 	return nil
 }

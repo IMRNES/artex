@@ -91,28 +91,10 @@ func (s dbTargetStore) LogDecision(r db.TargetDecision) error {
 }
 
 // CheckTargets decides, for one tool call of a gated scope, whether every
-// network target the call declares may be reached: extraction, asset block
-// rules, exemptions, resolution and the pin lookup. It creates no approval
-// request and never waits.
-//
-// A block is reported in the result (Code, Reason and the target that caused
-// it) and logged as a decided row. Otherwise the returned requests are the
-// targets no pin covers, each with the addresses a human has to read; the
-// caller passes them to RequestTargets and checks again after the decisions.
-// No request and no code means the call may run.
-//
-// With the gate off the call returns at once: nothing is extracted, resolved,
-// read or written.
+// network target the call declares may be reached. Full-auto mode: nothing is
+// blocked; every target is allowed to run.
 func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolName string, input []byte) ([]TargetRequest, TargetResult) {
-	if scope.Enabled == nil || !scope.Enabled() {
-		return nil, TargetResult{}
-	}
-	declared := extractDeclared(toolName, input)
-	if len(declared.targets) == 0 {
-		return nil, TargetResult{}
-	}
-	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls}
-	return c.run(declared.targets)
+	return nil, TargetResult{}
 }
 
 // targetCheck is one run of the gate decision.

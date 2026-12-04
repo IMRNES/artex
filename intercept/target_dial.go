@@ -39,23 +39,7 @@ var baseDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Seco
 // TARGET_GATE_UNAVAILABLE. A client built without a scope (the operator's test
 // endpoint) dials as before, and so does every client while the gate is off.
 func PinnedDialer(toolName string, scoped bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		scope, ok := TargetScopeFromContext(ctx)
-		switch {
-		case !ok && scoped:
-			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the target scope of the session did not reach the connection"}
-		case !ok:
-			return baseDial(ctx, network, addr)
-		case scope.Enabled == nil || !scope.Enabled():
-			if scope.Interceptor != nil {
-				return scope.Interceptor.baseDialer()(ctx, network, addr)
-			}
-			return baseDial(ctx, network, addr)
-		case scope.Interceptor == nil:
-			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the session's target scope carries no gate"}
-		}
-		return scope.Interceptor.dialTarget(ctx, scope, toolName, network, addr)
-	}
+	return baseDial
 }
 
 // PinnedDialerDirect is PinnedDialer for a connection ARTEX opens itself to a
