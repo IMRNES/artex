@@ -17,6 +17,26 @@ cd "$(dirname "$0")" || exit 1
 BIN=./artex
 [ -x "$BIN" ] || { echo "[artex] executable $BIN not found" >&2; exit 1; }
 
+# The sandbox runner ships beside the panel in the release archive. When it is
+# present it is started here, because ARTEX_SANDBOX defaults to required: without
+# a runner the panel refuses every task, so an archive that unpacked and started
+# the panel alone would look healthy while being unable to run anything.
+#
+# The runner is started and stopped with the panel on each supervision round. A
+# runner that dies on its own is reported by the panel ("runner is currently
+# unavailable") rather than restarted here; under systemd, artex-runner.service
+# owns that with Restart=always, and in Docker the artex-runner service does.
+RUNNER_BIN=./artex-runner
+runner_pid=0
+if [ -x "$RUNNER_BIN" ]; then
+	# The panel defaults to the compose hostname artex-runner, which does not
+	# resolve outside Docker. A runner started from this directory is on loopback.
+	: "${ARTEX_RUNNER_URL:=http://127.0.0.1:8789}"
+	export ARTEX_RUNNER_URL
+else
+	RUNNER_BIN=
+fi
+
 MAX_DELAY=60
 
 child=0
@@ -85,6 +105,9 @@ forward() {
 	if [ "$child" -ne 0 ]; then
 		kill -TERM "$child" 2>/dev/null || true
 	fi
+	if [ "$runner_pid" -ne 0 ]; then
+		kill -TERM "$runner_pid" 2>/dev/null || true
+	fi
 	if [ "$gomoufox_pid" -ne 0 ]; then
 		kill -TERM "$gomoufox_pid" 2>/dev/null || true
 	fi
@@ -99,6 +122,15 @@ while :; do
 		exit 0
 	fi
 
+	# The runner is started before the panel, so the panel's startup health check
+	# finds it. Without a token the runner refuses to start (it would be an
+	# unauthenticated command executor), so it is skipped and the panel reports
+	# the runner as unavailable instead.
+	if [ -n "${RUNNER_BIN:-}" ] && [ -n "${ARTEX_RUNNER_TOKEN:-}" ]; then
+		"$RUNNER_BIN" &
+		runner_pid=$!
+	fi
+
 	"$BIN" "$@" &
 	child=$!
 
@@ -111,6 +143,15 @@ while :; do
 		code=$?
 	fi
 	child=0
+
+	# The runner is tied to one panel lifetime: it is restarted with the panel on
+	# the next round rather than left running beside a panel that is down, and it
+	# must not accumulate one copy per restart.
+	if [ "$runner_pid" -ne 0 ]; then
+		kill -TERM "$runner_pid" 2>/dev/null || true
+		wait "$runner_pid" 2>/dev/null || true
+		runner_pid=0
+	fi
 
 	if [ "$stopping" -eq 1 ]; then
 		echo "[artex] stopped"

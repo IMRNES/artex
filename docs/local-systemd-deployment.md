@@ -119,6 +119,8 @@ At every start the server runs an agent isolation self-test before it opens its 
 
 In degraded mode agent shells, custom tools, MCP stdio servers and the file tools run as `<artex-user>`, which owns `config.json`, `keys/` and `data/`: they can read the JWT signing key, the secret key and the database password. Do not use this deployment on a server that holds real targets or credentials.
 
+If you want a bare systemd unit **and** real isolation, do not run commands on this host at all: point the runner at the Daytona backend (`ARTEX_RUNNER_BACKEND=daytona`, see `docs/SANDBOX.md`). The agent then executes inside a Daytona sandbox with no route to this host's keys, and the degraded-mode warning stops applying because nothing privileged runs locally. That is the supported way to run production without Docker.
+
 A Linux server that runs as root with the privilege drop on (the Docker image) is held to the self-test instead: when isolation is broken there, the server refuses to start. `-dev-insecure-no-isolation` lets it start degraded anyway, for development only. The same rule leaves Windows, macOS and `dev.sh` (run as your own user) in degraded mode, with the same banners.
 
 ## Web setup

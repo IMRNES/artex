@@ -59,6 +59,83 @@ docker compose -f docker-compose.ghcr.yml up -d
 `docker-compose.sandbox.yml` is kept as a compatibility overlay; it is no longer
 required.
 
+## Backends: docker, kubernetes, daytona
+
+`artex-runner` speaks one `Backend` interface and ships three implementations.
+`ARTEX_RUNNER_BACKEND` picks one; it defaults to `docker`.
+
+| backend | isolation | needs on the host |
+|---|---|---|
+| `docker` | one worker container + one egress proxy container per task | a container runtime socket |
+| `kubernetes` | one worker pod + one proxy pod + NetworkPolicy per task | a cluster and a ServiceAccount |
+| `daytona` | one Daytona sandbox per task, off-host | an API key and a snapshot |
+
+### Daytona: isolation without a container runtime
+
+The Daytona backend exists so the panel and runner can run on a plain host — a
+bare systemd unit, a VM, a small box — and still have agent commands executed
+somewhere the agent cannot reach the panel's keys. Nothing privileged is needed
+locally: no Docker socket, no root, no cluster.
+
+Set:
+
+```bash
+ARTEX_RUNNER_BACKEND=daytona
+ARTEX_DAYTONA_API_KEY=...            # required
+ARTEX_DAYTONA_SNAPSHOT=artex-worker  # required
+ARTEX_DAYTONA_API_URL=https://app.daytona.io/api   # default
+ARTEX_DAYTONA_TARGET=                # optional region
+```
+
+Sizing and lifetime, all optional:
+
+```bash
+ARTEX_DAYTONA_CPU=2
+ARTEX_DAYTONA_MEMORY_GIB=4
+ARTEX_DAYTONA_DISK_GIB=10
+ARTEX_DAYTONA_AUTO_STOP_MINUTES=0        # 0 = never stop on idle
+ARTEX_DAYTONA_AUTO_ARCHIVE_MINUTES=0
+ARTEX_DAYTONA_AUTO_DELETE_MINUTES=0      # must be 0; anything else is refused
+ARTEX_DAYTONA_SYNC_TIMEOUT=5m
+ARTEX_DAYTONA_REMOTE_WORKSPACE=/workspace
+```
+
+The snapshot must be built from `Dockerfile.worker` and must contain
+`/usr/local/bin/artex-exec-wrap`. That wrapper enforces `timeout_ms` and the
+process-group kill; a snapshot without it fails every exec, because the runner
+invokes it explicitly rather than running argv bare.
+
+**How a task works.** Each task gets one sandbox, named `artex-<task-id>`,
+labelled `artex.managed_by=artex-runner` and `artex.task=<id>`. Before a command
+runs, the task's workspace on the panel (`/app/data/tasks/<id>`) is pushed into
+the sandbox; after the command — including a failed or timed-out one — it is
+pulled back. That round trip is what keeps the panel's file tools, uploads,
+`ask_operator` screenshots and evidence exports working unchanged: they read the
+local tree, and the sandbox is a copy of it.
+
+**Isolation boundary.** The agent runs as the snapshot's non-root user inside a
+Daytona sandbox with no route to the panel's filesystem, database or keys. That
+is stronger than a bare `systemd` unit running commands as the panel user.
+
+**What is lost versus docker/kubernetes.** The per-task egress proxy does not
+exist here. Scope enforcement becomes Daytona's own `networkAllowList` /
+`domainAllowList`, which are coarse: no MITM CA, no JSONL audit of every request,
+and no traffic fed into the panel's traffic view. A task with an empty scope gets
+Daytona's default open network, matching the other backends, where an empty scope
+means the proxy has nothing to permit. If you rely on per-request traffic
+evidence, use `docker` or `kubernetes` for that task.
+
+A scope change replaces the sandbox: the allow-list cannot be updated in place,
+so reusing it would run the task under the old policy. The runner deletes the old
+sandbox and creates a new one before the exec.
+
+**Recovery.** On startup the runner adopts every sandbox whose labels name this
+runner and whose task id is valid, so a restart does not leak sandboxes. A
+sandbox that reports no toolbox URL cannot be exec'd into and is deleted instead
+of adopted. Because `autoDeleteInterval` is fixed at 0, a stopped sandbox is
+deleted by Daytona itself, and the runner drops its entry so the next exec
+creates a fresh one.
+
 ## Breaking change: `ARTEX_SANDBOX=required` by default
 
 Starting with this release, `ARTEX_SANDBOX` defaults to **`required`**. If

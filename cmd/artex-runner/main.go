@@ -85,8 +85,20 @@ func buildBackend() (sandbox.Backend, error) {
 		}
 		log.Printf("[runner] backend=kubernetes namespace=%s claim=%s", b.Namespace(), cfg.DataClaim)
 		return b, nil
+	case sandbox.BackendDaytona:
+		cfg, err := sandbox.DaytonaConfigFromEnv()
+		if err != nil {
+			return nil, err
+		}
+		cfg.WorkspaceRoot = wsRoot
+		b, err := sandbox.NewDaytonaBackend(cfg)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("[runner] backend=daytona snapshot=%s remote=%s", cfg.Snapshot, b.RemoteWorkspace())
+		return b, nil
 	default:
-		return nil, fmt.Errorf("invalid %s=%q (want %q or %q)", sandbox.EnvRunnerBackend, kind, sandbox.BackendDocker, sandbox.BackendKubernetes)
+		return nil, fmt.Errorf("invalid %s=%q (want %q, %q or %q)", sandbox.EnvRunnerBackend, kind, sandbox.BackendDocker, sandbox.BackendKubernetes, sandbox.BackendDaytona)
 	}
 }
 

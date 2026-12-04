@@ -1,0 +1,702 @@
+package sandbox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeDaytona is a control-plane + toolbox stub.
+//
+// One server serves both: the control plane answers /sandbox*, and each
+// sandbox's toolbox answers /files* and /process*, addressed by the prefix the
+// fake puts in toolboxProxyUrl. That mirrors the real layout closely enough to
+// exercise URL construction, which is where most of this backend's bugs would
+// live.
+type fakeDaytona struct {
+	t   *testing.T
+	key string
+
+	mu        sync.Mutex
+	sandboxes map[string]*fakeSandbox
+	created   int
+	deleted   []string
+	stopped   []string
+
+	// createState is the state the next created sandbox reports before it
+	// flips to started; empty means started immediately.
+	createState string
+	// listNextCursor is echoed in the next list response, exercising pagination.
+	listNextCursor string
+	// execFunc answers /process/execute.
+	execFunc func(sb *fakeSandbox, body map[string]any) (int, string)
+	// failToolbox makes every toolbox call 500.
+	failToolbox bool
+}
+
+type fakeSandbox struct {
+	id      string
+	state   string
+	labels  map[string]string
+	allow   string
+	domains string
+	// noToolboxURL makes the list endpoint report no toolbox URL, the shape of a
+	// sandbox that failed before its toolbox came up.
+	noToolboxURL bool
+	// files is the sandbox filesystem: path -> content.
+	files map[string]string
+	// dirs records created directories.
+	dirs map[string]bool
+}
+
+func newFakeDaytona(t *testing.T) (*fakeDaytona, *httptest.Server) {
+	t.Helper()
+	f := &fakeDaytona{t: t, key: "test-key", sandboxes: map[string]*fakeSandbox{}}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	return f, srv
+}
+
+func (f *fakeDaytona) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if got := r.Header.Get("Authorization"); got != "Bearer "+f.key {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	// Toolbox routes are prefixed with the sandbox id.
+	if id, rest, ok := cutToolbox(r.URL.Path); ok {
+		sb := f.sandboxes[id]
+		if sb == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if f.failToolbox {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		f.serveToolbox(w, r, sb, rest)
+		return
+	}
+
+	switch {
+	case r.URL.Path == "/sandbox" && r.Method == http.MethodPost:
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		f.created++
+		id := "sb-" + string(rune('a'+f.created-1))
+		state := "started"
+		if f.createState != "" {
+			state = f.createState
+			f.createState = ""
+		}
+		labels := map[string]string{}
+		if l, ok := body["labels"].(map[string]any); ok {
+			for k, v := range l {
+				labels[k], _ = v.(string)
+			}
+		}
+		sb := &fakeSandbox{
+			id:      id,
+			state:   state,
+			labels:  labels,
+			files:   map[string]string{},
+			dirs:    map[string]bool{},
+			allow:   str(body["networkAllowList"]),
+			domains: str(body["domainAllowList"]),
+		}
+		f.sandboxes[id] = sb
+		json.NewEncoder(w).Encode(map[string]any{
+			"id":              id,
+			"state":           state,
+			"toolboxProxyUrl": "http://" + r.Host + "/toolbox",
+		})
+	case r.URL.Path == "/sandbox" && r.Method == http.MethodGet:
+		// The real API takes the label filter as a JSON object and paginates with
+		// a cursor. The fake honours both so Recover's parsing is exercised.
+		var want map[string]string
+		if raw := r.URL.Query().Get("labels"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &want); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		var items []map[string]any
+		for _, sb := range f.sandboxes {
+			match := true
+			for k, v := range want {
+				if sb.labels[k] != v {
+					match = false
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+			url := "http://" + r.Host + "/toolbox"
+			if sb.noToolboxURL {
+				url = ""
+			}
+			items = append(items, map[string]any{
+				"id": sb.id, "state": sb.state, "labels": sb.labels,
+				"toolboxProxyUrl": url,
+			})
+		}
+		resp := map[string]any{"items": items}
+		if f.listNextCursor != "" {
+			resp["nextCursor"] = f.listNextCursor
+		}
+		json.NewEncoder(w).Encode(resp)
+	case strings.HasPrefix(r.URL.Path, "/sandbox/"):
+		id := strings.TrimPrefix(r.URL.Path, "/sandbox/")
+		action := ""
+		if i := strings.Index(id, "/"); i >= 0 {
+			id, action = id[:i], id[i+1:]
+		}
+		sb := f.sandboxes[id]
+		if sb == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch {
+		case action == "" && r.Method == http.MethodGet:
+			json.NewEncoder(w).Encode(map[string]any{
+				"id": sb.id, "state": sb.state,
+				"toolboxProxyUrl": "http://" + r.Host + "/toolbox",
+			})
+		case action == "" && r.Method == http.MethodDelete:
+			delete(f.sandboxes, id)
+			f.deleted = append(f.deleted, id)
+			w.WriteHeader(http.StatusNoContent)
+		case action == "stop":
+			sb.state = "stopped"
+			f.stopped = append(f.stopped, id)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// cutToolbox splits /toolbox/<id>/<rest> into id and rest.
+func cutToolbox(p string) (id, rest string, ok bool) {
+	trimmed, found := strings.CutPrefix(p, "/toolbox/")
+	if !found {
+		return "", "", false
+	}
+	id, rest, _ = strings.Cut(trimmed, "/")
+	return id, "/" + rest, true
+}
+
+func (f *fakeDaytona) serveToolbox(w http.ResponseWriter, r *http.Request, sb *fakeSandbox, p string) {
+	switch {
+	case p == "/process/execute" && r.Method == http.MethodPost:
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		code, out := 0, ""
+		if f.execFunc != nil {
+			code, out = f.execFunc(sb, body)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"exitCode": code, "result": out})
+	case p == "/files/folder" && r.Method == http.MethodPost:
+		dir := r.URL.Query().Get("path")
+		if r.URL.Query().Get("mode") == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if sb.dirs[dir] {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		sb.dirs[dir] = true
+		w.WriteHeader(http.StatusCreated)
+	case p == "/files" && r.Method == http.MethodGet:
+		dir := r.URL.Query().Get("path")
+		if dir != "/workspace" && !sb.dirs[dir] && !f.hasFilesUnder(sb, dir) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var entries []map[string]any
+		seen := map[string]bool{}
+		prefix := strings.TrimSuffix(dir, "/") + "/"
+		for path := range sb.files {
+			if !strings.HasPrefix(path, prefix) {
+				continue
+			}
+			rel := strings.TrimPrefix(path, prefix)
+			name := strings.SplitN(rel, "/", 2)[0]
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			entries = append(entries, map[string]any{
+				"name":        name,
+				"isDirectory": strings.Contains(rel, "/"),
+			})
+		}
+		for d := range sb.dirs {
+			if !strings.HasPrefix(d, prefix) {
+				continue
+			}
+			rel := strings.TrimPrefix(d, prefix)
+			if strings.Contains(rel, "/") || seen[rel] {
+				continue
+			}
+			seen[rel] = true
+			entries = append(entries, map[string]any{"name": rel, "isDirectory": true})
+		}
+		json.NewEncoder(w).Encode(entries)
+	case p == "/files/download" && r.Method == http.MethodGet:
+		data, ok := sb.files[r.URL.Query().Get("path")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		io.WriteString(w, data)
+	case p == "/files/upload" && r.Method == http.MethodPost:
+		path := r.URL.Query().Get("path")
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		fh, _, err := r.FormFile("file")
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer fh.Close()
+		data, _ := io.ReadAll(fh)
+		sb.files[path] = string(data)
+		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (f *fakeDaytona) hasFilesUnder(sb *fakeSandbox, dir string) bool {
+	prefix := strings.TrimSuffix(dir, "/") + "/"
+	for p := range sb.files {
+		if strings.HasPrefix(p, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func newTestDaytona(t *testing.T, f *fakeDaytona, srv *httptest.Server) *DaytonaBackend {
+	t.Helper()
+	b, err := NewDaytonaBackend(DaytonaConfig{
+		APIURL:        srv.URL,
+		APIKey:        f.key,
+		Snapshot:      "artex-worker",
+		WorkspaceRoot: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestDaytonaRequiresKeyAndSnapshot(t *testing.T) {
+	if _, err := NewDaytonaBackend(DaytonaConfig{Snapshot: "s"}); err == nil {
+		t.Fatal("missing API key accepted")
+	}
+	if _, err := NewDaytonaBackend(DaytonaConfig{APIKey: "k"}); err == nil {
+		t.Fatal("missing snapshot accepted")
+	}
+	if _, err := NewDaytonaBackend(DaytonaConfig{APIKey: "k", Snapshot: "s", AutoDeleteMinutes: 5}); err == nil {
+		t.Fatal("non-zero auto-delete accepted; stopped sandboxes would leak")
+	}
+}
+
+func TestDaytonaPingRefusesBadKey(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	b.cfg.APIKey = "wrong"
+	if err := b.Ping(context.Background()); err == nil {
+		t.Fatal("bad API key accepted")
+	}
+	if err := newTestDaytona(t, f, srv).Ping(context.Background()); err != nil {
+		t.Fatalf("valid key rejected: %v", err)
+	}
+}
+
+func TestDaytonaExecSplitsStreamsAndCreatesSandboxOnce(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+
+	var nonceSeen string
+	f.execFunc = func(sb *fakeSandbox, body map[string]any) (int, string) {
+		// Recover the nonce from the emitted script, the way a real shell would.
+		script, _ := body["command"].(string)
+		i := strings.Index(script, "printf '\\n")
+		if i < 0 {
+			t.Errorf("script has no stderr separator: %q", script)
+			return 1, ""
+		}
+		rest := script[i+len("printf '\\n"):]
+		nonceSeen = strings.SplitN(rest, "STDERR", 2)[0]
+		return 0, "hello\n\n" + nonceSeen + "STDERR\nwarning\n"
+	}
+
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "in.txt"), []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"echo", "hi"}, TimeoutMS: 5000})
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if resp.Stdout != "hello\n" {
+		t.Errorf("stdout = %q, want %q", resp.Stdout, "hello\n")
+	}
+	if resp.Stderr != "warning\n" {
+		t.Errorf("stderr = %q, want %q", resp.Stderr, "warning\n")
+	}
+	if resp.ExitCode != 0 {
+		t.Errorf("exit = %d", resp.ExitCode)
+	}
+	if f.created != 1 {
+		t.Errorf("created %d sandboxes, want 1", f.created)
+	}
+	// The workspace was pushed before the command ran.
+	if got := f.sandboxes["sb-a"].files["/workspace/in.txt"]; got != "payload" {
+		t.Errorf("workspace not pushed: %q", got)
+	}
+	// A second exec reuses the sandbox.
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatalf("second exec: %v", err)
+	}
+	if f.created != 1 {
+		t.Errorf("second exec created another sandbox (%d total)", f.created)
+	}
+}
+
+func TestDaytonaExecPullsWorkspaceBack(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	f.execFunc = func(sb *fakeSandbox, body map[string]any) (int, string) {
+		// The command writes a file inside the sandbox.
+		sb.files["/workspace/out/report.txt"] = "found"
+		sb.dirs["/workspace/out"] = true
+		return 0, ""
+	}
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	os.MkdirAll(ws, 0o755)
+
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(ws, "out", "report.txt"))
+	if err != nil {
+		t.Fatalf("output not pulled back: %v", err)
+	}
+	if string(data) != "found" {
+		t.Errorf("pulled %q, want %q", data, "found")
+	}
+}
+
+func TestDaytonaExecPullsEvenWhenCommandFails(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	f.execFunc = func(sb *fakeSandbox, body map[string]any) (int, string) {
+		sb.files["/workspace/partial.txt"] = "half"
+		return 1, ""
+	}
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	os.MkdirAll(ws, 0o755)
+
+	resp, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"false"}, TimeoutMS: 5000})
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if resp.ExitCode != 1 {
+		t.Errorf("exit = %d, want 1", resp.ExitCode)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "partial.txt")); err != nil {
+		t.Errorf("failed command's output not pulled: %v", err)
+	}
+}
+
+func TestDaytonaScopeChangeReplacesSandbox(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	os.MkdirAll(ws, 0o755)
+
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	// Same empty scope reuses it.
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	if f.created != 1 {
+		t.Fatalf("created %d, want 1", f.created)
+	}
+	// A scope change must replace the sandbox: the allow-list cannot be updated
+	// in place, so reusing it would run the task under the old policy.
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{
+		Argv: []string{"true"}, TimeoutMS: 5000, ScopeDomains: []string{"example.com"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if f.created != 2 {
+		t.Fatalf("created %d after scope change, want 2", f.created)
+	}
+	if len(f.deleted) != 1 {
+		t.Errorf("old sandbox not deleted: %v", f.deleted)
+	}
+	if got := f.sandboxes["sb-b"].domains; got != "example.com" {
+		t.Errorf("allow-list = %q, want example.com", got)
+	}
+}
+
+func TestDaytonaDeleteRemovesSandboxButKeepsWorkspace(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	os.MkdirAll(ws, 0o755)
+	os.WriteFile(filepath.Join(ws, "keep.txt"), []byte("evidence"), 0o644)
+
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Delete(context.Background(), "task-1"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if len(f.deleted) != 1 {
+		t.Errorf("sandbox not deleted: %v", f.deleted)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "keep.txt")); err != nil {
+		t.Errorf("local workspace was destroyed: %v", err)
+	}
+	if err := b.Delete(context.Background(), "task-1"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("second delete = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDaytonaRecoverAdoptsRunningSandboxes(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	f.sandboxes["sb-x"] = &fakeSandbox{
+		id: "sb-x", state: "started",
+		labels: map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "task-9"},
+		files:  map[string]string{}, dirs: map[string]bool{},
+	}
+	f.sandboxes["sb-y"] = &fakeSandbox{
+		id: "sb-y", state: "started",
+		labels: map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "../escape"},
+		files:  map[string]string{}, dirs: map[string]bool{},
+	}
+	f.sandboxes["sb-z"] = &fakeSandbox{
+		id: "sb-z", state: "started",
+		labels: map[string]string{LabelManagedBy: "someone-else", LabelTask: "task-8"},
+		files:  map[string]string{}, dirs: map[string]bool{},
+	}
+
+	n, err := b.Recover(context.Background())
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("recovered %d, want 1 (only the valid managed sandbox)", n)
+	}
+	if b.tasks["task-9"] == nil {
+		t.Error("valid sandbox not adopted")
+	}
+	if b.tasks["../escape"] != nil {
+		t.Error("sandbox with an invalid task id was adopted")
+	}
+	if b.tasks["task-8"] != nil {
+		t.Error("sandbox owned by another manager was adopted")
+	}
+}
+
+func TestDaytonaRecoverDeletesSandboxWithoutToolboxURL(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	// A sandbox with no toolbox URL cannot be exec'd into. It is deleted rather
+	// than tracked, so it cannot become an orphan.
+	f.sandboxes["sb-x"] = &fakeSandbox{
+		id: "sb-x", state: "started", noToolboxURL: true,
+		labels: map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "task-9"},
+		files:  map[string]string{}, dirs: map[string]bool{},
+	}
+
+	n, err := b.Recover(context.Background())
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("recovered %d, want 0", n)
+	}
+	if len(f.deleted) != 1 || f.deleted[0] != "sb-x" {
+		t.Errorf("unusable sandbox not deleted: %v", f.deleted)
+	}
+	if b.tasks["task-9"] != nil {
+		t.Error("unusable sandbox was adopted")
+	}
+}
+
+func TestDaytonaRecoverFollowsCursor(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	f.sandboxes["sb-x"] = &fakeSandbox{
+		id: "sb-x", state: "started",
+		labels: map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "task-1"},
+		files:  map[string]string{}, dirs: map[string]bool{},
+	}
+	// The API reports a cursor that never advances. Recover must stop rather
+	// than loop forever on a server that keeps returning the same page.
+	f.listNextCursor = "same"
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := b.Recover(context.Background()); err != nil {
+			t.Errorf("recover: %v", err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Recover looped on a non-advancing cursor")
+	}
+}
+
+func TestDaytonaKillStopsSandboxWhenWrapperFails(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	os.MkdirAll(ws, 0o755)
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	// The wrapper cannot signal anything, so the sandbox must be stopped: only
+	// then is no process left running.
+	f.failToolbox = true
+	if err := b.Kill(context.Background(), "task-1"); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	if len(f.stopped) != 1 {
+		t.Errorf("sandbox not stopped as fallback: stopped=%v", f.stopped)
+	}
+	// The stopped sandbox is gone (autoDeleteInterval=0), so the entry must be
+	// dropped: the next exec has to create a new one rather than reuse a dead id.
+	if b.tasks["task-1"] != nil {
+		t.Error("stopped sandbox still tracked")
+	}
+	f.failToolbox = false
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatalf("exec after kill: %v", err)
+	}
+	if f.created != 2 {
+		t.Errorf("created %d sandboxes, want 2 (one before kill, one after)", f.created)
+	}
+}
+
+func TestDaytonaKillWrapperSuccessDoesNotStopSandbox(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	os.MkdirAll(ws, 0o755)
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	f.execFunc = func(sb *fakeSandbox, body map[string]any) (int, string) { return 0, "" }
+	if err := b.Kill(context.Background(), "task-1"); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	if len(f.stopped) != 0 {
+		t.Errorf("sandbox stopped even though the wrapper succeeded: %v", f.stopped)
+	}
+}
+
+func TestDaytonaExecRejectsInvalidTaskID(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	for _, id := range []string{"", "../etc", "a/b", " "} {
+		if _, err := b.Exec(context.Background(), id, ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000}); err == nil {
+			t.Errorf("task id %q accepted", id)
+		}
+	}
+}
+
+func TestDaytonaShellJoinQuotesHostileArgv(t *testing.T) {
+	cases := map[string]string{
+		"plain":      "'plain'",
+		"a b":        "'a b'",
+		"it's":       `'it'\''s'`,
+		"$(reboot)":  "'$(reboot)'",
+		"`id`":       "'`id`'",
+		"; rm -rf /": "'; rm -rf /'",
+		"a\nb":       "'a\nb'",
+	}
+	for in, want := range cases {
+		if got := shellJoin([]string{in}); got != want {
+			t.Errorf("shellJoin(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDaytonaRemoteWorkdirMapsWorkspaceRoot(t *testing.T) {
+	cases := map[string]string{
+		"/workspace":           "/remote",
+		"/workspace/sub":       "/remote/sub",
+		"/workspace/sub/deep":  "/remote/sub/deep",
+		"/workspace/../escape": "/remote",
+		"/etc":                 "/remote",
+	}
+	for in, want := range cases {
+		if got := daytonaRemoteWorkdir("/remote", in); got != want {
+			t.Errorf("daytonaRemoteWorkdir(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDaytonaScopeHashIsOrderIndependent(t *testing.T) {
+	a := daytonaScopeHash([]string{"a.com", "b.com"}, []string{"10.0.0.0/8"})
+	b := daytonaScopeHash([]string{"b.com", "a.com"}, []string{"10.0.0.0/8"})
+	if a != b {
+		t.Errorf("scope hash depends on order: %s != %s", a, b)
+	}
+	if a == daytonaScopeHash([]string{"a.com"}, nil) {
+		t.Error("different scopes hash the same")
+	}
+}
+
+func TestDaytonaWaitStartedTimesOutAndDeletesSandbox(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	f.createState = "starting"
+	// Every poll keeps reporting starting; the sandbox must not be left behind.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := b.createSandbox(ctx, "task-1", "hash", nil, nil); err == nil {
+		t.Fatal("sandbox that never started was accepted")
+	}
+	if len(f.deleted) != 1 {
+		t.Errorf("half-started sandbox not deleted: %v", f.deleted)
+	}
+}

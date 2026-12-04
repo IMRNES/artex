@@ -179,6 +179,8 @@ package_binary() {
   binary="$1"
   goos="$2"
   goarch="$3"
+  shift 3
+  extra_binaries=("$@")
   package_name="artex-${ARTEX_BUILD_VERSION}-${goos}-${goarch}"
   package_root="${ARTEX_PACKAGE_DIR}/${package_name}"
   archive="${ARTEX_PACKAGE_DIR}/${package_name}.zip"
@@ -187,6 +189,13 @@ package_binary() {
   rm -rf "$package_root" "$archive"
   mkdir -p "$package_root"
   cp "$binary" "$package_root/"
+  # Ship the runner and the exec wrapper beside the panel. Without artex-runner
+  # the default ARTEX_SANDBOX=required refuses every task, so an archive missing
+  # them is not usable on its own.
+  for extra in "${extra_binaries[@]}"; do
+    [ -f "$extra" ] || die "packaging expected $extra but it was not built"
+    cp "$extra" "$package_root/"
+  done
   # The guardian start script is the official entry point: the page's one-click
   # update relies on it to relaunch the process after it exits; running the artex
   # binary directly means it never comes back up after an update. Ship only the one
@@ -243,7 +252,37 @@ build_target() {
 
   compress_binary "$output" "$goos"
   if command -v file >/dev/null 2>&1; then file "$output"; fi
-  if [ "$ARTEX_PACKAGE" = "1" ]; then package_binary "$output" "$goos" "$goarch"; fi
+
+  # The sandbox runner and its exec wrapper are separate binaries. Without them
+  # the archive cannot run a task at all: ARTEX_SANDBOX=required is the default,
+  # so the panel refuses every task until a healthy runner answers on
+  # ARTEX_RUNNER_URL. They are built for the same target as the panel and land
+  # beside it, so `ARTEX_RUNNER_BACKEND=... artex-runner` works from the unpacked
+  # directory. artex-exec-wrap is Unix-only (main_other.go is a stub that exits 1),
+  # which is fine: the Docker and Kubernetes backends ship it in their images, and
+  # the Daytona backend requires it inside the snapshot.
+  output_dir="$(dirname "$output")"
+  extra_bins=()
+  for extra in artex-runner artex-exec-wrap; do
+    extra_name="$extra"
+    [ "$goos" = "windows" ] && extra_name="${extra}.exe"
+    extra_output="${output_dir}/${extra_name}"
+    info "Compiling ${goos}/${goarch}: ${extra}"
+    GOSUMDB="$ARTEX_GOSUMDB" \
+    CGO_ENABLED=0 \
+    GOOS="$goos" \
+    GOARCH="$goarch" \
+    go build \
+      -trimpath \
+      -ldflags "${LDFLAGS}" \
+      -o "$extra_output" \
+      "./cmd/${extra}"
+    compress_binary "$extra_output" "$goos"
+    if command -v file >/dev/null 2>&1; then file "$extra_output"; fi
+    extra_bins+=("$extra_output")
+  done
+
+  if [ "$ARTEX_PACKAGE" = "1" ]; then package_binary "$output" "$goos" "$goarch" "${extra_bins[@]}"; fi
   ok "Build complete: $output"
 }
 

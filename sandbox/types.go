@@ -25,6 +25,7 @@ const (
 
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
+	BackendDaytona    = "daytona"
 
 	DefaultRunnerURL     = "http://artex-runner:8789"
 	DefaultRunnerAddr    = ":8789"
