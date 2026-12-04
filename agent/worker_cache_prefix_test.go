@@ -249,7 +249,13 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 		{"worker1", req1On, runDir1, "inspect alpha auth", dom1},
 		{"worker2", req2On, runDir2, "inspect beta checkout", dom2},
 	} {
-		for _, needle := range []string{pair.runDir, pair.intent, "stay within test scope", "Start executing the intent above:", "<available-deferred-tools>", "mcp__demo__scanner"} {
+		// The intent summary and its "start executing" instruction ride in the
+		// framed launch user message (intent_task), not in the system prompt: the
+		// intent is agent-derived text and must not be able to frame itself as a
+		// system instruction. What stays in the dynamic segment is the per-run
+		// material — the run directory, the scope constraint and the deferred-tool
+		// block — so the static prefix remains byte-identical across siblings.
+		for _, needle := range []string{pair.runDir, "stay within test scope", "<available-deferred-tools>", "mcp__demo__scanner"} {
 			if !strings.Contains(pair.req.System[1], needle) {
 				t.Errorf("%s dynamic segment missing %q", pair.name, needle)
 			}
@@ -264,6 +270,16 @@ func TestWorkerExecuteCachePrefixEndToEnd(t *testing.T) {
 		}
 		rawMsgs, _ := json.Marshal(pair.req.Messages)
 		userMsg := string(rawMsgs)
+		// The intent itself, and the instruction to act on it, must be in the user
+		// turn — and must not have leaked back into either system segment.
+		for _, needle := range []string{pair.intent, "Start executing it:"} {
+			if !strings.Contains(userMsg, needle) {
+				t.Errorf("%s launch user message missing %q", pair.name, needle)
+			}
+			if strings.Contains(pair.req.System[0], needle) || strings.Contains(pair.req.System[1], needle) {
+				t.Errorf("%s system prompt unexpectedly contains %q", pair.name, needle)
+			}
+		}
 		if !strings.Contains(userMsg, pair.domain) || !strings.Contains(userMsg, "field=intent_assets]]") {
 			t.Errorf("%s launch user message missing framed intent_assets for %q", pair.name, pair.domain)
 		}

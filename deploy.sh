@@ -12,6 +12,12 @@
 #
 # The compose file is fetched from the same commit, so the topology a deploy
 # applies matches the code it ships. The host keeps no checkout of its own.
+#
+# When $APP/.deploy-mode contains "systemd", this script deploys the release
+# archive from GitHub instead of a container image: it downloads the zip CI built
+# for the same commit, installs the three binaries and restarts the units. That
+# file is the switch the cutover in docs/production-systemd-migration.md sets, so
+# a push to main does not drag a migrated host back onto Docker.
 set -euo pipefail
 
 APP=/opt/artex
@@ -96,6 +102,81 @@ if curl -fsSL --max-time 30 "$RAW/$sha/deploy.sh" -o "$self"; then
 else
   rm -f "$self"
   die "cannot fetch deploy.sh at $sha"
+fi
+
+# ── systemd mode ────────────────────────────────────────────────────────────
+# A host that has been migrated off Docker says so in .deploy-mode. From then on
+# a deploy installs the release archive for this commit and restarts the units.
+# Without this branch the compose path below would start containers again and
+# undo the cutover, and two panels would share one database.
+if [ "$(cat "$APP/.deploy-mode" 2>/dev/null || echo compose)" = "systemd" ]; then
+  say "── systemd deploy ──"
+  say "commit : $sha"
+
+  # CI builds the archive for this commit and attaches it to the run. The version
+  # in the file name is the tag CI cut, which this script does not know, so the
+  # asset is found by the run instead of by name. The API is queried directly:
+  # `gh run list --commit` answers an empty list for a run that exists.
+  command -v gh >/dev/null 2>&1 || die "systemd deploy needs gh on PATH"
+  run_id=$(gh api "repos/IMRNES/artex/actions/runs?head_sha=$sha&per_page=5" \
+    --jq '[.workflow_runs[] | select(.name == "Build")][0].id // empty' 2>/dev/null || true)
+  [ -n "$run_id" ] || die "no Build workflow run found for $sha"
+
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  say "run    : $run_id"
+  # -R because the host keeps no checkout: without it gh insists on being run
+  # from inside a git repository.
+  gh run download "$run_id" -R IMRNES/artex -n "pkg-linux-amd64" -D "$tmp" \
+    || die "cannot download pkg-linux-amd64 from run $run_id (is the run finished?)"
+  zip=$(ls "$tmp"/*.zip 2>/dev/null | head -1)
+  [ -n "$zip" ] || die "the artifact for run $run_id contains no zip"
+  unzip -qo "$zip" -d "$tmp/x" || die "cannot unpack $zip"
+
+  root=$(ls -d "$tmp"/x/artex-*-linux-amd64 2>/dev/null | head -1)
+  [ -n "$root" ] || die "the archive does not contain artex-*-linux-amd64/"
+  # An archive without the runner cannot run a task at all (ARTEX_SANDBOX
+  # defaults to required), so refuse it before stopping the running panel.
+  for bin in artex artex-runner artex-exec-wrap; do
+    [ -x "$root/$bin" ] || die "the archive is missing $bin; refusing to deploy it"
+  done
+
+  # Install beside the old binaries, then swap: install(1) writes a fresh file
+  # rather than truncating a running executable, so the panel keeps running until
+  # the restart below.
+  say "── install ──"
+  for bin in artex artex-runner artex-exec-wrap; do
+    install -m 0755 "$root/$bin" "$APP/$bin.new"
+    mv -f "$APP/$bin.new" "$APP/$bin"
+    say "installed $APP/$bin"
+  done
+
+  # The units travel with the commit, like the compose file does.
+  for unit in artex.service artex-runner.service; do
+    if curl -fsSL --max-time 30 "$RAW/$sha/docs/examples/$unit" -o "$tmp/$unit"; then
+      if ! cmp -s "$tmp/$unit" "/etc/systemd/system/$unit"; then
+        install -m 0644 "$tmp/$unit" "/etc/systemd/system/$unit"
+        say "updated /etc/systemd/system/$unit"
+        systemctl daemon-reload
+      fi
+    else
+      say "WARNING: cannot fetch $unit at $sha; keeping the installed one"
+    fi
+  done
+
+  say "── restart ──"
+  systemctl restart artex-runner || die "artex-runner failed to restart"
+  systemctl restart artex || die "artex failed to restart"
+  if wait_healthy; then
+    say "healthy"
+  else
+    journalctl -u artex -n 40 --no-pager || true
+    die "the panel did not become healthy after the restart"
+  fi
+  printf '%s\n' "$tag" > "$APP/.previous-tag"
+  printf '%s\n' "$sha" > "$STATE"
+  say "deployed $sha (systemd)"
+  exit 0
 fi
 
 say "── pre-flight ──"
