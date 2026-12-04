@@ -642,6 +642,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir, w.preset)
 	dynamicTail += frameLessonsBlock(w.lessonsBlock)
+	// Tell the worker which hosts the egress proxy will actually dial. Both of its
+	// failure modes look alike otherwise — an empty resolver and a scope 403 — and
+	// workers read either one as "the platform cannot reach the target", which
+	// produces the one handoff that cannot help.
+	if info, ok := SandboxRunInfoFromContext(ctx); ok {
+		dynamicTail += egressScopeBlock(info.ScopeDomains, info.ScopeCIDRs)
+	}
 	if w.wantConstraints() {
 		dynamicTail += constraintBlock(ts) // inject the operation constraints (if any) into the system prompt; the worker strictly obeys them during execution
 	}
