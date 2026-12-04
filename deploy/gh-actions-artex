@@ -1,0 +1,69 @@
+#!/bin/bash
+# The only thing the ARTEX deploy key can run on imrnes.
+#
+# Installed at /usr/local/bin/gh-actions-artex and referenced from
+# authorized_keys as a forced command, so a leaked key cannot open a shell: ssh
+# runs this script with the requested command in SSH_ORIGINAL_COMMAND, and
+# anything outside the allowlist is refused.
+#
+# The allowlist is two commands, because a deploy here is a pull, not a build:
+#   status         - prove the key works before the workflow tries to deploy
+#   deploy <sha>   - pull ghcr.io/imrnes/artex:sha-<sha> and restart the container
+#
+# The sha is validated here as well as in deploy.sh: this script is the trust
+# boundary, and passing an arbitrary string through to a script that builds an
+# image reference is how a tag like `latest; rm -rf /` would get in.
+
+set -euo pipefail
+
+DEPLOY_SCRIPT=/opt/artex/deploy.sh
+
+log() { logger -t gh-actions-artex -- "$*" 2>/dev/null || true; }
+
+case "${SSH_ORIGINAL_COMMAND:-}" in
+  status)
+    if [ -x "$DEPLOY_SCRIPT" ]; then
+      echo "ready: deploy script present"
+      # The workflow reads this to decide what to wait for: a systemd host
+      # installs the release archive and never needs the container images, so it
+      # must not sit behind the docker and sandbox jobs.
+      mode=$(cat /opt/artex/.deploy-mode 2>/dev/null || echo compose)
+      echo "mode: $mode"
+      if [ "$mode" = "systemd" ]; then
+        echo "deploy: release archive, units artex and artex-runner"
+      elif docker image inspect ghcr.io/imrnes/artex:latest >/dev/null 2>&1; then
+        echo "image: ghcr.io/imrnes/artex:latest is present"
+      else
+        echo "image: ghcr.io/imrnes/artex:latest not pulled yet"
+      fi
+    else
+      echo "not ready: $DEPLOY_SCRIPT is missing" >&2
+      exit 1
+    fi
+    ;;
+  deploy\ *)
+    arg=${SSH_ORIGINAL_COMMAND#deploy }
+    # Only a 40-character lowercase hex commit, with or without the sha- prefix.
+    # Everything else is refused before it reaches the deploy script.
+    case "$arg" in
+      sha-*) sha=${arg#sha-} ;;
+      *)     sha=$arg ;;
+    esac
+    if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+      log "refused deploy with malformed sha: $arg"
+      echo "refused: deploy takes a 40-character commit sha" >&2
+      exit 1
+    fi
+    log "deploy requested for $sha"
+    exec bash "$DEPLOY_SCRIPT" "$sha"
+    ;;
+  ""|shell|bash|sh|-bash)
+    echo "this key is restricted to the deploy allowlist" >&2
+    exit 1
+    ;;
+  *)
+    log "refused command: $SSH_ORIGINAL_COMMAND"
+    echo "refused: only 'status' and 'deploy <sha>' are allowed" >&2
+    exit 1
+    ;;
+esac

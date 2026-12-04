@@ -461,17 +461,67 @@ jobs:
           docker buildx imagetools create "${args[@]}" "$ref:sha-$GITHUB_SHA"
           docker buildx imagetools inspect "$ref:$NUMBER" --format '{{json .Manifest.Digest}}'
 
+  # Which deployment the host expects, decided by the host and not by the
+  # workflow. A systemd host installs the release archive and restarts its units,
+  # so it must not wait for the container images; a compose host pulls
+  # ghcr.io/imrnes/artex:sha-<sha>, so it must. The answer lives in
+  # /opt/artex/.deploy-mode, which the forced command reports as `mode:`.
+  deploy-mode:
+    name: Deploy mode
+    needs: [ci, package]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production
+    outputs:
+      mode: ${{ steps.probe.outputs.mode }}
+    steps:
+      - name: Install the deploy key
+        env:
+          KEY_PATH: ${{ runner.temp }}/deploy_key
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.SSH_PRIVATE_KEY }}" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          ssh-keygen -y -f "$KEY_PATH" >/dev/null
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+      - name: Read the host's deploy mode
+        id: probe
+        env:
+          DEPLOY_KEY: ${{ runner.temp }}/deploy_key
+        run: |
+          set -euo pipefail
+          # `status` is the allowlisted probe. An older forced command does not
+          # print a mode; treat that as compose, which is what it deployed.
+          out=$(ssh -i "$DEPLOY_KEY" -o BatchMode=yes -o ConnectTimeout=20 \
+                  "$VPS_USER@$VPS_HOST" "status")
+          printf '%s\n' "$out"
+          mode=$(printf '%s\n' "$out" | sed -n 's/^mode: *//p' | head -1)
+          case "$mode" in
+            systemd) ;;
+            compose|"") mode=compose ;;
+            *) echo "::error::the host reported an unknown deploy mode: $mode"; exit 1 ;;
+          esac
+          echo "host deploys with: $mode"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+      - name: Clean up the key
+        if: always()
+        run: rm -f "${{ runner.temp }}/deploy_key"
+
   # Deploy is a pull, not a build. The host gets a restricted SSH key that can
   # run exactly one command (`/usr/local/bin/gh-actions-artex`), which in turn
-  # runs /opt/artex/deploy.sh with the tag this run published.
+  # runs /opt/artex/deploy.sh with the commit this run built.
+  #
+  # The two jobs below are the same deploy against different waits: a systemd
+  # host installs the archive `package` produced and never touches an image, so
+  # gating it on `docker`/`sandbox` would make every deploy wait for work it does
+  # not consume. A compose host pulls the image `docker` published and the
+  # sandbox images its workers run, so it waits for those.
   deploy:
-    name: Deploy
-    needs: [ci, docker, sandbox]
-    # Every push to main deploys — that is the whole point of the pipeline. The
-    # tag is cut by the version job in this same run, so a merge needs no second
-    # action from anyone. `ci` is a need rather than only an `if` so that a red
-    # gate stops the deploy before it starts.
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    name: Deploy (systemd)
+    needs: [ci, package, deploy-mode]
+    if: needs.deploy-mode.outputs.mode == 'systemd'
     runs-on: ubuntu-latest
     environment: production
     concurrency:
@@ -497,8 +547,6 @@ jobs:
           DEPLOY_KEY: ${{ runner.temp }}/deploy_key
         run: |
           set -euo pipefail
-          # `status` is an allowlisted command; `true` is not, and its refusal
-          # would read as "cannot SSH" when the key is fine.
           ssh -i "$DEPLOY_KEY" -o BatchMode=yes -o ConnectTimeout=20 \
               "$VPS_USER@$VPS_HOST" "status"
 
@@ -519,12 +567,61 @@ jobs:
           ssh -i "$DEPLOY_KEY" -o BatchMode=yes -o ConnectTimeout=20 \
               "$VPS_USER@$VPS_HOST" "deploy $TAG"
       - name: Verify the deployment answers
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 25 \
+                   https://motherofgod.imrnes.team/api/health)
+          echo "GET /api/health -> $code"
+          [ "$code" = "200" ] || { echo "::error::the deployment did not answer"; exit 1; }
+      - name: Clean up the key
+        if: always()
+        run: rm -f "${{ runner.temp }}/deploy_key"
+
+  deploy-compose:
+    name: Deploy (compose)
+    needs: [ci, docker, sandbox, deploy-mode]
+    if: needs.deploy-mode.outputs.mode == 'compose'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: artex-deploy
+      cancel-in-progress: false
+    steps:
+      - name: Install the deploy key
+        env:
+          KEY_PATH: ${{ runner.temp }}/deploy_key
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.SSH_PRIVATE_KEY }}" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          ssh-keygen -y -f "$KEY_PATH" >/dev/null
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+      - name: Verify the host is reachable and the key is restricted
         env:
           DEPLOY_KEY: ${{ runner.temp }}/deploy_key
         run: |
           set -euo pipefail
-          # Read back through the real hostname: a container can be "Up" while
-          # Caddy serves a 502, so the health endpoint behind TLS is the check.
+          ssh -i "$DEPLOY_KEY" -o BatchMode=yes -o ConnectTimeout=20 \
+              "$VPS_USER@$VPS_HOST" "status"
+          if ssh -i "$DEPLOY_KEY" -o BatchMode=yes -o ConnectTimeout=20 \
+               "$VPS_USER@$VPS_HOST" "id" 2>/dev/null; then
+            echo "::error::the deploy key obtained a shell - refusing to deploy"
+            exit 1
+          fi
+          echo "key is restricted to the deploy allowlist (shell refused as expected)"
+      - name: Deploy
+        env:
+          DEPLOY_KEY: ${{ runner.temp }}/deploy_key
+          TAG: sha-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ssh -i "$DEPLOY_KEY" -o BatchMode=yes -o ConnectTimeout=20 \
+              "$VPS_USER@$VPS_HOST" "deploy $TAG"
+      - name: Verify the deployment answers
+        run: |
+          set -euo pipefail
           code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 25 \
                    https://motherofgod.imrnes.team/api/health)
           echo "GET /api/health -> $code"
