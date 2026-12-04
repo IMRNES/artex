@@ -125,15 +125,22 @@ if [ "$(cat "$APP/.deploy-mode" 2>/dev/null || echo compose)" = "systemd" ]; the
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   say "run    : $run_id"
-  # -R because the host keeps no checkout: without it gh insists on being run
-  # from inside a git repository.
-  gh run download "$run_id" -R IMRNES/artex -n "pkg-linux-amd64" -D "$tmp" \
+  # The artifact zip is fetched through the API and unpacked by hand, because
+  # `gh run download` refuses this artifact ("would result in path traversal"):
+  # the zip holds a single nested archive, not a directory tree, and gh will not
+  # write it. The API returns the same bytes without that check.
+  art_id=$(gh api "repos/IMRNES/artex/actions/runs/$run_id/artifacts" \
+    --jq '.artifacts[] | select(.name == "pkg-linux-amd64") | .id' 2>/dev/null | head -1)
+  [ -n "$art_id" ] || die "run $run_id has no pkg-linux-amd64 artifact"
+  gh api "repos/IMRNES/artex/actions/artifacts/$art_id/zip" > "$tmp/art.zip" \
     || die "cannot download pkg-linux-amd64 from run $run_id (is the run finished?)"
-  zip=$(ls "$tmp"/*.zip 2>/dev/null | head -1)
-  [ -n "$zip" ] || die "the artifact for run $run_id contains no zip"
-  unzip -qo "$zip" -d "$tmp/x" || die "cannot unpack $zip"
+  unzip -qo "$tmp/art.zip" -d "$tmp/x" || die "cannot unpack the artifact zip"
+  # That zip contains the release zip, which is what carries the binaries.
+  zip=$(ls "$tmp"/x/*.zip 2>/dev/null | head -1)
+  [ -n "$zip" ] || die "the artifact for run $run_id contains no release zip"
+  unzip -qo "$zip" -d "$tmp/y" || die "cannot unpack $zip"
 
-  root=$(ls -d "$tmp"/x/artex-*-linux-amd64 2>/dev/null | head -1)
+  root=$(ls -d "$tmp"/y/artex-*-linux-amd64 2>/dev/null | head -1)
   [ -n "$root" ] || die "the archive does not contain artex-*-linux-amd64/"
   # An archive without the runner cannot run a task at all (ARTEX_SANDBOX
   # defaults to required), so refuse it before stopping the running panel.
