@@ -152,3 +152,23 @@ func TestUnavailableLogNamesSandboxWhenDelegated(t *testing.T) {
 		})
 	}
 }
+
+// ARTEX_SANDBOX unset means required (sandbox.ModeFromEnv): the panel's default is
+// to delegate. Reading the raw variable would answer "not delegated" on every host
+// that relies on that default, which is exactly where the wrong line was printed.
+func TestUnavailableLogDelegatesWhenModeUnset(t *testing.T) {
+	t.Setenv("ARTEX_SANDBOX", "")
+	if !SandboxExecDelegated() {
+		t.Fatal("an unset ARTEX_SANDBOX must count as delegated: required is the default")
+	}
+	out := captureLog(t, func() {
+		// A distinct reason keeps logExecOnce from suppressing this line because an
+		// earlier subtest already printed the same text.
+		if _, err := (ExecPrivilege{}).unavailable(false, "no root for the unset-default case"); err != nil {
+			t.Fatalf("unavailable: %v", err)
+		}
+	})
+	if !strings.Contains(out, "run in the task sandbox") {
+		t.Fatalf("log = %q, want it to name the sandbox", out)
+	}
+}

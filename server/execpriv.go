@@ -5,7 +5,6 @@ import (
 	"log"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -91,8 +90,13 @@ func (p ExecPrivilege) unavailable(explicit bool, why string) (ExecPrivilege, er
 
 // SandboxExecDelegated reports whether agent execution is delegated to the sandbox
 // runner, so that no agent process starts in this binary.
+//
+// It asks ModeFromEnv rather than reading the variable: unset means required (that
+// is the panel's default), so comparing the raw value to "required" would answer
+// false on exactly the hosts that delegate.
 func SandboxExecDelegated() bool {
-	return strings.TrimSpace(os.Getenv(sandbox.EnvSandboxMode)) == sandbox.ModeRequired
+	mode, err := sandbox.ModeFromEnv()
+	return err == nil && mode == sandbox.ModeRequired
 }
 
 var execLogOnce sync.Map
