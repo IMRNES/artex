@@ -28,6 +28,16 @@ type SandboxExecutor struct {
 	Mode          string
 	Runner        SandboxRunner
 	OnUnavailable func(taskID string, err error)
+	// ScopeFor re-reads a task's operator-approved egress scope at exec time.
+	//
+	// The run context carries a scope snapshot taken when the run started, which
+	// is wrong for the one case that matters: an operator approving a host while
+	// the run is already in flight. Without this the approval is invisible until
+	// the next run, so a worker keeps hitting the same 403 and concludes the
+	// target is unreachable. Re-reading here means the very next command sees the
+	// new scope. Nil keeps the snapshot behaviour (tests, and any caller that has
+	// no database).
+	ScopeFor func(taskID string) (domains, cidrs []string)
 }
 
 var activeSandboxExecutor atomic.Pointer[SandboxExecutor]
@@ -113,6 +123,13 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		Env:          sandbox.FilterPanelEnv(env),
 		ScopeDomains: info.ScopeDomains,
 		ScopeCIDRs:   info.ScopeCIDRs,
+	}
+	// Prefer a fresh read: the snapshot in ctx was taken when the run started, so
+	// it misses a scope the operator approved while the run was in flight.
+	if ex.ScopeFor != nil {
+		if d, c := ex.ScopeFor(info.TaskID); len(d) > 0 || len(c) > 0 {
+			req.ScopeDomains, req.ScopeCIDRs = d, c
+		}
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	// A run deadline or task cancellation says nothing about runner health.

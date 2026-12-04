@@ -259,6 +259,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			Mode:          s.sandboxMode,
 			Runner:        s.sandboxClient,
 			OnUnavailable: s.pauseTaskForSandboxFailure,
+			// Re-read the approved scope on every exec so an operator approval takes
+			// effect for the run already in flight, not only the next one.
+			ScopeFor: func(taskID string) ([]string, []string) {
+				info := taskSandboxRunInfo(m.pg, dataDir, taskID)
+				return info.ScopeDomains, info.ScopeCIDRs
+			},
 		})
 	}
 	s.initSetupToken()
