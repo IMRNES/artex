@@ -23,9 +23,6 @@ const (
 	// @playwright/mcp` to the image's playwright-mcp binary. It stays because a
 	// row the operator edited by hand must not be rewritten a second time.
 	browserMCPDirectBinSetting = "browser_mcp_direct_bin_v1"
-	// browserMCPCamoufoxSetting records that the seeded row was switched from the
-	// stdio Playwright MCP to the HTTP Camoufox service.
-	browserMCPCamoufoxSetting = "browser_mcp_camoufox_v1"
 )
 
 // browserMCPSeedArgs is the JSON args array for a fresh browser MCP row. Empty:
@@ -106,39 +103,61 @@ func isSeededBrowserRow(transport, command string) bool {
 	return command == "" || command == browserMCPCommand
 }
 
-// migrateBrowserMCPToCamoufox switches the seeded browser row to the Camoufox
-// HTTP service, once. The row it replaces is the stdio Playwright MCP, which
-// ARTEX_SANDBOX=required skips, so leaving it in place would mean every task
-// runs without a browser. Only the row this package seeds is touched: a row the
-// operator renamed or repointed (a different URL, a different transport that is
-// not stdio) is left exactly as it is.
+// migrateBrowserMCPToCamoufox makes the browser row point at the Camoufox HTTP
+// service with a working Authorization header. The row it replaces is the stdio
+// Playwright MCP, which ARTEX_SANDBOX=required skips, so leaving it in place
+// would mean every task runs without a browser. Only a row this package seeds is
+// touched: a row the operator repointed (a different URL, a transport that is
+// neither stdio nor http-to-this-service) is left exactly as it is.
+//
+// It runs on every start and is idempotent, because the token can be rotated in
+// .env and the row has to follow. Without a token it does nothing at all — the
+// service rejects every request unauthenticated, so a half-written row would be
+// worse than the stdio row it replaces.
 func (d *DB) migrateBrowserMCPToCamoufox(token string) error {
-	if v, _, _ := d.GetSetting(browserMCPCamoufoxSetting); v == "done" {
+	if token == "" {
 		return nil
 	}
 	var id int64
 	var transport string
 	var command, url string
-	err := d.QueryRow(`SELECT id, transport, COALESCE(command,''), COALESCE(url,'') FROM mcp_servers WHERE name=$1`, browserMCPName).
-		Scan(&id, &transport, &command, &url)
+	var envRaw []byte
+	err := d.QueryRow(`SELECT id, transport, COALESCE(command,''), COALESCE(url,''), COALESCE(env,'{}'::jsonb) FROM mcp_servers WHERE name=$1`, browserMCPName).
+		Scan(&id, &transport, &command, &url, &envRaw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return d.SetSetting(browserMCPCamoufoxSetting, "done")
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read browser mcp: %w", err)
 	}
-	if !isSeededBrowserRow(transport, command) {
-		return d.SetSetting(browserMCPCamoufoxSetting, "done")
+	// A row already on this service is ours too: it may predate the token, or
+	// the token may have been rotated since.
+	alreadyOurs := url == browserMCPURL
+	if !alreadyOurs && !isSeededBrowserRow(transport, command) {
+		return nil
 	}
-	env, _ := json.Marshal(map[string]string{
-		"Authorization": "Bearer " + token,
-	})
+	env := map[string]string{}
+	if len(envRaw) > 0 {
+		if err := json.Unmarshal(envRaw, &env); err != nil {
+			// The operator wrote something we cannot merge into; do not guess.
+			return nil
+		}
+	}
+	want := "Bearer " + token
+	if alreadyOurs && env["Authorization"] == want && transport == "http" {
+		return nil
+	}
+	env["Authorization"] = want
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return fmt.Errorf("encode browser mcp env: %w", err)
+	}
 	if _, err := d.Exec(
 		`UPDATE mcp_servers SET transport='http', command='', args='[]'::jsonb, url=$1, env=$2 WHERE id=$3`,
-		browserMCPURL, string(env), id); err != nil {
+		browserMCPURL, string(raw), id); err != nil {
 		return fmt.Errorf("switch browser mcp to camoufox: %w", err)
 	}
-	return d.SetSetting(browserMCPCamoufoxSetting, "done")
+	return nil
 }
 
 func hasCLIFlag(args []string, flag string) bool {

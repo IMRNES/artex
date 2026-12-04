@@ -172,13 +172,20 @@ func TestSeedAndMigrateBrowserMCP(t *testing.T) {
 		SkipPGUnavailable(t, err)
 	}
 
+	// The Camoufox migration runs in the same seed pass and would flip the row to
+	// HTTP the moment a token is in the environment. These cases are about the
+	// stdio rewrite, so keep the token empty and cover the HTTP switch separately.
+	t.Setenv(browserMCPTokenEnv, "")
+
 	origCmd, _, origRaw := readBrowserMCP(t, d)
+	origTransport, origURL, origEnv := readBrowserMCPTransport(t, d)
 	origSetting, origHad, err := d.GetSetting(browserMCPDirectBinSetting)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, err := d.Exec(`UPDATE mcp_servers SET command=$1, args=$2 WHERE name=$3`, origCmd, origRaw, browserMCPName)
+		_, err := d.Exec(`UPDATE mcp_servers SET command=$1, args=$2, transport=$3, url=$4, env=$5 WHERE name=$6`,
+			origCmd, origRaw, origTransport, origURL, origEnv, browserMCPName)
 		cleanupErr(t, "restore browser mcp", err)
 		if origHad {
 			cleanupErr(t, "restore setting", d.SetSetting(browserMCPDirectBinSetting, origSetting))
@@ -259,6 +266,16 @@ func TestSeedAndMigrateBrowserMCP(t *testing.T) {
 	})
 }
 
+func readBrowserMCPTransport(t *testing.T, d *DB) (transport, url string, env []byte) {
+	t.Helper()
+	err := d.QueryRow(`SELECT COALESCE(transport,''), COALESCE(url,''), COALESCE(env,'{}'::jsonb) FROM mcp_servers WHERE name=$1`, browserMCPName).
+		Scan(&transport, &url, &env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
 func putBrowserMCP(t *testing.T, d *DB, command string, args []string) {
 	t.Helper()
 	raw, err := json.Marshal(args)
@@ -325,4 +342,108 @@ func TestCamoufoxSeedRowIsHTTP(t *testing.T) {
 	if !strings.HasPrefix(browserMCPURL, "http://") || !strings.HasSuffix(browserMCPURL, "/mcp") {
 		t.Fatalf("seed url = %q, want an http .../mcp endpoint", browserMCPURL)
 	}
+}
+
+// TestMigrateBrowserMCPToCamoufox covers the switch from the stdio Playwright
+// row to the HTTP service. The row is what the agent actually dials, so the two
+// things that matter are: a seeded row is repointed, and a row the operator
+// configured is not.
+func TestMigrateBrowserMCPToCamoufox(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	origTransport, origURL, origEnv := readBrowserMCPTransport(t, d)
+	origCmd, _, origRaw := readBrowserMCP(t, d)
+	t.Cleanup(func() {
+		_, err := d.Exec(`UPDATE mcp_servers SET command=$1, args=$2, transport=$3, url=$4, env=$5 WHERE name=$6`,
+			origCmd, origRaw, origTransport, origURL, origEnv, browserMCPName)
+		cleanupErr(t, "restore browser mcp", err)
+		d.Close()
+	})
+
+	reset := func(t *testing.T, transport, command, url, env string) {
+		t.Helper()
+		if _, err := d.Exec(
+			`UPDATE mcp_servers SET transport=$1, command=$2, url=$3, env=$4::jsonb, args='[]'::jsonb WHERE name=$5`,
+			transport, command, url, env, browserMCPName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	authOf := func(t *testing.T) string {
+		t.Helper()
+		_, _, raw := readBrowserMCPTransport(t, d)
+		env := map[string]string{}
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &env); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return env["Authorization"]
+	}
+
+	t.Run("seeded stdio row is switched", func(t *testing.T) {
+		reset(t, "stdio", browserMCPCommand, "", `{}`)
+		if err := d.migrateBrowserMCPToCamoufox("secret"); err != nil {
+			t.Fatal(err)
+		}
+		transport, url, _ := readBrowserMCPTransport(t, d)
+		if transport != "http" || url != browserMCPURL {
+			t.Fatalf("transport=%q url=%q", transport, url)
+		}
+		if got := authOf(t); got != "Bearer secret" {
+			t.Fatalf("Authorization=%q", got)
+		}
+		cmd, args, _ := readBrowserMCP(t, d)
+		if cmd != "" || len(args) != 0 {
+			t.Fatalf("command=%q args=%q, want empty", cmd, args)
+		}
+	})
+
+	t.Run("rotated token is rewritten", func(t *testing.T) {
+		reset(t, "http", "", browserMCPURL, `{"Authorization":"Bearer old"}`)
+		if err := d.migrateBrowserMCPToCamoufox("new"); err != nil {
+			t.Fatal(err)
+		}
+		if got := authOf(t); got != "Bearer new" {
+			t.Fatalf("Authorization=%q", got)
+		}
+	})
+
+	t.Run("no token leaves the row alone", func(t *testing.T) {
+		reset(t, "stdio", browserMCPCommand, "", `{}`)
+		if err := d.migrateBrowserMCPToCamoufox(""); err != nil {
+			t.Fatal(err)
+		}
+		transport, _, _ := readBrowserMCPTransport(t, d)
+		if transport != "stdio" {
+			t.Fatalf("transport=%q, want the row untouched", transport)
+		}
+	})
+
+	t.Run("operator row is left alone", func(t *testing.T) {
+		reset(t, "http", "", "http://example.test/mcp", `{}`)
+		if err := d.migrateBrowserMCPToCamoufox("secret"); err != nil {
+			t.Fatal(err)
+		}
+		_, url, _ := readBrowserMCPTransport(t, d)
+		if url != "http://example.test/mcp" {
+			t.Fatalf("url=%q, want the operator's endpoint", url)
+		}
+	})
+
+	t.Run("other env keys are preserved", func(t *testing.T) {
+		reset(t, "http", "", browserMCPURL, `{"X-Trace":"on"}`)
+		if err := d.migrateBrowserMCPToCamoufox("secret"); err != nil {
+			t.Fatal(err)
+		}
+		_, _, raw := readBrowserMCPTransport(t, d)
+		env := map[string]string{}
+		if err := json.Unmarshal(raw, &env); err != nil {
+			t.Fatal(err)
+		}
+		if env["X-Trace"] != "on" || env["Authorization"] != "Bearer secret" {
+			t.Fatalf("env=%v", env)
+		}
+	})
 }

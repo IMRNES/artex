@@ -112,6 +112,10 @@ services:
       # would have no browser. The MCP row ships with this URL; the opt-out is
       # what lets the SSRF guard dial a loopback/private address.
       ARTEX_MCP_ALLOW_LOCAL: ${ARTEX_MCP_ALLOW_LOCAL:-1}
+      # Same value as the camoufox service. The panel needs it to write the
+      # Authorization header onto the seeded browser MCP row, and without it the
+      # migration that switches the row over deliberately does nothing.
+      CAMOUFOX_AGENT_TOKEN: ${CAMOUFOX_AGENT_TOKEN:?Please set CAMOUFOX_AGENT_TOKEN in .env}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"

@@ -334,9 +334,12 @@ ON CONFLICT (name) DO NOTHING`,
 		browserMCPSeedArgs, browserMCPURL); err != nil {
 		return fmt.Errorf("seed browser mcp: %w", err)
 	}
-	// An install that predates the Camoufox service still has the stdio
-	// Playwright row, which would be skipped at run time; switch it over once.
 	if err := d.migrateBrowserMCPToCamoufox(strings.TrimSpace(os.Getenv(browserMCPTokenEnv))); err != nil {
+		return fmt.Errorf("migrate browser mcp: %w", err)
+	}
+	// Legacy stdio rows that were not switched (no token in .env, or a row the
+	// operator pointed somewhere else) still get the one-time binary rewrite.
+	if err := d.migrateStockBrowserMCP(); err != nil {
 		return fmt.Errorf("migrate browser mcp: %w", err)
 	}
 	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
