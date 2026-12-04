@@ -80,7 +80,7 @@ jobs:
       # the db suite is not idempotent across runs (duplicate llm_profiles names),
       # so two shards on one database would collide. SuffixTestDatabase appends
       # the package name on top of this.
-      ARTEX_PG_DSN: postgres://artex:***@localhost:5432/artextest_${{ matrix.shard }}?sslmode=disable
+      ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest_${{ matrix.shard }}?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
