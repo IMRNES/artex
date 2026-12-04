@@ -16,6 +16,12 @@ const (
 	// browser MCP is skipped outright while ARTEX_SANDBOX=required, because the
 	// panel must not start agent-controlled local processes.
 	browserMCPURL = "http://127.0.0.1:9420/mcp"
+	// browserMCPLegacyURL is the endpoint an earlier release seeded for the same
+	// service: a separate `camoufox` compose service. That service is not in any
+	// deploy file any more, so a row still pointing at it dials a container that
+	// only exists where someone started it by hand, and every task gets a dead
+	// browser. A row on it is ours and is repointed like any other.
+	browserMCPLegacyURL = "http://camoufox:9420/mcp"
 	// BrowserMCPTokenEnv names the variable holding the gomoufox sidecar token.
 	// The panel writes it onto the seeded row and start.sh passes it to the
 	// sidecar, so both read the same value from .env.
@@ -148,14 +154,19 @@ func (d *DB) migrateBrowserMCPToCamoufox(token string) error {
 		return nil
 	}
 	// A row already on this service is ours too: it may predate the token, or
-	// the token may have been rotated since.
-	alreadyOurs := srv.URL == browserMCPURL
+	// the token may have been rotated since. A row on the retired separate-service
+	// endpoint is ours as well: nothing deploys that service any more, so leaving
+	// it would hand every task a browser that cannot connect.
+	alreadyOurs := srv.URL == browserMCPURL || srv.URL == browserMCPLegacyURL
 	if !alreadyOurs && !isSeededBrowserRow(srv.Transport, srv.Command) {
 		return nil
 	}
 	env := decodeStrMap(srv.Env)
 	want := "Bearer " + token
-	if alreadyOurs && env["Authorization"] == want && srv.Transport == "http" {
+	// Up to date means: this endpoint, this transport, this bearer. A row on the
+	// legacy endpoint is not up to date however right its token is, which is the
+	// case that left the panel dialing a service nothing deploys.
+	if srv.URL == browserMCPURL && srv.Transport == "http" && env["Authorization"] == want {
 		return nil
 	}
 	env["Authorization"] = want

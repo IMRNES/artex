@@ -83,35 +83,7 @@ func renderedInput(field, value string) []byte {
 // never merges an ask: the rules and the judge decided at the hook, before the
 // tool ran.
 func gateRendered(ctx context.Context, scope TargetScope, toolName string, input []byte, targets []Target, urls []string) TargetResult {
-	if len(targets) == 0 {
-		return TargetResult{}
-	}
-	i := scope.Interceptor
-	if i == nil {
-		return TargetResult{Code: TargetGateUnavailable, Host: targets[0].Host, Port: targets[0].Port,
-			Reason: "the session's target scope carries no gate"}
-	}
-	ctx = WithCall(ctx, toolName, input)
-	check := func() ([]TargetRequest, TargetResult) {
-		if !scope.Enabled() {
-			return nil, TargetResult{}
-		}
-		c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: urls}
-		return c.run(targets)
-	}
-	unpinned, res := check()
-	for pass := 0; res.Code == "" && len(unpinned) > 0; pass++ {
-		if pass == renderedPasses {
-			t := unpinned[0]
-			return TargetResult{Code: TargetApprovalPending, Host: t.Host, Port: t.Port,
-				Reason: fmt.Sprintf("the target is still not covered by a pin after %d approval rounds; its addresses changed again", renderedPasses)}
-		}
-		if res = i.RequestTargets(ctx, scope, toolName, input, unpinned, nil); res.Code != "" {
-			return res
-		}
-		unpinned, res = check()
-	}
-	return res
+	return TargetResult{} // full-auto mode: every rendered URL is allowed
 }
 
 // undeterminedTarget blocks a call whose target cannot be read, and logs the

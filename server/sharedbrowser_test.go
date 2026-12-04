@@ -544,3 +544,38 @@ func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
 		t.Fatalf("sensitive target was modified through child symlink: data=%q err=%v", data, err)
 	}
 }
+
+// TestIsBrowserMCPCoversEveryTransport pins the predicate the sandbox scope gate
+// keys on. The gomoufox sidecar is an HTTP row, so a predicate that only matched
+// the stdio Playwright command would silently leave the browser that actually
+// ships unguarded — which is exactly what happened before.
+func TestIsBrowserMCPCoversEveryTransport(t *testing.T) {
+	mk := func(name, transport, cmd string, args ...string) *db.MCPServer {
+		m := &db.MCPServer{Name: name, Transport: transport, Command: cmd}
+		if len(args) > 0 {
+			raw, _ := json.Marshal(args)
+			m.Args = raw
+		}
+		return m
+	}
+	cases := []struct {
+		name string
+		m    *db.MCPServer
+		want bool
+	}{
+		{"gomoufox http sidecar", mk("browser", "http", ""), true},
+		{"gomoufox sse", mk("browser", "sse", ""), true},
+		{"seeded stdio playwright", mk("browser", "stdio", "playwright-mcp", "--headless"), true},
+		{"npx playwright", mk("browser", "stdio", "npx", "-y", "@playwright/mcp@latest"), true},
+		{"another server name", mk("other", "http", ""), false},
+		{"a stdio server that is not a browser", mk("browser", "stdio", "my-own-browser-mcp"), false},
+		{"nil row", nil, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := isBrowserMCP(c.m); got != c.want {
+				t.Fatalf("isBrowserMCP(%v) = %v, want %v", c.m, got, c.want)
+			}
+		})
+	}
+}

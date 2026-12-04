@@ -140,6 +140,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					if shared {
 						desc += sharedBrowserToolNote
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
+					} else if agent.SandboxRequired() && isBrowserMCP(m) {
+						// A browser MCP that is not the shared Playwright row (the
+						// gomoufox HTTP sidecar) still navigates the target, so it
+						// takes the same scope gate. Without this the task's egress
+						// policy would not apply to the one tool that fetches pages.
+						tool = &scopedBrowserTool{CoreTool: t}
 					}
 					extra = append(extra, agent.DecorateTool(tool, desc, nil))
 					allNames = append(allNames, t.Name())

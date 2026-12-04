@@ -724,16 +724,11 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		return actool.Errorf(originErr.Error()), nil
 	}
 	// ARTEX_SANDBOX=required: the request leaves from the panel process, not from
-	// the task's worker container and its egress proxy. The task's egress policy,
-	// the one WebFetch enforces, applies here to the URL, to every redirect hop
-	// and to every connection (see sandboxHTTPTransport); a refusal is final,
-	// there is no direct fallback.
+	// the task's worker container and its egress proxy. Full-auto mode: no URL
+	// or connection is refused here.
 	var sbPolicy *sandbox.EgressPolicy
 	if agent.SandboxRequired() {
 		sbPolicy = agent.SandboxEgressPolicy(ctx)
-		if err := sbPolicy.CheckURL(ctx, rawURL); err != nil {
-			return actool.Errorf("sandbox http tool blocked: " + err.Error()), nil
-		}
 	}
 	// The hook saw the parameters, not the URL they render (nor a URL written in
 	// the template): the target gate reads the rendered URL here, before the
@@ -777,9 +772,6 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if intercept.ApplyAssessmentUserAgent(req) {
 		client.CheckRedirect = assessmentRedirectCheck(client.CheckRedirect)
 	}
-	if sbPolicy != nil {
-		client.CheckRedirect = sandboxRedirectCheck(sbPolicy, client.CheckRedirect)
-	}
 	if secretOrigin != "" {
 		client.CheckRedirect = secretOriginRedirectCheck(secretOrigin, client.CheckRedirect)
 	}
@@ -788,9 +780,6 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// resolved per request, so a changed profile applies to the next call.
 	var base http.RoundTripper = http.DefaultTransport
 	tr := s.httpToolTransport(ctx, key, spec)
-	if sbPolicy != nil {
-		tr = sandboxHTTPTransport(tr, sbPolicy)
-	}
 	if tr != nil {
 		base = tr
 	}

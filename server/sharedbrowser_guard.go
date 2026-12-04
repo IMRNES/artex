@@ -21,6 +21,23 @@ const sharedBrowserToolNote = "\nThis browser is shared with the human operator,
 	"call ask_operator (attach a screenshot) and the operator completes it in this same browser, then continue after their reply. " +
 	"A session must exist before you navigate: call session_create with a stable session_id and reuse_if_exists, then navigate with require_existing."
 
+// isBrowserMCP reports whether an MCP row is a browser the task drives at the
+// target, in any of the transports this platform ships: the shared stdio
+// Playwright browser and the gomoufox HTTP sidecar. It is the predicate the
+// sandbox scope gate keys on, so it must stay true for a browser row whose
+// transport is not stdio — that is exactly the row a previous version left
+// unguarded.
+func isBrowserMCP(m *db.MCPServer) bool {
+	if m == nil || m.Name != browserMCPName {
+		return false
+	}
+	if m.Transport == "http" || m.Transport == "sse" {
+		return true
+	}
+	line := m.Command + " " + strings.Join(jsonStrSlice(m.Args), " ")
+	return strings.Contains(line, "playwright-mcp") || strings.Contains(line, "@playwright/mcp")
+}
+
 // isSharedBrowserMCP reports whether an MCP row is the browser MCP the shared
 // browser takes over: the seeded "browser" server running Playwright MCP over
 // stdio. The gomoufox sidecar is an http row and is deliberately not matched
@@ -151,6 +168,33 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 		}
 	}
 	return t.CoreTool.Call(ctx, in, tc)
+}
+
+// scopedBrowserTool enforces the task's sandbox egress policy on every browser
+// MCP tool of the task, whatever transport carries it.
+//
+// sharedBrowserTool already does this for the shared stdio Playwright browser,
+// but that type is only applied when the browser is the shared one. The
+// gomoufox HTTP sidecar is a different row and gets no such wrapper, so on a
+// sandboxed host its browser_navigate would leave the box with no scope check
+// at all: IMDS, loopback and RFC1918 would all be reachable from a task whose
+// approved scope is one domain. Scope enforcement belongs to the browser, not to
+// one of its transports.
+type scopedBrowserTool struct {
+	actool.CoreTool
+}
+
+func (t *scopedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
+		return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
+	}
+	return t.CoreTool.Call(ctx, in, tc)
+}
+
+// AcceptsRawInput forwards the wrapped tool's opt-out of the harness schema check.
+func (t *scopedBrowserTool) AcceptsRawInput() bool {
+	r, ok := t.CoreTool.(interface{ AcceptsRawInput() bool })
+	return ok && r.AcceptsRawInput()
 }
 
 // sandboxCheckBrowserInput extracts every URL argument from a browser MCP tool

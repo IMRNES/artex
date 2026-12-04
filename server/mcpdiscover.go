@@ -90,10 +90,17 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 	return nil
 }
 
-// discoverEmptyMCPsOnStartup fills the tool cache for any enabled MCP that has none
-// yet (notably the seeded browser MCP on first run). Runs sequentially in one
-// goroutine so we never spawn many stdio servers at once, and never blocks
-// startup. Best-effort: a failure leaves the cache empty to retry next start.
+// discoverEmptyMCPsOnStartup fills the tool cache for any enabled MCP that has
+// none yet (notably the seeded browser MCP on first run), and refreshes the
+// cache of every enabled HTTP/SSE MCP. A stdio server is only probed when its
+// cache is empty: connecting one spawns an agent-controlled process, which is
+// exactly what startup should not do N times.
+//
+// The refresh is not cosmetic. A cache written by a previous version of the
+// service survives an upgrade and then describes tools that no longer exist,
+// while the ones that do exist (session_create, browser_capabilities, ...) never
+// appear in the UI or in the deferred-tool listing. HTTP is cheap to re-list, so
+// the cache follows the server instead of freezing on its first answer.
 func (s *Server) discoverEmptyMCPsOnStartup() {
 	servers, err := s.m.pg.ListMCP()
 	if err != nil {
@@ -101,7 +108,11 @@ func (s *Server) discoverEmptyMCPsOnStartup() {
 		return
 	}
 	for _, m := range servers {
-		if !m.Enabled || len(m.Tools) > 0 {
+		if !m.Enabled {
+			continue
+		}
+		remote := m.Transport == "http" || m.Transport == "sse"
+		if len(m.Tools) > 0 && !remote {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, 90*time.Second)

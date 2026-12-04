@@ -459,6 +459,20 @@ func TestMigrateBrowserMCPToCamoufox(t *testing.T) {
 		}
 	})
 
+	t.Run("row on the retired separate-service endpoint is repointed", func(t *testing.T) {
+		// The endpoint an earlier release seeded: a `camoufox` compose service that
+		// no deploy file contains any more. Left alone, every task dials a host that
+		// only resolves where someone started that container by hand.
+		reset(t, "http", "", browserMCPLegacyURL, `{"Authorization":"Bearer secret"}`)
+		if err := d.migrateBrowserMCPToCamoufox("secret"); err != nil {
+			t.Fatal(err)
+		}
+		_, url, _ := readBrowserMCPTransport(t, d)
+		if url != browserMCPURL {
+			t.Fatalf("url=%q, want the loopback sidecar %q", url, browserMCPURL)
+		}
+	})
+
 	t.Run("other env keys are preserved", func(t *testing.T) {
 		reset(t, "http", "", browserMCPURL, `{"X-Trace":"on"}`)
 		if err := d.migrateBrowserMCPToCamoufox("secret"); err != nil {
