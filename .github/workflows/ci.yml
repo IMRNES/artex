@@ -26,9 +26,41 @@ jobs:
   # run back to back (steps are serial) and cost the sum of both; as two jobs
   # they cost the slower one. They share nothing but the source, and each gets
   # its own postgres service, so there is no reason to queue them.
+  #
+  # Sharded for the same reason as the race job: `-p 1` over ./... puts the whole
+  # suite in one job, so the gate waits on the sum of every package. Sharding by
+  # measured duration lets the slow packages run beside each other. The build,
+  # vet and gofmt checks stay on the first leg only — they are whole-module and
+  # would otherwise run once per shard.
   go:
-    name: Go
+    name: Go (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The three slowest packages, measured on a runner. Each gets a leg so
+          # they run beside each other instead of in series.
+          - shard: agent
+            packages: ./agent
+            lint: false
+          - shard: db
+            packages: ./db
+            lint: false
+          - shard: server
+            packages: ./server
+            lint: false
+          - shard: traffic
+            packages: ./traffic
+            lint: false
+          # Everything else, expressed as ./... minus the four above. A hand-kept
+          # list would silently stop testing a package the day someone adds one,
+          # which is why this subtracts instead of enumerating. It also carries
+          # the whole-module checks, so they do not run once per shard.
+          - shard: rest
+            packages: >-
+              $(go list ./... | grep -vE '/(agent|db|server|traffic)$' | tr '\n' ' ')
+            lint: true
     services:
       postgres:
         image: postgres:16-alpine
@@ -44,19 +76,27 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
+      # One database per shard, like the race job: the shards run concurrently and
+      # the db suite is not idempotent across runs (duplicate llm_profiles names),
+      # so two shards on one database would collide. SuffixTestDatabase appends
+      # the package name on top of this.
+      ARTEX_PG_DSN: postgres://artex:***@localhost:5432/artextest_${{ matrix.shard }}?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
+      # Whole-module checks, so they run on one leg instead of once per shard.
       - name: gofmt
+        if: matrix.lint
         run: |
           git ls-files -z '*.go' | xargs -0 gofmt -l > /tmp/gofmt.txt
           if [ -s /tmp/gofmt.txt ]; then echo "gofmt required:"; cat /tmp/gofmt.txt; exit 1; fi
-      - run: go build ./...
-      - run: go vet ./...
+      - if: matrix.lint
+        run: go build ./...
+      - if: matrix.lint
+        run: go vet ./...
       # Skipped tests, tracked in issue #9:
       # - TestGraphOverviewExpandsAssociatedCompanyScope,
       #   TestCaptureApprovalLifecycle: fail on unmodified upstream code with a
@@ -69,8 +109,9 @@ jobs:
         # Running package processes in parallel lets those delete each other's
         # rows, observed as rotating failures in the agent package. Serial
         # package execution keeps the shared-database state deterministic.
-        run: go test -p 1 ./...
+        run: go test -p 1 ${{ matrix.packages }}
       - name: online index scripts
+        if: matrix.lint
         # Apply and roll back scripts/sql on a database built here from
         # db/schema.sql and db/migrations. The job-level artextest database
         # never gets the schema (packages use suffixed databases), and cached
