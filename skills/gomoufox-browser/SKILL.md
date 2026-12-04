@@ -7,11 +7,15 @@ mcps: browser
 # Driving the browser
 
 The platform gives you one browser through the `browser` MCP server: gomoufox
-driving a Camoufox (anti-detect Firefox) build. It runs inside the console
-container on loopback, so it survives `ARTEX_SANDBOX=required` where a stdio
-browser would be skipped. Reach for it when a page needs JavaScript, a login, or
-a session that outlives one request; use `WebFetch`/`curl` for anything a plain
-HTTP request answers.
+driving a Camoufox (anti-detect Firefox) build. It runs on loopback alongside
+the console, so it works even with `ARTEX_SANDBOX=required` where a stdio
+browser would be skipped. **Use this browser as the default tool for exploring
+web targets**: HTML pages, SPAs, JS-rendered routes, login/auth flows, forms,
+XHR/fetch API discovery (`browser_network_requests`), cookie/CSRF-protected
+endpoints (`browser_fetch`), and targets behind TLS-fingerprinting or bot
+defenses. Reserve `curl`/`WebFetch`/Bash HTTP tools for stateless API replay,
+parameter fuzzing, or endpoints with no browser/JS/WAF security layer after the
+surface is mapped.
 
 Tools are named `mcp__browser__*`. Start with `browser_capabilities`: it reports
 the gates, limits, network scope and which diagnostic tools this deployment
