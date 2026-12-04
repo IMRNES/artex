@@ -55,8 +55,8 @@ func TestRenderNoiseProfileTable(t *testing.T) {
 // (mainagent, auto) have no Bash/WebFetch and omit the scanner noise block.
 func TestPromptBuildersNoiseBlock(t *testing.T) {
 	builders := map[string]func() string{
-		"planner": func() string { return plannerSystem("goal", "/data", "/work") },
-		"worker":  func() string { return workerSystem("", "", "/data", "/run") },
+		"planner": func() string { return plannerSystem("goal", "/data", "/work", "") },
+		"worker":  func() string { return workerSystem("", "", "/data", "/run", "") },
 		"pentest": func() string { return chatSystem("pentest", "/data", "/work") },
 		"chat":    func() string { return chatSystem("assistant", "/data", "/work") },
 	}

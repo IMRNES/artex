@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"log/slog"
 	"sync"
 	"text/template"
 	"time"
@@ -67,8 +68,10 @@ func renderSystem(agentKey, def string, vars any) string {
 	}
 	// DB template broke (e.g. references an out-of-catalog var) → code default.
 	if out, err := renderTmpl(def, vars); err == nil {
+		slog.Warn("[agent] prompt override render failed for " + agentKey + "; fell back to built-in default")
 		return out
 	}
+	slog.Warn("[agent] both prompt templates failed to render for " + agentKey + "; using raw default")
 	return def
 }
 

@@ -42,6 +42,7 @@ type Planner struct {
 	proxyCACert       string                                 // recording proxy's CA cert path (HTTPS verify)
 	webSearch         WebSearchOpts                          // web_search tool backend selection (off by default)
 	workDir           string                                 // shared work dir (surfaced in prompt as artifact-output target)
+	preset            string                                 // task methodology preset id (empty = none), injected into system prompt
 	injectConstraints func() bool                            // resolver: inject task operation constraints into system prompt? (nil = yes)
 	nonStreamingFn    func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn      func() bool                            // resolver: use experimental noa compaction? (nil = off)
@@ -63,6 +64,10 @@ type Planner struct {
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
 	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, todos: map[int64]*actool.TodoStore{}}
 }
+
+// SetPreset sets the task methodology preset id (empty = none), injected into
+// the system prompt each round.
+func (p *Planner) SetPreset(preset string) { p.preset = preset }
 
 func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
 
@@ -523,9 +528,10 @@ Task goal: {{.Goal}}
 
 No duplicates, no padding; but when the goal is unmet and there are uncovered, deeper plays, dispatch them. Concise, focused, efficient.`
 
-func plannerSystem(goal, dataDir, workDir string) string {
+func plannerSystem(goal, dataDir, workDir, preset string) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock()
+	body = PresetPromptBlock(preset) + body
+	return body + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock() + PresetIdentityReminder(preset)
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
@@ -645,7 +651,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	sysBody := plannerSystem(goal, p.workDir, taskDir) + frameLessonsBlock(p.lessonsBlock)
+	sysBody := plannerSystem(goal, p.workDir, taskDir, p.preset) + frameLessonsBlock(p.lessonsBlock)
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)

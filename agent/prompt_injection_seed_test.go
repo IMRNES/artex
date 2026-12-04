@@ -23,7 +23,7 @@ func TestInjectionTailSurvivesPromptOverride(t *testing.T) {
 	SetPromptOverride(func(string) (string, bool) { return "BARE BODY", true })
 
 	content := map[string]string{
-		"worker":    workerSystem("", "", "/data", "/run"),
+		"worker":    workerSystem("", "", "/data", "/run", ""),
 		"mainagent": mainAgentSystem("goal", "/data", "/work"),
 		"auto":      chatSystem("auto", "/data", "/work"),
 		"pentest":   chatSystem("pentest", "/data", "/work"),
@@ -44,7 +44,7 @@ func TestInjectionTailSurvivesPromptOverride(t *testing.T) {
 		}
 	}
 
-	planner := plannerSystem("goal", "/data", "/work")
+	planner := plannerSystem("goal", "/data", "/work", "")
 	if !strings.HasPrefix(planner, "BARE BODY") {
 		t.Errorf("planner: override body not honored: %q", planner)
 	}
@@ -69,7 +69,7 @@ func TestInjectionTailNotDuplicated(t *testing.T) {
 
 	render := func() map[string]string {
 		return map[string]string{
-			"worker":    workerSystem("", "", "/data", "/run"),
+			"worker":    workerSystem("", "", "/data", "/run", ""),
 			"mainagent": mainAgentSystem("goal", "/data", "/work"),
 			"auto":      chatSystem("auto", "/data", "/work"),
 			"pentest":   chatSystem("pentest", "/data", "/work"),

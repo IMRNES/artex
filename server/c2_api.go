@@ -68,6 +68,8 @@ func (s *Server) c2ExecAPI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "session_id and cmd are required")
 		return
 	}
+	s.c2Audit(b.SessionID, "", "manual_exec", b.Cmd)
+
 	taskID, err := c2Client().EnqueueTask(r.Context(), b.SessionID, "exec", map[string]any{"cmd": b.Cmd})
 	if err != nil {
 		writeErr(w, 502, "task dispatch failed: "+err.Error())

@@ -61,7 +61,9 @@ Rules:
 5. If no valuable next step can be identified, output [] and explain why
 6. Commands in English, labels and reasons in English
 
-Output only the JSON array, no code fences.`
+` + c2UntrustedGraphRule + `
+
+` + c2JSONTail
 
 // POST /api/tools/c2/autopilot/start — Start the autopilot.
 func (s *Server) autopilotStart(w http.ResponseWriter, r *http.Request) {
@@ -165,6 +167,10 @@ func (s *Server) autopilotLoop(ctx context.Context, sessionID, goal string) {
 
 		// 2) AI decision
 		remaining := autopilot.MaxRounds - round
+		// 2) AI decision — the untrusted-data rule is appended to the user prompt
+		// here rather than inside the Sprintf format string: the autopilotPrompt
+		// must stay free of '%' verbs so a '%' inside the operator's goal cannot
+		// become a format verb.
 		prompt := fmt.Sprintf(autopilotPrompt, graphCtx, goal, round-1, remaining)
 
 		plan, err := s.autopilotPlan(ctx, prompt)
@@ -204,6 +210,9 @@ func (s *Server) autopilotLoop(ctx context.Context, sessionID, goal string) {
 			s.m.PG().QueryRow(`INSERT INTO c2_graph_nodes (session_id, parent_id, node_type, label, detail, status)
 				VALUES ($1,$2,$3,$4,'','running') RETURNING id`,
 				sessionID, &rootID, item.Type, item.Label).Scan(&nodeID)
+
+			// Audit AI-initiated C2 exec (the exec path has no intercept gate; log it).
+			s.c2Audit(sessionID, "", "ai_exec", item.Cmd)
 
 			// Execute
 			output, err := s.c2ExecAndWaitCtx(ctx, sessionID, item.Cmd)
