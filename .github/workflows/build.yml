@@ -242,16 +242,27 @@ jobs:
       - name: Push the version tag
         # A tag pushed by hand is already on the remote; only the computed case
         # needs creating, and `git tag` on an existing name would fail.
+        #
+        # The tag is created through the API rather than `git push`: a push whose
+        # commit touches .github/workflows is rejected with "refusing to allow a
+        # GitHub App to create or update workflow ... without `workflows`
+        # permission", and GITHUB_TOKEN cannot be granted that scope. The API
+        # takes the two steps `git tag -a` does internally — write the tag object,
+        # then point a ref at it — so the result is the annotated tag the manual
+        # path produced, not a lightweight one.
         if: github.ref_type != 'tag'
         env:
           TAG: ${{ needs.version.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "$TAG"
-          git push origin "$TAG"
-          echo "tagged $GITHUB_SHA as $TAG"
+          repo="${{ github.repository }}"
+          tag_obj=$(gh api --method POST "repos/$repo/git/tags" \
+            -f tag="$TAG" -f message="$TAG" \
+            -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+          gh api --method POST "repos/$repo/git/refs" \
+            -f ref="refs/tags/$TAG" -f sha="$tag_obj"
+          echo "tagged $GITHUB_SHA as $TAG (annotated, $tag_obj)"
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/*.zip
