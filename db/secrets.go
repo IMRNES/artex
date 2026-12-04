@@ -244,6 +244,60 @@ func (b *secretBox) seal(c secretColumn, v string) (string, error) {
 	return string(out), err
 }
 
+// sealColumn seals a value read back from the column, repairing a JSON row that
+// a writer which bypassed SaveMCP left mixed: the ciphertext envelope next to
+// plaintext keys. seal refuses that shape (the envelope key is reserved), and
+// failing the whole startup over one bad row would be worse than reading it.
+// The envelope is opened and its keys merged under the plaintext ones, so the
+// value that was encrypted is not lost.
+func (b *secretBox) sealColumn(c secretColumn, v string) (string, error) {
+	if !c.json {
+		return b.seal(c, v)
+	}
+	if _, ok := sealedJSON(v); ok {
+		return v, nil // already sealed
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal([]byte(v), &m) != nil {
+		return b.seal(c, v)
+	}
+	raw, mixed := m[sealedJSONKey]
+	if !mixed || len(m) < 2 {
+		return b.seal(c, v)
+	}
+	var inner string
+	if json.Unmarshal(raw, &inner) != nil || !isEncrypted(inner) {
+		return b.seal(c, v)
+	}
+	plain, err := b.decrypt(c.aad(), inner)
+	if err != nil {
+		return "", err
+	}
+	merged := map[string]any{}
+	dec := json.NewDecoder(strings.NewReader(plain))
+	dec.UseNumber()
+	if err := dec.Decode(&merged); err != nil {
+		return "", fmt.Errorf("%s: mixed envelope is not an object", c.aad())
+	}
+	for k, rv := range m {
+		if k == sealedJSONKey {
+			continue
+		}
+		var val any
+		d := json.NewDecoder(bytes.NewReader(rv))
+		d.UseNumber()
+		if err := d.Decode(&val); err != nil {
+			return "", fmt.Errorf("%s: mixed envelope key %q is not JSON", c.aad(), k)
+		}
+		merged[k] = val
+	}
+	canon, err := json.Marshal(merged)
+	if err != nil {
+		return "", err
+	}
+	return b.seal(c, string(canon))
+}
+
 func (b *secretBox) open(c secretColumn, v string) (string, error) {
 	if c.json {
 		v, _ = sealedJSON(v)
@@ -398,7 +452,7 @@ func backfillSecrets(ctx context.Context, conn *sql.Conn, box *secretBox) (int, 
 			if isSealed(c, old) {
 				continue
 			}
-			nv, serr := box.seal(c, old)
+			nv, serr := box.sealColumn(c, old)
 			if serr != nil {
 				err = fmt.Errorf("backfill %s id=%v: %w", c.aad(), id, serr)
 				break

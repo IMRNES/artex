@@ -266,14 +266,45 @@ func TestSeedAndMigrateBrowserMCP(t *testing.T) {
 	})
 }
 
+// readBrowserMCPTransport reads the row the way the panel does: through
+// ListMCP, which opens the sealed env column. Reading the column directly would
+// hand back ciphertext.
 func readBrowserMCPTransport(t *testing.T, d *DB) (transport, url string, env []byte) {
 	t.Helper()
-	err := d.QueryRow(`SELECT COALESCE(transport,''), COALESCE(url,''), COALESCE(env,'{}'::jsonb) FROM mcp_servers WHERE name=$1`, browserMCPName).
-		Scan(&transport, &url, &env)
+	servers, err := d.ListMCP()
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, s := range servers {
+		if s.Name == browserMCPName {
+			return s.Transport, s.URL, s.Env
+		}
+	}
+	t.Fatalf("no %q mcp server", browserMCPName)
 	return
+}
+
+// writeBrowserMCPTransport writes the row the way the panel does, so the env
+// column is sealed with the current key.
+func writeBrowserMCPTransport(t *testing.T, d *DB, transport, command, url, env string) {
+	t.Helper()
+	servers, err := d.ListMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range servers {
+		if s.Name != browserMCPName {
+			continue
+		}
+		s.Transport, s.Command, s.URL = transport, command, url
+		s.Args = json.RawMessage(`[]`)
+		s.Env = json.RawMessage(env)
+		if _, err := d.SaveMCP(s); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatalf("no %q mcp server", browserMCPName)
 }
 
 func putBrowserMCP(t *testing.T, d *DB, command string, args []string) {
@@ -364,11 +395,7 @@ func TestMigrateBrowserMCPToCamoufox(t *testing.T) {
 
 	reset := func(t *testing.T, transport, command, url, env string) {
 		t.Helper()
-		if _, err := d.Exec(
-			`UPDATE mcp_servers SET transport=$1, command=$2, url=$3, env=$4::jsonb, args='[]'::jsonb WHERE name=$5`,
-			transport, command, url, env, browserMCPName); err != nil {
-			t.Fatal(err)
-		}
+		writeBrowserMCPTransport(t, d, transport, command, url, env)
 	}
 	authOf := func(t *testing.T) string {
 		t.Helper()

@@ -57,6 +57,48 @@ func TestSecretBoxCrypto(t *testing.T) {
 	}
 }
 
+// TestSealColumnRepairsMixedEnvelope pins the repair for a row written by a
+// merge that bypassed SaveMCP: the ciphertext envelope left next to plaintext
+// keys. seal refuses that shape, and one such row must not fail startup, nor
+// lose the keys the envelope held.
+func TestSealColumnRepairsMixedEnvelope(t *testing.T) {
+	b, _ := newSecretBox(testSecretKey)
+	inner, err := b.encrypt(colMCPEnv.aad(), `{"A":"one"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed := `{"__artex_enc":"` + inner + `","B":"two"}`
+
+	sealed, err := b.sealColumn(colMCPEnv, mixed)
+	if err != nil {
+		t.Fatalf("mixed envelope must be repairable, got %v", err)
+	}
+	if !isSealed(colMCPEnv, sealed) {
+		t.Fatalf("not sealed: %s", sealed)
+	}
+	plain, err := b.open(colMCPEnv, sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain != `{"A":"one","B":"two"}` {
+		t.Fatalf("merged = %s, want both keys", plain)
+	}
+
+	// A clean value still goes through the ordinary path.
+	if got, err := b.sealColumn(colMCPEnv, `{"B":"two"}`); err != nil || !isSealed(colMCPEnv, got) {
+		t.Fatalf("plaintext seal: %s %v", got, err)
+	}
+	// An already sealed value is not re-wrapped.
+	again, err := b.sealColumn(colMCPEnv, sealed)
+	if err != nil || again != sealed {
+		t.Fatalf("re-sealed an already sealed value: %s %v", again, err)
+	}
+	// A reserved key with no valid envelope is still refused.
+	if _, err := b.sealColumn(colMCPEnv, `{"__artex_enc":"nope","B":"two"}`); err == nil {
+		t.Fatal("a non-envelope reserved key must still be refused")
+	}
+}
+
 type secretRows struct{ llm, mcp, cred, ch, task int64 }
 
 var plainSecrets = []string{"sk-plain-llm", "mcp-plain-tok", "plain-pass", "hook-plain-secret", "llmproxy-plain-pass",

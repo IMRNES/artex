@@ -118,46 +118,67 @@ func (d *DB) migrateBrowserMCPToCamoufox(token string) error {
 	if token == "" {
 		return nil
 	}
-	var id int64
-	var transport string
-	var command, url string
-	var envRaw []byte
-	err := d.QueryRow(`SELECT id, transport, COALESCE(command,''), COALESCE(url,''), COALESCE(env,'{}'::jsonb) FROM mcp_servers WHERE name=$1`, browserMCPName).
-		Scan(&id, &transport, &command, &url, &envRaw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+	// Read through ListMCP: the env column is sealed at rest, and merging into
+	// the ciphertext envelope would write a row the backfill cannot open.
+	servers, err := d.ListMCP()
 	if err != nil {
 		return fmt.Errorf("read browser mcp: %w", err)
 	}
-	// A row already on this service is ours too: it may predate the token, or
-	// the token may have been rotated since.
-	alreadyOurs := url == browserMCPURL
-	if !alreadyOurs && !isSeededBrowserRow(transport, command) {
-		return nil
-	}
-	env := map[string]string{}
-	if len(envRaw) > 0 {
-		if err := json.Unmarshal(envRaw, &env); err != nil {
-			// The operator wrote something we cannot merge into; do not guess.
-			return nil
+	var srv *MCPServer
+	for _, s := range servers {
+		if s.Name == browserMCPName {
+			srv = s
+			break
 		}
 	}
+	if srv == nil {
+		return nil
+	}
+	// A row already on this service is ours too: it may predate the token, or
+	// the token may have been rotated since.
+	alreadyOurs := srv.URL == browserMCPURL
+	if !alreadyOurs && !isSeededBrowserRow(srv.Transport, srv.Command) {
+		return nil
+	}
+	env := decodeStrMap(srv.Env)
 	want := "Bearer " + token
-	if alreadyOurs && env["Authorization"] == want && transport == "http" {
+	if alreadyOurs && env["Authorization"] == want && srv.Transport == "http" {
 		return nil
 	}
 	env["Authorization"] = want
-	raw, err := json.Marshal(env)
-	if err != nil {
-		return fmt.Errorf("encode browser mcp env: %w", err)
-	}
-	if _, err := d.Exec(
-		`UPDATE mcp_servers SET transport='http', command='', args='[]'::jsonb, url=$1, env=$2 WHERE id=$3`,
-		browserMCPURL, string(raw), id); err != nil {
+	srv.Transport = "http"
+	srv.Command = ""
+	srv.Args = json.RawMessage(`[]`)
+	srv.URL = browserMCPURL
+	srv.Env = encodeJSON(env)
+	if _, err := d.SaveMCP(srv); err != nil {
 		return fmt.Errorf("switch browser mcp to camoufox: %w", err)
 	}
 	return nil
+}
+
+// decodeStrMap reads a JSON object of string values. A malformed or non-object
+// value yields an empty map: the caller treats an unreadable env as nothing to
+// merge into. The ciphertext envelope key is never a header, so it is dropped
+// rather than sent.
+func decodeStrMap(raw json.RawMessage) map[string]string {
+	out := map[string]string{}
+	if len(raw) == 0 {
+		return out
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return map[string]string{}
+	}
+	delete(out, sealedJSONKey)
+	return out
+}
+
+func encodeJSON(v any) json.RawMessage {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return raw
 }
 
 func hasCLIFlag(args []string, flag string) bool {
