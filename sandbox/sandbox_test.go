@@ -271,6 +271,13 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 		t.Fatalf("metadata HTTP status = %d, want 403", resp2.StatusCode)
 	}
 
+	// The deny reason rides a header because a CONNECT client never sees the body:
+	// a bare 403 leaves a worker unable to tell a scope denial (operator-fixable)
+	// from a broken network path.
+	if got := resp2.Header.Get("X-Artex-Egress-Deny"); !strings.Contains(got, "egress denied") {
+		t.Fatalf("deny header = %q, want the egress reason", got)
+	}
+
 	// SOCKS5 denied metadata endpoint -> reply 0x02 (not allowed by ruleset).
 	sc, err := net.DialTimeout("tcp", socksLn.Addr().String(), 2*time.Second)
 	if err != nil {

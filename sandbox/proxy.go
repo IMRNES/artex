@@ -44,6 +44,25 @@ func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.handlePlainHTTP(w, r)
 }
 
+// denyReason renders a DialPinned failure as a single ASCII header value: the
+// CONNECT client never sees the response body, so this is the only channel that
+// tells a worker why the tunnel was refused.
+func denyReason(err error) string {
+	s := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '	' {
+			return ' '
+		}
+		if r < 0x20 || r > 0x7e {
+			return -1
+		}
+		return r
+	}, err.Error())
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return s
+}
+
 func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
 	if strings.Contains(raw, ":") {
 		h, ps, err := net.SplitHostPort(raw)
@@ -66,6 +85,11 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	up, addr, err := p.Policy.DialPinned(r.Context(), host, port, "https-connect")
 	if err != nil {
+		// A CONNECT client reports only "tunnel failed, response 403" and never
+		// shows this body, so the reason rides a header as well: without it the
+		// worker sees a bare 403 and cannot tell a scope denial (which an
+		// operator can approve away) from a broken network path.
+		w.Header().Set("X-Artex-Egress-Deny", denyReason(err))
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
@@ -103,6 +127,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	up, addr, err := p.Policy.DialPinned(r.Context(), host, port, "http")
 	if err != nil {
+		w.Header().Set("X-Artex-Egress-Deny", denyReason(err))
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}

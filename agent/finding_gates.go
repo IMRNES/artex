@@ -35,7 +35,8 @@ Finding quality gates (proof standard, measured impact, testing bounds):
 
 Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a sandboxed or filtered network path, a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
-- Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
+- Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.
+- **An egress denial is not an environmental block.** A 403 whose body says "egress denied: domain ... is not in task scope" comes from this platform's own egress proxy, so it is a scope decision you can have reversed, not a broken network path. Do not hand off a raw probe command for it and do not report the target as unreachable: call ask_operator once asking the operator to approve the exact host in Task Scope, and say plainly that this platform's proxy refused the connection. Retrying, switching clients, or routing around the proxy cannot change that verdict, and the target is usually reachable from the operator's terminal, which is exactly why a handoff probe proves nothing.`
 
 // findingGateTail is the code-owned copy of the adversarial gate appended to the
 // rendered system prompt after the editable body, guaranteed present regardless
