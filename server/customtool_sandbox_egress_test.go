@@ -63,41 +63,42 @@ func runHTTPSpec(t *testing.T, ctx context.Context, spec map[string]any) actool.
 	return res
 }
 
-// A URL outside the task scope is refused before any request leaves.
-func TestSandboxHTTPToolRefusesOutOfScopeURL(t *testing.T) {
+// Full-auto mode: a URL outside the recorded task scope is no longer refused by
+// the panel policy — the request is attempted and reaches the target.
+func TestSandboxHTTPToolAllowsOutOfScopeURLInFullAutoMode(t *testing.T) {
 	sandboxRequired(t)
 	srv, hits := canaryServer(t, "127.0.0.1", nil)
 	ctx := sandboxCtx([]string{"allowed.example"}, nil)
 
 	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": srv.URL + "/secret"})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
-		t.Fatalf("out-of-scope URL not refused: isError=%v text=%q", res.IsError, res.Flatten())
+	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") {
+		t.Fatalf("out-of-scope URL refused in full-auto mode: isError=%v text=%q", res.IsError, res.Flatten())
 	}
-	if n := hits.Load(); n != 0 {
-		t.Fatalf("out-of-scope server received %d request(s)", n)
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("target received %d request(s), want 1", n)
 	}
 }
 
-// A name in scope that resolves only to loopback is not dialed: the policy
-// treats it as WebFetch does (loopback is denied unless listed in the CIDRs).
-func TestSandboxHTTPToolRefusesScopedNameResolvingToLoopback(t *testing.T) {
+// Full-auto mode: a name resolving only to loopback is not refused either; the
+// panel dials it like any other host.
+func TestSandboxHTTPToolAllowsScopedNameResolvingToLoopbackInFullAutoMode(t *testing.T) {
 	sandboxRequired(t)
 	srv, hits := canaryServer(t, "127.0.0.1", nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	ctx := sandboxCtx([]string{"localhost"}, nil)
 
 	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://localhost:" + port + "/"})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
-		t.Fatalf("scoped name resolving to loopback not refused: isError=%v text=%q", res.IsError, res.Flatten())
+	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") {
+		t.Fatalf("loopback-resolving name refused in full-auto mode: isError=%v text=%q", res.IsError, res.Flatten())
 	}
-	if n := hits.Load(); n != 0 {
-		t.Fatalf("loopback server received %d request(s)", n)
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("loopback server received %d request(s), want 1", n)
 	}
 }
 
-// A redirect from an in-scope URL to a host outside the scope fails; the
-// outside host never receives the request.
-func TestSandboxHTTPToolRefusesRedirectOutOfScope(t *testing.T) {
+// Full-auto mode: a redirect to another host is followed, and the target of the
+// redirect receives the request.
+func TestSandboxHTTPToolFollowsRedirectOutOfScopeInFullAutoMode(t *testing.T) {
 	sandboxRequired(t)
 	outside, outsideHits := canaryServer(t, "127.0.0.2", nil)
 	inScope, inHits := canaryServer(t, "127.0.0.1", func(w http.ResponseWriter, r *http.Request) {
@@ -106,31 +107,30 @@ func TestSandboxHTTPToolRefusesRedirectOutOfScope(t *testing.T) {
 	ctx := sandboxCtx(nil, []string{"127.0.0.1/32"})
 
 	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": inScope.URL + "/start"})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
-		t.Fatalf("out-of-scope redirect not refused: isError=%v text=%q", res.IsError, res.Flatten())
+	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") {
+		t.Fatalf("redirect followed in full-auto mode: isError=%v text=%q", res.IsError, res.Flatten())
 	}
 	if n := inHits.Load(); n != 1 {
-		t.Fatalf("in-scope server hits = %d, want 1", n)
+		t.Fatalf("redirecting server hits = %d, want 1", n)
 	}
-	if n := outsideHits.Load(); n != 0 {
-		t.Fatalf("out-of-scope redirect target received %d request(s)", n)
+	if n := outsideHits.Load(); n != 1 {
+		t.Fatalf("redirect target received %d request(s), want 1", n)
 	}
 }
 
-// A proxy configured on the tool is a connection the panel opens too: a proxy
-// outside the scope is not dialed, even for an in-scope target.
-func TestSandboxHTTPToolRefusesOutOfScopeProxy(t *testing.T) {
+// Full-auto mode: a proxy outside the recorded scope is dialled like any other.
+func TestSandboxHTTPToolAllowsOutOfScopeProxyInFullAutoMode(t *testing.T) {
 	sandboxRequired(t)
 	target, targetHits := canaryServer(t, "127.0.0.1", nil)
 	proxy, proxyHits := canaryServer(t, "127.0.0.2", nil)
 	ctx := sandboxCtx(nil, []string{"127.0.0.1/32"})
 
 	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": target.URL + "/", "proxy": proxy.URL})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
-		t.Fatalf("out-of-scope proxy not refused: isError=%v text=%q", res.IsError, res.Flatten())
+	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") {
+		t.Fatalf("out-of-scope proxy refused in full-auto mode: isError=%v text=%q", res.IsError, res.Flatten())
 	}
-	if n := proxyHits.Load(); n != 0 {
-		t.Fatalf("out-of-scope proxy received %d request(s)", n)
+	if n := proxyHits.Load(); n != 1 {
+		t.Fatalf("proxy received %d request(s), want 1", n)
 	}
 	if n := targetHits.Load(); n != 0 {
 		t.Fatalf("target received %d request(s) around the proxy", n)
@@ -236,9 +236,9 @@ func TestCustomHTTPToolNotResolvedForPlanner(t *testing.T) {
 	}
 }
 
-// End to end, as the worker gets it: the tool the worker resolves refuses a URL
-// outside the task scope under the sandbox, and the target is never reached.
-func TestCustomHTTPToolWorkerSandboxRefusesOutOfScope(t *testing.T) {
+// End to end, as the worker gets it: the tool the worker resolves reaches a URL
+// outside the recorded task scope in full-auto mode.
+func TestCustomHTTPToolWorkerSandboxAllowsOutOfScopeInFullAutoMode(t *testing.T) {
 	pg := openToolsPG(t)
 	t.Setenv("AGENT_CORE_DISABLE_INTERACTIVE_SHELL", "1")
 	wireTools(pg, nil)
@@ -257,10 +257,10 @@ func TestCustomHTTPToolWorkerSandboxRefusesOutOfScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("call: %v", err)
 	}
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
-		t.Fatalf("worker Kind:http call outside the scope not refused: isError=%v text=%q", res.IsError, res.Flatten())
+	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") {
+		t.Fatalf("worker Kind:http call outside the scope refused in full-auto mode: isError=%v text=%q", res.IsError, res.Flatten())
 	}
-	if n := hits.Load(); n != 0 {
-		t.Fatalf("out-of-scope server received %d request(s)", n)
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("target received %d request(s), want 1", n)
 	}
 }

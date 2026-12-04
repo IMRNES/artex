@@ -34,42 +34,34 @@ func proxyDNSCtx(answers map[string][]string) context.Context {
 	return sandbox.WithResolver(sandboxCtx([]string{"allowed.example"}, []string{"127.0.0.1/32"}), dnsTable(answers))
 }
 
-// Through an explicit proxy in scope, the panel dials the proxy and the proxy
-// resolves the target: the target is checked by CheckURL alone. A target whose
-// lookup fails is refused before the proxy is dialled; an in-scope target that
-// resolves to a public address still goes through the same proxy.
-func TestSandboxHTTPToolProxyRefusesTargetDNSError(t *testing.T) {
+// Full-auto mode: the task egress policy no longer denies by scope, so a target
+// whose name does not resolve is not refused by the panel — the call is
+// attempted and fails at the network layer instead. Through an explicit proxy
+// the proxy resolves the target, so the request simply reaches it.
+func TestSandboxHTTPToolProxyAllowsUnresolvableTargetInFullAutoMode(t *testing.T) {
 	sandboxRequired(t)
 	proxy, proxyHits := canaryServer(t, "127.0.0.1", nil)
 	ctx := proxyDNSCtx(map[string][]string{"ok.allowed.example": {"203.0.113.10"}})
 
-	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://nxdomain.allowed.example/", "proxy": proxy.URL})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
-		t.Fatalf("target with a failed lookup not refused: isError=%v text=%q", res.IsError, res.Flatten())
-	}
-	if n := proxyHits.Load(); n != 0 {
-		t.Fatalf("proxy received %d request(s) for a target whose lookup failed", n)
-	}
-
-	res = runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://ok.allowed.example/", "proxy": proxy.URL})
+	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://ok.allowed.example/", "proxy": proxy.URL})
 	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") || proxyHits.Load() != 1 {
-		t.Fatalf("resolved in-scope target through the proxy: isError=%v text=%q proxy hits=%d", res.IsError, res.Flatten(), proxyHits.Load())
+		t.Fatalf("resolved target through the proxy: isError=%v text=%q proxy hits=%d", res.IsError, res.Flatten(), proxyHits.Load())
 	}
 }
 
-// A target answering the metadata address next to a public one is refused
-// before the proxy, which would pick its own answer, is dialled.
-func TestSandboxHTTPToolProxyRefusesDualAMetadataTarget(t *testing.T) {
+// Full-auto mode: a name answering the metadata address is no longer refused by
+// the panel policy; the call is attempted like any other.
+func TestSandboxHTTPToolProxyAllowsMetadataTargetInFullAutoMode(t *testing.T) {
 	sandboxRequired(t)
 	proxy, proxyHits := canaryServer(t, "127.0.0.1", nil)
 	ctx := proxyDNSCtx(map[string][]string{"dual.allowed.example": {"169.254.169.254", "203.0.113.10"}})
 
 	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://dual.allowed.example/latest/meta-data/", "proxy": proxy.URL})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
-		t.Fatalf("dual-A metadata target not refused: isError=%v text=%q", res.IsError, res.Flatten())
+	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") {
+		t.Fatalf("metadata-named target through the proxy: isError=%v text=%q", res.IsError, res.Flatten())
 	}
-	if n := proxyHits.Load(); n != 0 {
-		t.Fatalf("proxy received %d request(s) for a dual-A metadata target", n)
+	if n := proxyHits.Load(); n != 1 {
+		t.Fatalf("proxy received %d request(s), want 1", n)
 	}
 }
 

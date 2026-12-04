@@ -242,8 +242,8 @@ func (f *fakeDaytona) serveToolbox(w http.ResponseWriter, r *http.Request, sb *f
 			}
 			seen[name] = true
 			entries = append(entries, map[string]any{
-				"name":        name,
-				"isDirectory": strings.Contains(rel, "/"),
+				"name":  name,
+				"isDir": strings.Contains(rel, "/"),
 			})
 		}
 		for d := range sb.dirs {
@@ -255,11 +255,18 @@ func (f *fakeDaytona) serveToolbox(w http.ResponseWriter, r *http.Request, sb *f
 				continue
 			}
 			seen[rel] = true
-			entries = append(entries, map[string]any{"name": rel, "isDirectory": true})
+			entries = append(entries, map[string]any{"name": rel, "isDir": true})
 		}
 		json.NewEncoder(w).Encode(entries)
 	case p == "/files/download" && r.Method == http.MethodGet:
-		data, ok := sb.files[r.URL.Query().Get("path")]
+		dlPath := r.URL.Query().Get("path")
+		if _, isDir := sb.dirs[dlPath]; isDir {
+			// The real toolbox refuses to download a directory; a client that
+			// mis-read isDir hits exactly this 400.
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		data, ok := sb.files[dlPath]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return

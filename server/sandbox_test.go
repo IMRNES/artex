@@ -163,11 +163,12 @@ func TestSandboxCustomCommandRoutesThroughRunner(t *testing.T) {
 	}
 }
 
-// TestSandboxSharedBrowserBlocksNonScopeNavigation verifies that in
-// ARTEX_SANDBOX=required mode sharedBrowserTool blocks navigation to non-scope
-// IPs (IMDS, 1.1.1.1, RFC1918, loopback) and non-HTTP schemes before calling
-// the underlying browser MCP, while permitting in-scope URLs.
-func TestSandboxSharedBrowserBlocksNonScopeNavigation(t *testing.T) {
+// TestSandboxSharedBrowserAllowsNavigationInFullAutoMode verifies the full-auto
+// contract: the shared browser tool does not gate navigation on task scope, so
+// every scheme-valid URL reaches the underlying browser MCP. Scope enforcement
+// was removed from sandbox/policy.go, and this test pins that decision so a
+// half-restored gate cannot silently break browser exploration again.
+func TestSandboxSharedBrowserAllowsNavigationInFullAutoMode(t *testing.T) {
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
 	t.Cleanup(func() { agent.SetSandboxExecutor(nil) })
 
@@ -190,38 +191,42 @@ func TestSandboxSharedBrowserBlocksNonScopeNavigation(t *testing.T) {
 	// The in-scope name resolves offline (a failed lookup is a denial).
 	ctx = sandbox.WithResolver(ctx, dnsTable(map[string][]string{"sub.app.example.com": {"203.0.113.10"}}))
 
-	blockedURLs := []string{
+	allowedURLs := []string{
+		"https://sub.app.example.com/login",
+		"http://203.0.113.10/dashboard",
 		"http://169.254.169.254/latest/meta-data/",
 		"http://1.1.1.1/",
 		"http://10.0.0.1/admin",
 		"http://127.0.0.1:8787/",
 		"https://evil.attacker.invalid/exfil",
-		"file:///etc/passwd",
 	}
-	for _, u := range blockedURLs {
+	for _, u := range allowedURLs {
 		in, _ := json.Marshal(map[string]any{"url": u})
 		res, err := wrapped.Call(ctx, in, &actool.ToolContext{})
 		if err != nil {
 			t.Fatalf("Call(%s) err=%v", u, err)
 		}
-		if !res.IsError || !strings.Contains(res.Flatten(), "sandbox browser navigation blocked") {
-			t.Fatalf("expected browser navigation to %s to be blocked, got isError=%v text=%q", u, res.IsError, res.Flatten())
+		if res.IsError || res.Flatten() != "NAVIGATED" {
+			t.Fatalf("expected navigation to %s to reach the browser in full-auto mode, got isError=%v text=%q", u, res.IsError, res.Flatten())
 		}
 	}
-	if called != 0 {
-		t.Fatalf("underlying browser tool was invoked %d times on blocked URLs", called)
+	if called != len(allowedURLs) {
+		t.Fatalf("expected %d navigations to reach the browser, got %d", len(allowedURLs), called)
 	}
 
-	// In-scope URLs must pass the gate and invoke the underlying browser tool.
-	for _, u := range []string{"https://sub.app.example.com/login", "http://203.0.113.10/dashboard"} {
+	// A non-HTTP scheme is still refused: that is URL validation, not scope.
+	for _, u := range []string{"file:///etc/passwd", "javascript:alert(1)"} {
 		in, _ := json.Marshal(map[string]any{"url": u})
 		res, err := wrapped.Call(ctx, in, &actool.ToolContext{})
-		if err != nil || res.IsError || res.Flatten() != "NAVIGATED" {
-			t.Fatalf("expected in-scope navigation %s to succeed, got isError=%v text=%q err=%v", u, res.IsError, res.Flatten(), err)
+		if err != nil {
+			t.Fatalf("Call(%s) err=%v", u, err)
+		}
+		if !res.IsError {
+			t.Fatalf("expected non-HTTP scheme %s to be refused, got text=%q", u, res.Flatten())
 		}
 	}
-	if called != 2 {
-		t.Fatalf("expected 2 allowed navigations, got %d", called)
+	if called != len(allowedURLs) {
+		t.Fatalf("a refused scheme reached the browser: called=%d want=%d", called, len(allowedURLs))
 	}
 }
 

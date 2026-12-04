@@ -750,9 +750,28 @@ func (b *DaytonaBackend) listDir(ctx context.Context, dt *daytonaTask, dir strin
 }
 
 // daytonaEntry is one entry of a toolbox directory listing.
+//
+// The toolbox reports a directory as isDir; older builds used isDirectory. Both
+// are accepted, because mis-reading the flag makes a directory look like a file
+// and the pull then asks /files/download for a directory, which the toolbox
+// rejects with HTTP 400.
 type daytonaEntry struct {
 	Name        string `json:"name"`
-	IsDirectory bool   `json:"isDirectory"`
+	IsDirectory bool   `json:"-"`
+}
+
+func (e *daytonaEntry) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Name        string `json:"name"`
+		IsDir       bool   `json:"isDir"`
+		IsDirectory bool   `json:"isDirectory"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	e.Name = raw.Name
+	e.IsDirectory = raw.IsDir || raw.IsDirectory
+	return nil
 }
 
 // ensureRemoteDir creates a remote directory, tolerating one that exists.
