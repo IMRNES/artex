@@ -121,3 +121,34 @@ func TestWithoutSecretEnvDropsOnlySecrets(t *testing.T) {
 		}
 	}
 }
+
+// The "same-uid isolation unavailable" line must not claim agent processes run as
+// the server when execution is delegated to the sandbox runner: nothing starts
+// here, so that claim would invent an exposure and send an operator chasing it.
+func TestUnavailableLogNamesSandboxWhenDelegated(t *testing.T) {
+	cases := []struct {
+		name     string
+		mode     string
+		wantText string
+		denyText string
+	}{
+		{"delegated", "required", "run in the task sandbox", "run with the server's identity"},
+		{"local", "off", "run with the server's identity", "run in the task sandbox"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("ARTEX_SANDBOX", c.mode)
+			out := captureLog(t, func() {
+				if _, err := (ExecPrivilege{}).unavailable(false, "the server is not root"); err != nil {
+					t.Fatalf("unavailable: %v", err)
+				}
+			})
+			if !strings.Contains(out, c.wantText) {
+				t.Fatalf("ARTEX_SANDBOX=%q log = %q, want it to mention %q", c.mode, out, c.wantText)
+			}
+			if strings.Contains(out, c.denyText) {
+				t.Fatalf("ARTEX_SANDBOX=%q log = %q, must not say %q", c.mode, out, c.denyText)
+			}
+		})
+	}
+}

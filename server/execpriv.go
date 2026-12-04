@@ -5,8 +5,11 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // Agent process privilege. The server keeps running as root (the Docker image does),
@@ -68,12 +71,28 @@ func ResolveExecPrivilege(uid, gid int, explicit bool) (ExecPrivilege, error) {
 
 // unavailable answers a drop that cannot be applied: an error when the operator asked
 // for it, otherwise a disabled privilege with one log line that says so.
+//
+// The line says where agent processes actually run, because the drop being off only
+// means they keep the server's identity when they start here. Under
+// ARTEX_SANDBOX=required they do not: the runner starts them in the task sandbox,
+// so claiming they run as the server would be false and would send an operator
+// hunting an exposure that does not exist.
 func (p ExecPrivilege) unavailable(explicit bool, why string) (ExecPrivilege, error) {
 	if explicit {
 		return ExecPrivilege{}, fmt.Errorf("agent process isolation cannot be applied: %s", why)
 	}
+	if SandboxExecDelegated() {
+		logExecOnce("[exec] same-uid isolation unavailable: %s; agent processes run in the task sandbox (ARTEX_SANDBOX=required), not in this process", why)
+		return ExecPrivilege{}, nil
+	}
 	logExecOnce("[exec] same-uid isolation unavailable: %s; agent processes run with the server's identity", why)
 	return ExecPrivilege{}, nil
+}
+
+// SandboxExecDelegated reports whether agent execution is delegated to the sandbox
+// runner, so that no agent process starts in this binary.
+func SandboxExecDelegated() bool {
+	return strings.TrimSpace(os.Getenv(sandbox.EnvSandboxMode)) == sandbox.ModeRequired
 }
 
 var execLogOnce sync.Map
