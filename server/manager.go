@@ -460,6 +460,13 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		pg.Close()
 		return nil, fmt.Errorf("secrets at rest: %w", err)
 	}
+	// Point the seeded browser MCP at the Camoufox service now that the env
+	// column can be read and written. A failure here must not keep the panel
+	// down: without a browser row the agents lose one tool, which is far less
+	// than losing the console.
+	if err := pg.MigrateBrowserMCPToCamoufox(strings.TrimSpace(os.Getenv(pgdb.BrowserMCPTokenEnv))); err != nil {
+		log.Printf("[mcp] browser MCP camoufox migration: %v", err)
+	}
 	if err := pg.RecoverFindingRetests(); err != nil {
 		pg.Close()
 		return nil, fmt.Errorf("recover finding retests: %w", err)

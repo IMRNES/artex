@@ -175,7 +175,7 @@ func TestSeedAndMigrateBrowserMCP(t *testing.T) {
 	// The Camoufox migration runs in the same seed pass and would flip the row to
 	// HTTP the moment a token is in the environment. These cases are about the
 	// stdio rewrite, so keep the token empty and cover the HTTP switch separately.
-	t.Setenv(browserMCPTokenEnv, "")
+	t.Setenv(BrowserMCPTokenEnv, "")
 
 	origCmd, _, origRaw := readBrowserMCP(t, d)
 	origTransport, origURL, origEnv := readBrowserMCPTransport(t, d)

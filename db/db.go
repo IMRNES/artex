@@ -334,9 +334,9 @@ ON CONFLICT (name) DO NOTHING`,
 		browserMCPSeedArgs, browserMCPURL); err != nil {
 		return fmt.Errorf("seed browser mcp: %w", err)
 	}
-	if err := d.migrateBrowserMCPToCamoufox(strings.TrimSpace(os.Getenv(browserMCPTokenEnv))); err != nil {
-		return fmt.Errorf("migrate browser mcp: %w", err)
-	}
+	// The Camoufox switch is NOT done here: it reads and writes mcp_servers.env,
+	// which is sealed, and the secret key is not loaded until InitSecrets, after
+	// Open returns. MigrateBrowserMCPToCamoufox runs from there instead.
 	// Legacy stdio rows that were not switched (no token in .env, or a row the
 	// operator pointed somewhere else) still get the one-time binary rewrite.
 	if err := d.migrateStockBrowserMCP(); err != nil {

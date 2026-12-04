@@ -16,9 +16,9 @@ const (
 	// skipped outright while ARTEX_SANDBOX=required, because the panel must not
 	// start agent-controlled local processes.
 	browserMCPURL = "http://camoufox:9420/mcp"
-	// browserMCPTokenEnv names the variable holding the Camoufox service token.
+	// BrowserMCPTokenEnv names the variable holding the Camoufox service token.
 	// It is the same value on both containers, set in .env.
-	browserMCPTokenEnv = "CAMOUFOX_AGENT_TOKEN"
+	BrowserMCPTokenEnv = "CAMOUFOX_AGENT_TOKEN"
 	// browserMCPDirectBinSetting gates the older rewrite from `npx
 	// @playwright/mcp` to the image's playwright-mcp binary. It stays because a
 	// row the operator edited by hand must not be rewritten a second time.
@@ -114,6 +114,12 @@ func isSeededBrowserRow(transport, command string) bool {
 // .env and the row has to follow. Without a token it does nothing at all — the
 // service rejects every request unauthenticated, so a half-written row would be
 // worse than the stdio row it replaces.
+// MigrateBrowserMCPToCamoufox is the entry point for startup: it must run after
+// InitSecrets, because it reads and writes the sealed mcp_servers.env column.
+func (d *DB) MigrateBrowserMCPToCamoufox(token string) error {
+	return d.migrateBrowserMCPToCamoufox(token)
+}
+
 func (d *DB) migrateBrowserMCPToCamoufox(token string) error {
 	if token == "" {
 		return nil
