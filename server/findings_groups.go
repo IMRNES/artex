@@ -188,3 +188,31 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 		"queued":    queued,
 	})
 }
+
+// requeueFindingReview puts a finding back in the LLM review queue. The review
+// loop only ever picks queued / unreviewed rows, so a finding whose review is
+// terminally failed is otherwise unrecoverable: 16 production findings sat in
+// that state after the parser rejected their answers, with no endpoint to retry
+// them. Requeue is idempotent and accepts any non-queued state, because the
+// operator's intent is "review this again" whatever the row currently says.
+func (s *Server) requeueFindingReview(w http.ResponseWriter, r *http.Request) {
+	id := int64(atoiDefault(r.PathValue("id"), 0))
+	if id <= 0 {
+		writeErr(w, 400, "bad finding id")
+		return
+	}
+	f, err := s.m.pg.GetFinding(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if f == nil {
+		writeErr(w, 404, "finding not found")
+		return
+	}
+	if err := s.RequeueFindingReview(id); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"finding_id": i64s(id), "review_state": "queued"})
+}
