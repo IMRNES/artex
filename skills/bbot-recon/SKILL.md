@@ -46,7 +46,7 @@ nothing enters scope and no module contacts the target. Sources: `crt`,
 `emailformat`, `pgp`, `skymem`.
 
 **Mode A (active-safe)**, when the program allows active scanning: adds
-`dnsresolve`, `dnscommonsrv`, `baddns`, `baddns_direct`, `baddns_zone`
+`dnscommonsrv`, `baddns`, `baddns_direct`, `baddns_zone`
 (takeover), `sslcert`, `robots`, `securitytxt`, `oauth`,
 `graphql_introspection`, `fingerprintx`, `reflected_parameters`, `retirejs`,
 `badsecrets`, `gowitness`, `iis_shortnames` (loud but targeted),
@@ -55,9 +55,16 @@ rate control).
 
 **Loud/invasive**, explicit permission only: `paramminer_getparams`,
 `paramminer_headers`, `paramminer_cookies`, `virtualhost`, `waf_bypass`,
-`bypass403`, `dnsbrute`, `dnsbrute_mutations`, `portscan`, `lightfuzz`,
-`nuclei`, `legba`, `medusa`, `host_header`, `url_manipulation`,
-`generic_ssrf`.
+`bypass403`, `dnsbrute`, `dnsbrute_mutations`, `lightfuzz`,
+`host_header`, `url_manipulation`, `generic_ssrf`.
+Three modules the upstream list names are not usable here. `portscan` runs
+masscan with `sudo` and raw sockets, and the worker is uid 10001 with
+`--cap-drop ALL`; use the pinned `naabu` and `nmap` instead. `nuclei` runs
+`-update-templates` from its `setup()`, which is an uncontrolled template
+update at task time; run the pinned `nuclei` binary directly and ingest with
+`nuclei-jsonl`. `legba` and `medusa` are credential testing and need root to
+fetch their binaries. `dnsresolve` does not exist in v3.0.2; resolution is part
+of the `http` spider and `dnscommonsrv`.
 
 ## Recipes
 

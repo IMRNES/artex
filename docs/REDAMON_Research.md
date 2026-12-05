@@ -8,9 +8,13 @@ Dokumen ini merangkum fitur yang ditawarkan [samugit83/redamon](https://github.c
 
 ## Kesimpulan utama
 
-ARTEX sudah memiliki Nmap, Nuclei, httpx, subfinder, Katana, ffuf, Dalfox, sqlmap, dan BBOT di image utama. Namun, mode sandbox required aktif secara default dan image worker terisolasi hanya menyertakan Nmap dari kelompok scanner tersebut. Karena itu, langkah pertama yang paling berguna bukan menambah banyak scanner baru: buat toolchain yang sudah ada tersedia dengan aman di worker, lalu rapikan wrapper dan ingestion hasilnya.
-
-Setelah itu, prioritas tambahan yang paling bernilai adalah DNS/TLS dan port discovery, pengujian API/GraphQL, serta scanner terisolasi untuk supply chain dan rahasia. GVM/OpenVAS dan scanner AI sebaiknya menjadi integrasi opsional karena kebutuhan resource dan profil risiko yang berbeda.
+ARTEX sudah memiliki Nmap, Nuclei, httpx, subfinder, Katana, ffuf, Dalfox,
+sqlmap, dan BBOT di image utama. Mode sandbox required aktif secara default dan
+worker image terisolasi kini memuat toolchain yang sama dengan versi dan
+checksum terpin, ditambah Naabu, dnsx, tlsx, gau, Arjun, Kiterunner,
+graphql-cop, gitleaks, syft, dan osv-scanner. Langkah berikutnya bukan menambah
+scanner baru, melainkan menjaga pin versi, batas laju, dan jalur ingestion tetap
+lengkap saat tool ditambah.
 
 ## RedAmon yang relevan untuk ARTEX
 
@@ -30,32 +34,53 @@ ARTEX sudah memiliki fondasi yang banyak bertumpang tindih: graf aset dan eksplo
 | Tool | Kondisi sekarang | Catatan |
 |---|---|---|
 | Nmap | Ada di image utama dan image worker | Bisa dipakai pada eksekusi sandbox default. Hasil XML dapat dimasukkan ke graph. |
-| Nuclei | Ada di image utama; tidak ada di image worker default | Template dipin pada build image utama. Worker perlu binary dan template set yang kompatibel. |
-| httpx | Ada di image utama; tidak ada di image worker default | Hasil JSON dapat dimasukkan ke graph. |
-| Subfinder | Ada di image utama; tidak ada di image worker default | Discovery pasif. Cocok untuk mengisi graph aset dari scope yang telah disetujui. |
-| Katana | Ada di image utama; tidak ada di image worker default | Crawling dan endpoint discovery. |
-| ffuf | Ada di image utama; tidak ada di image worker default | Content/route discovery aktif; perlu batas laju dan scope. |
-| Dalfox | Ada di image utama; tidak ada di image worker default | Scanner XSS aktif; hasil perlu diverifikasi sebelum menjadi finding terkonfirmasi. |
-| sqlmap | Ada di image utama; tidak ada di image worker default | Pengujian SQL injection aktif dan berisiko mengubah data; jangan aktifkan otomatis. |
-| BBOT | Ada di image utama dan memiliki skill recon; tidak ada di image worker default | Orkestrator recon yang bisa menggabungkan modul. Perhatikan lisensi AGPL-3.0 dan paket dependensinya. |
+| Nuclei | Ada di image utama dan image worker | Template dipin pada build (v10.5.1, 13899 template) dan diarahkan lewat `NUCLEI_TEMPLATES_DIR`; update template otomatis dimatikan. |
+| httpx | Ada di image utama dan image worker | Hasil JSONL dapat dimasukkan ke graph. |
+| Subfinder | Ada di image utama dan image worker | Discovery pasif. Cocok untuk mengisi graph aset dari scope yang telah disetujui. |
+| Katana | Ada di image utama dan image worker | Crawling dan endpoint discovery. |
+| ffuf | Ada di image utama dan image worker | Content/route discovery aktif; perlu batas laju dan scope. |
+| Dalfox | Ada di image utama dan image worker | Scanner XSS aktif; hasil perlu diverifikasi sebelum menjadi finding terkonfirmasi. |
+| sqlmap | Ada di image utama dan image worker | Pengujian SQL injection aktif dan berisiko mengubah data; jangan aktifkan otomatis. |
+| BBOT | Ada di image utama dan image worker | Orkestrator recon dengan skill recon; hanya modul yang disebut skill yang dependensinya dipasang. Lisensi AGPL-3.0. |
 
-Default worker image menyediakan Nmap dan utilitas dasar, bukan seluruh daftar scanner di image utama. Lihat [Dockerfile](../Dockerfile), [Dockerfile.worker](../Dockerfile.worker), dan [kontrak sandbox](SANDBOX.md). Tool tersedia di panel tidak otomatis tersedia saat ARTEX menjalankan perintah dalam worker.
+Default worker image kini memuat seluruh toolchain di atas dengan versi dan
+checksum terpin; lihat [Dockerfile](../Dockerfile), [Dockerfile.worker](../Dockerfile.worker),
+dan [kontrak sandbox](SANDBOX.md). Tool tetap harus dipanggil dengan batas
+scope, laju, dan timeout seperti dijelaskan di [kontrak sandbox](SANDBOX.md).
 
-Saat ini [ingestion hasil scanner](../agent/scan_ingest_tool.go) menerima Nmap XML, Nuclei JSONL, httpx JSONL, dan ffuf JSON. Scanner lain sebaiknya menghasilkan format terstruktur dan memiliki ingestion path sebelum ditawarkan sebagai tool agen.
+[Ingestion hasil scanner](../agent/scan_ingest_tool.go) menerima lima belas
+format: Nmap XML, Nuclei/httpx/naabu/dnsx/tlsx/kiterunner JSONL, ffuf JSON,
+daftar URL gau, arjun JSON, graphql-cop, gitleaks/syft/osv-scanner JSON, dan
+semgrep JSON.
+`ingest_bbot` menangani output bbot. Setiap format memetakan hasil ke
+asset/fact dengan provenance, bukan dump teks ke model.
 
 ## Kandidat tool tambahan
 
 ### P0 — Lengkapi scanner yang sudah dibundel
 
-Tambahkan binary dan data yang diperlukan ke worker image dengan versi dan checksum yang dipin:
+**Status: selesai.** Seluruh binary dan data yang diperlukan sudah ada di worker
+image dengan versi dan checksum terpin (lihat ARG dan `sha256sum -c` di
+[Dockerfile.worker](../Dockerfile.worker)):
 
-- Nuclei beserta template set yang dipin; jangan biarkan update template terjadi tanpa kontrol saat runtime.
+- Nuclei v3.11.1 beserta template set v10.5.1 yang dipin; `NUCLEI_TEMPLATES_DIR`
+  menunjuk ke set itu dan `DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true`, jadi
+  tidak ada update template tanpa kontrol saat runtime.
 - httpx, Subfinder, Katana, ffuf, Dalfox, dan sqlmap.
-- BBOT sebagai opsi workflow recon, bukan proses otomatis untuk setiap task.
+- BBOT 3.0.2 sebagai opsi workflow recon, bukan proses otomatis untuk setiap
+  task: hanya modul yang disebut [skill bbot-recon](../skills/bbot-recon/SKILL.md)
+  yang dependensinya dipasang, tool tree-nya di-bake ke `/opt/bbot-tools`, dan
+  wrapper `bbot` menjalankan `deps.behavior: disable` sehingga tidak ada unduhan
+  saat task berjalan.
 
-Selain memasang binary, tambahkan pemeriksaan ketersediaan versi saat build dan dokumentasikan ukuran image, dependensi, lisensi, serta format output. Untuk tool yang hasilnya dipakai sebagai bukti, tambahkan parser agar output masuk sebagai asset/fact/finding berprovenance, bukan dump teks panjang ke model.
+Setiap tool diperiksa versinya saat build, dan hasilnya dipetakan ke
+asset/fact/finding berprovenance lewat `ingest_scan_output`/`ingest_bbot`.
 
 ### P1 — Lengkapi network dan API discovery
+
+**Status: selesai** untuk seluruh baris tabel di bawah kecuali OWASP ZAP dan
+WPScan, yang tetap tidak dipasang (ZAP dinilai tidak menambah kemampuan di luar
+browser dan capture yang sudah ada; WPScan butuh token API komersial).
 
 | Tool | Kegunaan | Saran integrasi |
 |---|---|---|
@@ -64,12 +89,23 @@ Selain memasang binary, tambahkan pemeriksaan ketersediaan versi saat build dan 
 | [tlsx](https://github.com/projectdiscovery/tlsx) | Pengambilan sertifikat dan metadata TLS dari port layanan | Kaitkan SAN, issuer, masa berlaku, versi TLS, dan hostname yang ditemukan ke aset terkait. |
 | [gau](https://github.com/lc/gau) | URL historis dari sumber arsip publik | Tandai hasil sebagai kandidat historis, lalu cek ulang sebelum dianggap aktif. |
 | [Arjun](https://github.com/s0md3v/Arjun) | Penemuan parameter HTTP | Aktif; jalankan hanya pada URL dalam scope dan dengan profil laju rendah. |
-| [Kiterunner](https://github.com/assetnote/kiterunner) | Penemuan route/API | Tambahkan sebagai opsional dengan wordlist/version tercatat. Skill API ARTEX saat ini juga menyebutnya, tetapi binary tidak ditemukan pada image worker. |
+| [Kiterunner](https://github.com/assetnote/kiterunner) | Penemuan route/API | Terpasang sebagai `kr`; wordlist tidak diunduh saat run, `-w` harus menunjuk file di repo. Hasil `-o json` dibaca lewat `kiterunner-jsonl`. |
 | [graphql-cop](https://github.com/dolevf/graphql-cop) | Pemeriksaan konfigurasi dan kelemahan umum GraphQL | Aktif dan dapat menghasilkan banyak request; scope serta approval harus berlaku. |
 | [OWASP ZAP](https://github.com/zaproxy/zaproxy) | Crawling browser dan pengujian web dinamis yang lebih luas | Sidecar opsional; ARTEX sudah punya browser dan capture, jadi integrasikan hanya kemampuan yang belum ditutup. |
 | [WPScan](https://github.com/wpscanteam/wpscan) | Pemeriksaan WordPress core, plugin, dan theme | Aktifkan hanya bila fingerprint menunjukkan WordPress; periksa lisensi dan syarat API untuk penggunaan komersial. |
 
 ### P2 — Scanner khusus dalam sidecar
+
+**Status: selesai untuk secret scanning, SBOM/package risk, dan static analysis,
+dijalankan di dalam worker, bukan sidecar terpisah.** Worker sudah merupakan
+sandbox yang diminta paragraf ini: rootfs read-only, uid 10001, `--cap-drop ALL`,
+`no-new-privileges`, dan proxy egress per task dengan allowlist. Menambah
+container lain hanya menggandakan batas yang sudah ada, sementara repo yang
+dinilai memang berada di dalam worker. Yang belum dipasang: GVM/OpenVAS (butuh
+feed NVT dan resource besar), GuardDog, dan keluarga AI/LLM security (garak,
+PyRIT, Giskard, promptfoo) — semuanya menunggu keputusan resource dan RoE
+terpisah, sesuai [rekomendasi urutan](#rekomendasi-urutan). Semgrep termasuk
+yang sudah terpasang, dengan catatan di tabel di bawah.
 
 | Kelompok | Kandidat | Kegunaan |
 |---|---|---|
@@ -77,7 +113,7 @@ Selain memasang binary, tambahkan pemeriksaan ketersediaan versi saat build dan 
 | Secret scanning | [TruffleHog](https://github.com/trufflesecurity/trufflehog) atau [Gitleaks](https://github.com/gitleaks/gitleaks) | Cari secret pada repo/riwayat Git yang secara eksplisit diberikan untuk assessment. Verifikasi status credential harus menjadi langkah terpisah yang memerlukan izin khusus. |
 | SBOM dan package risk | [Syft](https://github.com/anchore/syft) + [OSV-Scanner](https://github.com/google/osv-scanner), lalu [GuardDog](https://github.com/DataDog/guarddog) opsional | Buat/injest SBOM, cocokkan versi paket dengan advisori, dan tandai pola paket berbahaya. Proses source, lockfile, atau tarball tak tepercaya di sandbox tanpa secret. |
 | AI/LLM security | [garak](https://github.com/NVIDIA/garak), [PyRIT](https://github.com/Azure/PyRIT), [Giskard](https://github.com/Giskard-AI/giskard), atau [promptfoo](https://github.com/promptfoo/promptfoo) | Uji endpoint LLM yang ditemukan atau diberikan operator. Buat profil terpisah, simpan prompt/response sebagai bukti, dan gunakan model judge lokal bila data tidak boleh keluar. Mulai dengan uji non-destruktif dan persetujuan RoE eksplisit. |
-| Static analysis | [Semgrep](https://github.com/semgrep/semgrep) | Cocok untuk assessment white-box pada source code yang memang diserahkan. Hasil statis perlu ditriase atau diverifikasi sebelum menjadi finding. |
+| Static analysis | [Semgrep](https://github.com/semgrep/semgrep) | Terpasang dengan rule set terpin di `/opt/semgrep-rules`; `--config=p/...` mengunduh rule setiap run dan tidak punya cache lokal, jadi wrapper selalu menunjuk direktori itu dan `--metrics=off --disable-version-check`. Hasil statis tetap kandidat sampai kode dibaca. |
 
 Masscan, Hydra, dan Metasploit juga muncul dalam toolchain RedAmon. Ketiganya tidak disarankan untuk menjadi default ARTEX: scan berkecepatan tinggi, credential testing, dan eksploitasi stateful harus terpisah, nonaktif secara bawaan, dibatasi scope, dan memerlukan approval eksplisit. ARTEX sudah memiliki C2; integrasi Metasploit perlu alasan use-case yang jelas agar tidak menggandakan fungsi.
 
@@ -90,13 +126,26 @@ Masscan, Hydra, dan Metasploit juga muncul dalam toolchain RedAmon. Ketiganya ti
 5. Mulai dari profil yang jelas: passive recon, web discovery, vulnerability scan, API test, dan high-impact test. Profil terakhir harus meminta konfirmasi operator dan hanya berjalan pada target yang diizinkan.
 6. Tinjau lisensi setiap tool dan dependensinya, ukuran image, pembaruan feed/template, serta apakah tool mengirim data ke layanan eksternal.
 
+Keenam pola ini sekarang dijaga oleh kode, bukan hanya konvensi: tool hanya
+tersedia di worker (1), argumen scan lewat tool schema dengan scope dari task
+(2), versi dan checksum dipin serta diverifikasi saat build (3), ingestion
+memetakan ke asset/fact dengan provenance dan hasil scanner tidak pernah menjadi
+finding terkonfirmasi dengan sendirinya (4), profil mengikuti
+[kontrak sandbox](SANDBOX.md) (5), dan lisensi serta ukuran image dicatat di
+tabel di atas (6).
+
 ## Rekomendasi urutan
 
-1. **P0:** Buat Nuclei, httpx, Subfinder, Katana, ffuf, Dalfox, sqlmap, dan BBOT tersedia secara terkontrol pada worker; lengkapi ingestion hasil prioritas.
-2. **P1:** Tambahkan Naabu, dnsx, tlsx, gau, lalu API discovery (Arjun/Kiterunner) dan pemeriksaan GraphQL.
-3. **P2:** Tambahkan OSV/SBOM dan secret scanning sebagai sidecar yang memproses hanya repo atau artefak dalam scope.
-4. **Opsional:** GVM/OpenVAS dan AI Gauntlet, setelah kebutuhan resource, penyimpanan bukti, penggunaan model lokal, dan approval RoE disepakati.
-5. **Tunda:** Metasploit, Hydra, dan scanner agresif lain sampai ada alur persetujuan serta kasus penggunaan yang jelas.
+1. **P0 — selesai.** Nuclei, httpx, Subfinder, Katana, ffuf, Dalfox, sqlmap, dan
+   BBOT tersedia secara terkontrol pada worker, dengan ingestion hasil prioritas.
+2. **P1 — selesai.** Naabu, dnsx, tlsx, gau, lalu API discovery (Arjun,
+   Kiterunner) dan pemeriksaan GraphQL.
+3. **P2 — selesai sebagian.** OSV/SBOM dan secret scanning berjalan di dalam
+   worker pada repo atau artefak yang berada dalam scope.
+4. **Opsional:** GVM/OpenVAS dan AI Gauntlet, setelah kebutuhan resource,
+   penyimpanan bukti, penggunaan model lokal, dan approval RoE disepakati.
+5. **Tunda:** Metasploit, Hydra, dan scanner agresif lain sampai ada alur
+   persetujuan serta kasus penggunaan yang jelas.
 
 ## Sumber
 

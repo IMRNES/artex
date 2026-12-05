@@ -152,10 +152,24 @@ ARTEX_SANDBOX=off
 ### Tool availability in required mode
 
 Task commands use the tools installed in the worker image. The stock worker
-includes Bash, curl, DNS utilities, Git, jq, Nmap, and Python. The panel and
-worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
-[the worker Dockerfile](../Dockerfile.worker). The task egress policy also
-applies to any runtime dependency downloads initiated inside the worker.
+includes Bash, curl, DNS utilities, Git, jq, Nmap, and Python 3.12, plus the
+pinned recon toolchain: nuclei with a baked template set, httpx, subfinder,
+katana, ffuf, dalfox, sqlmap, naabu, dnsx, tlsx, gau, kiterunner (`kr`), arjun,
+graphql-cop, bbot, gitleaks, syft, osv-scanner and semgrep. Every binary is
+pinned by version and SHA-256 in [the worker Dockerfile](../Dockerfile.worker)
+and checked at build time. The panel and worker have separate package lists in
+[the panel Dockerfile](../Dockerfile) and
+[the worker Dockerfile](../Dockerfile.worker); a tool available to the panel is
+not automatically available to a task. The task egress policy also applies to
+any runtime dependency downloads initiated inside the worker, which is why
+bbot runs with its dependency installer disabled and its tool tree baked, and
+why `semgrep` always scans with the rule set baked at `/opt/semgrep-rules`
+instead of fetching it from the public registry.
+
+Scanner output is turned into graph records with `ingest_scan_output` (nmap XML,
+nuclei/httpx/naabu/dnsx/tlsx/kiterunner JSONL, ffuf JSON, gau URL lists, arjun
+JSON, graphql-cop, gitleaks, syft, osv-scanner and semgrep JSON) or `ingest_bbot`
+for bbot's own output, rather than being read into the model as raw text.
 
 In required mode, a finding retest gets its own worker, egress proxy and
 workspace at `tasks/retest-<conversation-id>`. Bash and the confined file tools

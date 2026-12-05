@@ -2,6 +2,14 @@
 # Runs as uid/gid 10001, read-only rootfs, cap_drop ALL, no-new-privileges,
 # mounted ONLY with /app/data/tasks/<id>:/workspace:rw and connected ONLY to
 # the per-task internal network artex-task-<id>.
+#
+# Toolchain policy (docs/REDAMON_Research.md): a scanner an agent is told to use
+# must exist HERE, not only in the panel image, because the isolated sandbox is
+# the default execution mode. A tool offered by a skill but missing from this
+# image is a silent dead end: the command fails, the model retries, and the run
+# spends turns on an environment bug instead of the target. So the recon binaries
+# are pinned by version AND by digest per architecture, exactly as the main
+# Dockerfile does, and the build asserts each one runs before the image is usable.
 FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS wrap-build
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -10,21 +18,389 @@ ARG TARGETOS=linux
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap
 
-FROM debian:bookworm-slim
+# ------------------------------------------------------- third-party tools ---
+# Every archive is verified against a SHA-256 written down here, per asset and
+# per architecture, not against the publisher's own checksums file: a swapped
+# asset and a swapped checksums file agree with each other, so pinning the digest
+# here moves that decision out of the build and into a diff a reviewer reads.
+# A version bump is therefore three edits (the version ARG and the two digests),
+# and a publisher re-uploading an asset under the same tag fails the build until
+# the digest is bumped on purpose.
+#
+# sqlmap has no release binaries: it is a shallow clone of a pinned tag checked
+# against the expected commit, which is the same idea.
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tools
+ARG TARGETARCH
+# P0 — the scanners the panel image already bundles (docs/REDAMON_Research.md).
+ARG NUCLEI_VERSION=v3.11.1
+ARG NUCLEI_SHA256_AMD64=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
+ARG NUCLEI_SHA256_ARM64=8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07
+ARG HTTPX_VERSION=v1.12.0
+ARG HTTPX_SHA256_AMD64=9d8439e8b6c9aa7d1e2314817a392e00d5178da3af5652f7475f88868f418f76
+ARG HTTPX_SHA256_ARM64=fd7b123c1dfbc3d69f19f524e4eebcd6ec06b9a6cbd56813c76f11645197331e
+ARG SUBFINDER_VERSION=v2.17.0
+ARG SUBFINDER_SHA256_AMD64=a39c3e5c7a26ef3c430915c4d6cbf7716a00f26769a75e9405aba796142eba37
+ARG SUBFINDER_SHA256_ARM64=24913d49dddc1d3a5e99a4a7580da5be980959b9415b96f52c4f7f4124392190
+ARG KATANA_VERSION=v1.8.0
+ARG KATANA_SHA256_AMD64=cb027ae99d0757061b70c07a15c7a80f62c5a535ab52c4a329f80c4b0a7309d2
+ARG KATANA_SHA256_ARM64=80e269210727a855511ffac8dfb01297b2344742acec71a35e8ba4a67a90f0f2
+ARG FFUF_VERSION=v2.3.0
+ARG FFUF_SHA256_AMD64=b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb
+ARG FFUF_SHA256_ARM64=e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8
+ARG DALFOX_VERSION=v3.2.4
+ARG DALFOX_SHA256_AMD64=c11cfd2f8261973f0a2a2a1eba5a147ce77712a29acfa6343f9847fb8bb7eca2
+ARG DALFOX_SHA256_ARM64=fd56b0b7da2d06868cd73b504f41d21314629feffcd5bdc97718db1c9dd2fa70
+ARG SQLMAP_VERSION=1.9.9
+ARG SQLMAP_COMMIT=cceda39208b5aad478de2c3f731df4239d9881f6
+# P1 — network and TLS discovery (docs/REDAMON_Research.md §P1). naabu finds
+# ports before nmap identifies services, dnsx resolves records, tlsx reads
+# certificates; all three write structured output that ingest_scan_output turns
+# into assets and facts, which is the reason they are in the worker at all.
+ARG NAABU_VERSION=v2.8.0
+ARG NAABU_SHA256_AMD64=6b93fd5d512fc571398cc1c3aae47afcd8573741a4cb9245ff6b30e88700b2e7
+ARG NAABU_SHA256_ARM64=855d3d383183ff9d8549f889cfb4c0530882942973d1dfa7a19d34c0345901dc
+ARG DNSX_VERSION=v1.3.1
+ARG DNSX_SHA256_AMD64=438b964653056dd51dcfe614b1a16f8bced3cc48a1d27bc07cc6fdf2ef2a9533
+ARG DNSX_SHA256_ARM64=dd657dd1ccee5e137eca2dbad0e97dbd067555f744adb97efcda774f1b2fbde1
+ARG TLSX_VERSION=v1.5.0
+ARG TLSX_SHA256_AMD64=9458e2066d311f9d96973a6a103922fe2529ee98f1061eff464917f6f22809d4
+ARG TLSX_SHA256_ARM64=04238d8df8f4e3ec4bd11608d2bcb9528287c0e8723bd57f5687818b9d71b9af
+# gau reads historical URLs from public archives. Its output is one URL per
+# line, which ingest_scan_output reads as urls-txt and records as historical
+# candidates: an archived URL is evidence a path once existed, not that it exists
+# now, so the agent must recheck before treating it as live.
+ARG GAU_VERSION=v2.2.4
+ARG GAU_SHA256_AMD64=10e2e248c37cafb0be3f6d2931125296b95cd4186066d596d47fa417237529a9
+ARG GAU_SHA256_ARM64=c194992df360d3a24e021c6dc5a5a0576cfd769be1d19cccb29adc1d3759637d
+# kiterunner discovers API routes. It logs one JSON object per hit with -o json,
+# which ingest_scan_output reads as kiterunner-jsonl. It ships no wordlist in the
+# release asset, so the agent passes -w with a wordlist from the task's work dir.
+ARG KITERUNNER_VERSION=v1.0.2
+ARG KITERUNNER_SHA256_AMD64=6f0b70aabf747de592445a690281897eebbc45927e9264185d34ffb11637613b
+ARG KITERUNNER_SHA256_ARM64=ec763297e1a9da49c06fc7853418e5839b03b2326204e7d2dde592f521eddd28
+# graphql-cop has no release binary and is a single script over four pinned
+# dependencies; it is cloned at a tag and checked against the expected commit,
+# the same treatment sqlmap gets.
+ARG GRAPHQL_COP_VERSION=1.15
+ARG GRAPHQL_COP_COMMIT=dc27b3db333307bbf7023269a863cb9ec7cb7fe4
+# arjun (HTTP parameter discovery) and graphql-cop's dependencies come from PyPI
+# with every hash pinned in requirements-arjun.lock / requirements-graphql-cop.lock,
+# so a replaced wheel fails the build.
+ARG ARJUN_VERSION=2.2.7
+# P2 — supply chain and secret scanning (docs/REDAMON_Research.md §P2). The doc
+# calls for a sidecar; the isolated worker IS that sandbox — read-only rootfs,
+# no secrets mounted, per-task egress proxy, uid 10001 — and it is where the
+# repo or tarball under assessment already sits, so the scan runs where the data
+# is instead of shipping it to another service. All three are static Go
+# binaries: they read files and print JSON, they never execute what they parse.
+ARG GITLEAKS_VERSION=v8.30.1
+ARG GITLEAKS_SHA256_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+ARG SYFT_VERSION=v1.57.2
+ARG SYFT_SHA256_AMD64=ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+ARG SYFT_SHA256_ARM64=8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6
+ARG OSV_SCANNER_VERSION=v2.7.1
+ARG OSV_SCANNER_SHA256_AMD64=fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+ARG OSV_SCANNER_SHA256_ARM64=983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81
+# Semgrep is the static-analysis half of P2. It has no release binary and its
+# rules are not in the wheel: `--config=p/...` fetches them from the public
+# registry on EVERY run, which cannot work under a per-task egress allowlist and
+# would make the scan depend on a network service at task time. So the rules are
+# baked at a pinned commit and every run is pointed at that directory.
+# Measured: with the baked directory a scan is complete offline (verified inside
+# `unshare -n`), and the registry path is not used at all.
+ARG SEMGREP_VERSION=1.188.0
+ARG SEMGREP_RULES_COMMIT=a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2
+# The languages the worker's skills actually assess. Adding one costs a few MB
+# of YAML and every rule is parsed on each run, so the set stays bounded.
+ARG SEMGREP_RULES_LANGS="python javascript typescript go java php ruby generic"
+# nuclei ships no templates in the binary and a first run that cannot reach
+# github.com silently starts with an empty set (it logs, then exits 0), so a scan
+# looks like a broken tool. Bake the set at a fixed path and freeze it: without
+# DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD a run with egress performs the routine
+# template update against the public repository and rewrites the baked tree.
+ARG NUCLEI_TEMPLATES_VERSION=v10.5.1
+ARG NUCLEI_TEMPLATES_COMMIT=79fb682760ab3d5b0e22afbb44709353cbebf023
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl git unzip \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) PD_ARCH=amd64; FFUF_ARCH=amd64; DALFOX_ARCH=x86_64; GITLEAKS_ARCH=x64; \
+             NUCLEI_SUM="$NUCLEI_SHA256_AMD64"; HTTPX_SUM="$HTTPX_SHA256_AMD64"; \
+             SUBFINDER_SUM="$SUBFINDER_SHA256_AMD64"; KATANA_SUM="$KATANA_SHA256_AMD64"; \
+             FFUF_SUM="$FFUF_SHA256_AMD64"; DALFOX_SUM="$DALFOX_SHA256_AMD64"; \
+             NAABU_SUM="$NAABU_SHA256_AMD64"; DNSX_SUM="$DNSX_SHA256_AMD64"; TLSX_SUM="$TLSX_SHA256_AMD64"; \
+             GAU_SUM="$GAU_SHA256_AMD64"; KITERUNNER_SUM="$KITERUNNER_SHA256_AMD64"; \
+             GITLEAKS_SUM="$GITLEAKS_SHA256_AMD64"; SYFT_SUM="$SYFT_SHA256_AMD64"; \
+             OSV_SUM="$OSV_SCANNER_SHA256_AMD64" ;; \
+      arm64) PD_ARCH=arm64; FFUF_ARCH=arm64; DALFOX_ARCH=aarch64; GITLEAKS_ARCH=arm64; \
+             NUCLEI_SUM="$NUCLEI_SHA256_ARM64"; HTTPX_SUM="$HTTPX_SHA256_ARM64"; \
+             SUBFINDER_SUM="$SUBFINDER_SHA256_ARM64"; KATANA_SUM="$KATANA_SHA256_ARM64"; \
+             FFUF_SUM="$FFUF_SHA256_ARM64"; DALFOX_SUM="$DALFOX_SHA256_ARM64"; \
+             NAABU_SUM="$NAABU_SHA256_ARM64"; DNSX_SUM="$DNSX_SHA256_ARM64"; TLSX_SUM="$TLSX_SHA256_ARM64"; \
+             GAU_SUM="$GAU_SHA256_ARM64"; KITERUNNER_SUM="$KITERUNNER_SHA256_ARM64"; \
+             GITLEAKS_SUM="$GITLEAKS_SHA256_ARM64"; SYFT_SUM="$SYFT_SHA256_ARM64"; \
+             OSV_SUM="$OSV_SCANNER_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /out; \
+    fetch() { base="$1"; asset="$2"; want="$3"; name="$4"; \
+      rm -rf /tmp/t; mkdir -p /tmp/t/x; \
+      curl -fsSL "$base/$asset" -o "/tmp/t/$asset"; \
+      if [ -z "$want" ]; then echo "no pinned digest for $asset" >&2; exit 1; fi; \
+      got="$(sha256sum "/tmp/t/$asset" | cut -d' ' -f1)"; \
+      if [ "$want" != "$got" ]; then echo "checksum mismatch for $asset: want $want got $got" >&2; exit 1; fi; \
+      case "$asset" in *.zip) unzip -q "/tmp/t/$asset" -d /tmp/t/x ;; *) tar -xzf "/tmp/t/$asset" -C /tmp/t/x ;; esac; \
+      find /tmp/t/x -type f -name "$name" -exec install -m 0755 {} /out/ \; ; \
+      [ -x "/out/$name" ] || { echo "$name not found in $asset" >&2; exit 1; }; \
+      rm -rf /tmp/t; }; \
+    fetchbin() { base="$1"; asset="$2"; want="$3"; name="$4"; \
+      rm -rf /tmp/t; mkdir -p /tmp/t; \
+      curl -fsSL "$base/$asset" -o "/tmp/t/$asset"; \
+      if [ -z "$want" ]; then echo "no pinned digest for $asset" >&2; exit 1; fi; \
+      got="$(sha256sum "/tmp/t/$asset" | cut -d' ' -f1)"; \
+      if [ "$want" != "$got" ]; then echo "checksum mismatch for $asset: want $want got $got" >&2; exit 1; fi; \
+      install -m 0755 "/tmp/t/$asset" "/out/$name"; \
+      rm -rf /tmp/t; }; \
+    gh="https://github.com"; \
+    fetch "$gh/projectdiscovery/nuclei/releases/download/$NUCLEI_VERSION" \
+      "nuclei_${NUCLEI_VERSION#v}_linux_${PD_ARCH}.zip" "$NUCLEI_SUM" nuclei; \
+    fetch "$gh/projectdiscovery/httpx/releases/download/$HTTPX_VERSION" \
+      "httpx_${HTTPX_VERSION#v}_linux_${PD_ARCH}.zip" "$HTTPX_SUM" httpx; \
+    fetch "$gh/projectdiscovery/subfinder/releases/download/$SUBFINDER_VERSION" \
+      "subfinder_${SUBFINDER_VERSION#v}_linux_${PD_ARCH}.zip" "$SUBFINDER_SUM" subfinder; \
+    fetch "$gh/projectdiscovery/katana/releases/download/$KATANA_VERSION" \
+      "katana_${KATANA_VERSION#v}_linux_${PD_ARCH}.zip" "$KATANA_SUM" katana; \
+    fetch "$gh/ffuf/ffuf/releases/download/$FFUF_VERSION" \
+      "ffuf_${FFUF_VERSION#v}_linux_${FFUF_ARCH}.tar.gz" "$FFUF_SUM" ffuf; \
+    fetch "$gh/hahwul/dalfox/releases/download/$DALFOX_VERSION" \
+      "dalfox-${DALFOX_VERSION}-linux-${DALFOX_ARCH}-musl.tar.gz" "$DALFOX_SUM" dalfox; \
+    fetch "$gh/projectdiscovery/naabu/releases/download/$NAABU_VERSION" \
+      "naabu_${NAABU_VERSION#v}_linux_${PD_ARCH}.zip" "$NAABU_SUM" naabu; \
+    fetch "$gh/projectdiscovery/dnsx/releases/download/$DNSX_VERSION" \
+      "dnsx_${DNSX_VERSION#v}_linux_${PD_ARCH}.zip" "$DNSX_SUM" dnsx; \
+    fetch "$gh/projectdiscovery/tlsx/releases/download/$TLSX_VERSION" \
+      "tlsx_${TLSX_VERSION#v}_linux_${PD_ARCH}.zip" "$TLSX_SUM" tlsx; \
+    fetch "$gh/lc/gau/releases/download/$GAU_VERSION" \
+      "gau_${GAU_VERSION#v}_linux_${PD_ARCH}.tar.gz" "$GAU_SUM" gau; \
+    fetch "$gh/assetnote/kiterunner/releases/download/$KITERUNNER_VERSION" \
+      "kiterunner_${KITERUNNER_VERSION#v}_linux_${PD_ARCH}.tar.gz" "$KITERUNNER_SUM" kr; \
+    fetch "$gh/gitleaks/gitleaks/releases/download/$GITLEAKS_VERSION" \
+      "gitleaks_${GITLEAKS_VERSION#v}_linux_${GITLEAKS_ARCH}.tar.gz" "$GITLEAKS_SUM" gitleaks; \
+    fetch "$gh/anchore/syft/releases/download/$SYFT_VERSION" \
+      "syft_${SYFT_VERSION#v}_linux_${PD_ARCH}.tar.gz" "$SYFT_SUM" syft; \
+    fetchbin "$gh/google/osv-scanner/releases/download/$OSV_SCANNER_VERSION" \
+      "osv-scanner_linux_${PD_ARCH}" "$OSV_SUM" osv-scanner; \
+    git clone --quiet --depth 1 --branch "$SQLMAP_VERSION" https://github.com/sqlmapproject/sqlmap /opt/sqlmap; \
+    commit="$(git -C /opt/sqlmap rev-parse HEAD)"; \
+    if [ "$commit" != "$SQLMAP_COMMIT" ]; then echo "sqlmap commit mismatch: want $SQLMAP_COMMIT got $commit" >&2; exit 1; fi; \
+    rm -rf /opt/sqlmap/.git; \
+    git clone --quiet --depth 1 --branch "$GRAPHQL_COP_VERSION" \
+      https://github.com/dolevf/graphql-cop /opt/graphql-cop; \
+    commit="$(git -C /opt/graphql-cop rev-parse HEAD)"; \
+    if [ "$commit" != "$GRAPHQL_COP_COMMIT" ]; then echo "graphql-cop commit mismatch: want $GRAPHQL_COP_COMMIT got $commit" >&2; exit 1; fi; \
+    rm -rf /opt/graphql-cop/.git; \
+    git clone --quiet --depth 1 --branch "$NUCLEI_TEMPLATES_VERSION" \
+      https://github.com/projectdiscovery/nuclei-templates /opt/nuclei-templates; \
+    commit="$(git -C /opt/nuclei-templates rev-parse HEAD)"; \
+    if [ "$commit" != "$NUCLEI_TEMPLATES_COMMIT" ]; then echo "nuclei-templates commit mismatch: want $NUCLEI_TEMPLATES_COMMIT got $commit" >&2; exit 1; fi; \
+    rm -rf /opt/nuclei-templates/.git; \
+    count="$(find /opt/nuclei-templates -name '*.yaml' | wc -l)"; \
+    echo "baked nuclei templates: $count"; \
+    test "$count" -gt 10000
+
+# The runtime base is the same pinned python:3.12-slim-bookworm the panel image
+# uses, not debian:bookworm-slim: requirements-bbot.lock is resolved for CPython
+# 3.12 (its ansible-core pin requires >=3.12) and bookworm's apt python3 is 3.11,
+# so a venv built on the apt interpreter cannot install the lock at all. Using
+# the image python also means the three venvs below and sqlmap all run 3.12.
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+# Python tools (docs/REDAMON_Research.md §P1): arjun discovers HTTP parameters,
+# graphql-cop checks a GraphQL endpoint's configuration. Both are installed into
+# their own venv from a hash-pinned lock, the same way the panel image installs
+# bbot, because a PyPI wheel swapped under a version pin would otherwise run
+# unreviewed code inside a task container.
+COPY requirements-arjun.lock requirements-graphql-cop.lock /tmp/
+COPY requirements-bbot.lock /tmp/
+COPY requirements-semgrep.lock /tmp/
+ARG BBOT_VERSION=3.0.2
+ARG SEMGREP_VERSION=1.188.0
+ARG SEMGREP_RULES_COMMIT=a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2
+ARG SEMGREP_RULES_LANGS="python javascript typescript go java php ruby generic"
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 procps; \
+      bash build-essential ca-certificates curl dnsutils git iputils-ping jq \
+      libc6-dev netcat-openbsd nmap openssh-client perl procps unzip xz-utils; \
     rm -rf /var/lib/apt/lists/*; \
+    python -m venv /opt/arjun; \
+    /opt/arjun/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-arjun.lock; \
+    ln -s /opt/arjun/bin/arjun /usr/local/bin/arjun; \
+    python -m venv /opt/graphql-cop-deps; \
+    /opt/graphql-cop-deps/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-graphql-cop.lock; \
+    python -m venv /opt/semgrep; \
+    /opt/semgrep/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-semgrep.lock; \
+    /opt/semgrep/bin/semgrep --version | grep -qx "$SEMGREP_VERSION"; \
+    mkdir -p /opt/semgrep-rules; \
+    git clone --depth 1 --filter=blob:none --sparse \
+      https://github.com/semgrep/semgrep-rules.git /tmp/semgrep-rules; \
+    cd /tmp/semgrep-rules; \
+    git sparse-checkout set $SEMGREP_RULES_LANGS; \
+    test "$(git rev-parse HEAD)" = "$SEMGREP_RULES_COMMIT" || \
+      { echo "semgrep-rules is $(git rev-parse HEAD), expected $SEMGREP_RULES_COMMIT"; exit 1; }; \
+    cp -a /tmp/semgrep-rules/. /opt/semgrep-rules/; \
+    rm -rf /opt/semgrep-rules/.git /tmp/semgrep-rules; \
+    cd /opt/semgrep-rules; \
+    rm -f .pre-commit-config.yaml template.yaml; \
+    find . -name '*.test.yaml' -delete; \
+    find . -name '*.test.yml' -delete; \
+    nonrules="$(find . -name '*.yaml' -o -name '*.yml' | xargs grep -L '^rules:' | head -5)"; \
+    test -z "$nonrules" || { echo "not a rule file: $nonrules"; exit 1; }; \
+    semgrep_rules="$(find . -name '*.yaml' -o -name '*.yml' | wc -l)"; \
+    echo "semgrep rules baked: $semgrep_rules"; \
+    test "$semgrep_rules" -gt 1000; \
+    cd /; \
+    rm -f /tmp/requirements-arjun.lock /tmp/requirements-graphql-cop.lock /tmp/requirements-semgrep.lock; \
+    chmod -R a+rX /opt/semgrep-rules /opt/semgrep; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
     mkdir -p /workspace /home/exec; \
-    chown -R 10001:10001 /workspace /home/exec; \
-    find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+    chown -R 10001:10001 /workspace /home/exec
 
+# Pinned, checksum-verified recon binaries, the sqlmap and graphql-cop checkouts
+# and the baked nuclei template set (docs/REDAMON_Research.md P0/P1).
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
+COPY --from=tools /out/ /usr/local/bin/
+COPY --from=tools /opt/sqlmap /opt/sqlmap
+COPY --from=tools /opt/graphql-cop /opt/graphql-cop
+COPY --from=tools /opt/nuclei-templates /opt/nuclei-templates
+
+# BBOT (docs/REDAMON_Research.md §P0: "BBOT sebagai opsi workflow recon, bukan
+# proses otomatis"). The panel image installs every module dependency; the worker
+# installs only the modules skills/bbot-recon names, because install-all-deps
+# adds tooling for modules no skill in this tree invokes. A dry run with the
+# module list is what installs a module's dependencies, so the lists below are
+# the skill's own mode sets and must stay in step with it. It runs after the
+# binary COPY above so the nuclei module finds the pinned nuclei instead of
+# downloading one.
+#
+# bbot keeps its downloaded tools under $HOME/.bbot/tools, and the sandbox masks
+# /home/exec with a 128 MB tmpfs, so a tree left there is invisible at task time:
+# every module that needs massdns, chrome, fingerprintx or nuclei then finds
+# nothing and tries to install it with sudo, which fails. The tool tree is moved
+# to /opt/bbot-tools and the wrapper below gives each run a writable home that
+# symlinks it back in.
+RUN set -eux; \
+    python -m venv /opt/bbot; \
+    /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
+    /opt/bbot/bin/python -c 'import bbot, sys; assert bbot.__version__ == sys.argv[1], bbot.__version__' "$BBOT_VERSION"; \
+    rm -f /tmp/requirements-bbot.lock; \
+    HOME=/home/exec /opt/bbot/bin/bbot --version >/dev/null; \
+    passive="crt,crt_db,certspotter,dnsdumpster,hackertarget,anubisdb,rapiddns,subdomaincenter,urlscan,myssl,wayback,asn,shodan_idb,ipneighbor,dnscaa,dnstlsrpt,emailformat,pgp,skymem"; \
+    active="dnscommonsrv,baddns,baddns_direct,baddns_zone,sslcert,robots,securitytxt,oauth,graphql_introspection,fingerprintx,reflected_parameters,retirejs,badsecrets,gowitness,iis_shortnames,filedownload,newsletters,hunt,http"; \
+    loud="paramminer_getparams,paramminer_headers,paramminer_cookies,virtualhost,waf_bypass,bypass403,dnsbrute,dnsbrute_mutations,lightfuzz,host_header,url_manipulation,generic_ssrf"; \
+    HOME=/home/exec /opt/bbot/bin/bbot -y --dry-run -s example.com -m "$passive" --no-color >/tmp/bbot-passive.log 2>&1; \
+    HOME=/home/exec /opt/bbot/bin/bbot -y --dry-run -t example.com -m "$active" --no-color >/tmp/bbot-active.log 2>&1; \
+    HOME=/home/exec /opt/bbot/bin/bbot -y --dry-run -t example.com -m "$loud" --no-color >/tmp/bbot-loud.log 2>&1; \
+    for log in passive active loud; do \
+      grep -q "Setup succeeded for" "/tmp/bbot-$log.log" || { cat "/tmp/bbot-$log.log"; exit 1; }; \
+      ! grep -qE "\[ERRR\]|\[CRITICAL\]" "/tmp/bbot-$log.log" || { cat "/tmp/bbot-$log.log"; exit 1; }; \
+    done; \
+    rm -f /tmp/bbot-*.log; \
+    mv /home/exec/.bbot/tools /opt/bbot-tools; \
+    rm -rf /home/exec/.bbot /opt/bbot-tools/nuclei-state; \
+    chmod -R a+rX /opt/bbot-tools; \
+    chmod 0755 /opt/bbot-tools
+# bbot --no-deps is the documented invocation (skills/bbot-recon), and with the
+# tool tree baked there is nothing to install. deps.behavior=disable is baked
+# into the per-run config rather than passed as -c, because -c replaces the
+# whole custom-config dict: the wrapper's -c would drop any -c the caller passes
+# (skills/bbot-recon recipes do pass one, e.g. web.spider_distance), and a
+# second -c in the same command drops the first. At task time an install attempt
+# can only fail anyway (no sudo, no PyPI egress, read-only rootfs) and it wastes
+# the scan's time before failing.
+#
+# The wrapper gives each run its own HOME, because bbot writes its config,
+# scans/, logs/ and temp/ under $HOME and the rootfs is read-only. The agent's
+# own files stay in /home/exec, which HOME no longer points at for bbot only.
+RUN set -eux; \
+    printf '%s\n' '#!/bin/sh' \
+      '# Give bbot a writable home with its baked tools; see Dockerfile.worker.' \
+      'home="$(mktemp -d "${TMPDIR:-/tmp}/bbot-home.XXXXXX")" || exit 1' \
+      'cleanup() { rm -rf "$home"; }' \
+      'trap cleanup EXIT' \
+      'trap '"'"'cleanup; exit 130'"'"' INT TERM' \
+      'mkdir -p "$home/.bbot/tools" "$home/.config/bbot"' \
+      'for t in /opt/bbot-tools/*; do ln -s "$t" "$home/.bbot/tools/"; done' \
+      'printf '"'"'deps:\n  behavior: disable\n'"'"' > "$home/.config/bbot/bbot.yml"' \
+      '# Not exec: the shell has to survive the scan to remove the home.' \
+      'HOME="$home" /opt/bbot/bin/bbot "$@"' \
+      > /usr/local/bin/bbot; \
+    chmod 0755 /usr/local/bin/bbot
+# The tool tree stays root-owned and world-readable: a scan never writes to it.
+# The template directory stays root-owned and world-readable: a scan never needs
+# to write to it, and the worker rootfs is read-only anyway.
+ENV NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
+    DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true \
+    PYTHONDONTWRITEBYTECODE=1
+# graphql-cop is a script, not a package: it imports version.py, config.py and
+# lib/ from its own directory, so it has to run with that directory as sys.path
+# entry 0 (which python does when given the script path) and with the dependency
+# venv's interpreter. A shell wrapper is the only way to make `graphql-cop` work
+# from any cwd.
+RUN set -eux; \
+    printf '%s\n' '#!/bin/sh' \
+      'exec /opt/graphql-cop-deps/bin/python /opt/graphql-cop/graphql-cop.py "$@"' \
+      > /usr/local/bin/graphql-cop; \
+    chmod 0755 /usr/local/bin/graphql-cop
+# -duc keeps `nuclei -tl` a check rather than an update: without it the listing
+# runs the automatic template update first and could replace the pinned set
+# inside the layer we are about to inspect.
+# sqlmap.py carries `#!/usr/bin/env python`, which resolves to the image python
+# 3.12, so the wrapper only has to name it. The shebang is not used directly
+# because /opt/sqlmap is not on PATH.
+RUN set -eux; \
+    printf '%s\n' '#!/bin/sh' \
+      'exec python /opt/sqlmap/sqlmap.py "$@"' \
+      > /usr/local/bin/sqlmap; \
+    chmod 0755 /usr/local/bin/sqlmap
+# Semgrep: the rules are baked, so a run must never reach the registry. Pointing
+# --config at the baked directory is what makes that true — `--config=p/...`
+# downloads the rule set on every run and has no local cache. Metrics and the
+# version check are off because both are network calls, and a worker has no
+# egress except the task's allowlist. A caller can still pass its own --config;
+# the defaults are only what an unqualified `semgrep` gets.
+RUN set -eux; \
+    printf '%s\n' '#!/bin/sh' \
+      '# Scan with the baked rule set; see Dockerfile.worker.' \
+      'exec /opt/semgrep/bin/semgrep --config=/opt/semgrep-rules --metrics=off --disable-version-check "$@"' \
+      > /usr/local/bin/semgrep; \
+    chmod 0755 /usr/local/bin/semgrep
+RUN set -eux; \
+    nuclei -version >/dev/null; httpx -version; subfinder -version; katana -version; \
+    naabu -version; dnsx -version; tlsx -version; gau --version >/dev/null; \
+    kr --help >/dev/null 2>&1 || kr version >/dev/null 2>&1 || { echo "kr does not run" >&2; exit 1; }; \
+    arjun --help >/dev/null 2>&1; graphql-cop --version >/dev/null; \
+    gitleaks version >/dev/null; syft version >/dev/null; osv-scanner --version >/dev/null; \
+    semgrep --version | grep -qx "$SEMGREP_VERSION"; \
+    mkdir -p /tmp/sgsmoke; \
+    printf '%s\n' 'import hashlib' 'h = hashlib.md5(b"x").hexdigest()' > /tmp/sgsmoke/t.py; \
+    semgrep --json --output=/tmp/sgsmoke/out.json /tmp/sgsmoke >/dev/null 2>&1 || true; \
+    smoke="$(grep -o '"check_id"' /tmp/sgsmoke/out.json | wc -l)"; \
+    echo "semgrep smoke findings: $smoke"; \
+    test "$smoke" -ge 1 || { cat /tmp/sgsmoke/out.json; exit 1; }; \
+    rm -rf /tmp/sgsmoke; \
+    ffuf -V >/dev/null; dalfox --version >/dev/null; sqlmap --version >/dev/null; \
+    templates="$(nuclei -tl -silent -duc | wc -l)"; \
+    echo "nuclei templates visible at build time: $templates"; \
+    test "$templates" -gt 10000
 RUN chmod 0755 /usr/local/bin/artex-exec-wrap
+# No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...):
+# an unprivileged task container has nothing to escalate to, and a setuid binary
+# is a way out of uid 10001 if one ever gains a bug. Done last, after every
+# installer that may create one.
+RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 # Curated skills/wordlists (e.g. skills/api-recon/wordlists/api.txt) that the
 # discovery-quality prompts in agent/worker.go and agent/planner.go reference at
 # /app/skills — copied into the image (like the main Dockerfile) because the

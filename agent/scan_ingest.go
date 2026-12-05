@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -419,6 +420,734 @@ func (s *scanIngest) addHttpx(line []byte) {
 			"host": stripUserinfo(r.Host), "ip": r.IP, "tls": r.TLS})
 }
 
+// ---- naabu -json ----
+//
+// naabu emits one JSON object per open port: {"ip":"...","port":443,"host":"..."}.
+// It identifies no service, so this records ports only; the agent runs nmap
+// afterwards for the version banners (docs/REDAMON_Research.md §P1).
+
+type naabuResult struct {
+	IP     string `json:"ip"`
+	Host   string `json:"host"`
+	Port   int    `json:"port"`
+	Proto  string `json:"protocol"`
+	TLS    bool   `json:"tls"`
+	CDN    string `json:"cdn_name"`
+	Output string `json:"output"`
+}
+
+func (s *scanIngest) addNaabu(line []byte) {
+	var r naabuResult
+	if s.full() {
+		return
+	}
+	if json.Unmarshal(line, &r) != nil {
+		s.Skipped++
+		return
+	}
+	host := scanHostOf(r.IP)
+	if host == "" {
+		host = scanHostOf(r.Host)
+	}
+	if host == "" || r.Port <= 0 || r.Port > 65535 {
+		s.Skipped++
+		return
+	}
+	proto := strings.ToLower(strings.TrimSpace(r.Proto))
+	if proto != "tcp" && proto != "udp" && proto != "sctp" {
+		proto = "tcp"
+	}
+	s.Events++
+	s.hosts[host] = true
+	s.Ports++
+	// naabu reports the host it was given, which may be a name; the asset type
+	// has to follow, or a domain would be filed as an IP.
+	if net.ParseIP(host) != nil {
+		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: host, OpenPorts: []db.PortService{{Port: r.Port, Service: "unknown"}}})
+	} else {
+		s.Assets = append(s.Assets, assetInputItem{Type: "subdomain", Domain: host})
+	}
+	pp := fmt.Sprintf("%d/%s", r.Port, proto)
+	s.note("ports", host+" "+pp)
+	s.fact(fmt.Sprintf("naabu: %s has open port %s (no service identification)", host, pp),
+		map[string]any{"ip": stripUserinfo(r.IP), "host": stripUserinfo(r.Host), "port": r.Port,
+			"protocol": proto, "tls": r.TLS, "cdn": r.CDN})
+}
+
+// ---- dnsx -json ----
+//
+// dnsx emits one JSON object per queried name with the record sets it resolved:
+// {"host":"a.example.com","a":["198.51.100.9"],"cname":["..."],"status_code":"NOERROR"}.
+// Only the A/AAAA answers become assets; every other record set stays in the
+// fact detail, because a CNAME or MX target is third-party data, not this
+// assessment's asset.
+
+type dnsxResult struct {
+	Host       string   `json:"host"`
+	A          []string `json:"a"`
+	AAAA       []string `json:"aaaa"`
+	CNAME      []string `json:"cname"`
+	MX         []string `json:"mx"`
+	NS         []string `json:"ns"`
+	TXT        []string `json:"txt"`
+	SRV        []string `json:"srv"`
+	CAA        []string `json:"caa"`
+	StatusCode string   `json:"status_code"`
+}
+
+func (s *scanIngest) addDnsx(line []byte) {
+	var r dnsxResult
+	if s.full() {
+		return
+	}
+	if json.Unmarshal(line, &r) != nil {
+		s.Skipped++
+		return
+	}
+	host := scanHost(r.Host)
+	if host == "" {
+		s.Skipped++
+		return
+	}
+	var ips []string
+	for _, raw := range append(append([]string{}, r.A...), r.AAAA...) {
+		if ip := scanHost(raw); ip != "" {
+			ips = append(ips, ip)
+		}
+	}
+	s.Events++
+	s.hosts[host] = true
+	for _, ip := range ips {
+		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: ip, BoundDomains: []string{host}})
+	}
+	if len(ips) > 0 {
+		s.note("hosts", fmt.Sprintf("%s resolves to %s", host, strings.Join(ips, ", ")))
+	}
+	summary := fmt.Sprintf("dnsx: %s has no A/AAAA record", host)
+	if len(ips) > 0 {
+		summary = fmt.Sprintf("dnsx: %s resolves to %s", host, strings.Join(ips, ", "))
+	}
+	s.fact(summary, map[string]any{"host": host, "a": r.A, "aaaa": r.AAAA, "cname": r.CNAME,
+		"mx": r.MX, "ns": r.NS, "txt": r.TXT, "srv": r.SRV, "caa": r.CAA, "status_code": r.StatusCode})
+}
+
+// ---- tlsx -json ----
+//
+// tlsx emits one JSON object per (host, port) with the certificate it read.
+// The SANs are the interesting part for discovery: a wildcard certificate on a
+// shared host often names services the scope never listed. They are recorded as
+// candidate hostnames in the fact detail and as subdomain assets, never as
+// verified facts about them.
+
+type tlsxResult struct {
+	Host        string   `json:"host"`
+	IP          string   `json:"ip"`
+	Port        string   `json:"port"`
+	TLSVersion  string   `json:"tls_version"`
+	Cipher      string   `json:"cipher"`
+	Expired     bool     `json:"expired"`
+	SelfSigned  bool     `json:"self_signed"`
+	MisMatched  bool     `json:"mismatched"`
+	Untrusted   bool     `json:"untrusted"`
+	SubjectCN   string   `json:"subject_cn"`
+	SubjectOrg  []string `json:"subject_org"`
+	SubjectAN   []string `json:"subject_an"`
+	IssuerCN    string   `json:"issuer_cn"`
+	NotAfter    string   `json:"not_after"`
+	Wildcard    bool     `json:"wildcard_certificate"`
+	Fingerprint struct {
+		SHA256 string `json:"sha256"`
+	} `json:"fingerprint_hash"`
+}
+
+func (s *scanIngest) addTlsx(line []byte) {
+	var r tlsxResult
+	if s.full() {
+		return
+	}
+	if json.Unmarshal(line, &r) != nil {
+		s.Skipped++
+		return
+	}
+	host := scanHost(r.Host)
+	if host == "" {
+		s.Skipped++
+		return
+	}
+	s.Events++
+	s.hosts[host] = true
+	var flags []string
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{{"expired", r.Expired}, {"self-signed", r.SelfSigned}, {"mismatched", r.MisMatched}, {"untrusted", r.Untrusted}} {
+		if f.set {
+			flags = append(flags, f.name)
+		}
+	}
+	// SAN hostnames become candidate assets: they are names the certificate
+	// claims, which is discovery evidence, not proof the host is in scope. The
+	// task scope gate still decides whether they are usable.
+	var sans []string
+	seen := map[string]bool{host: true}
+	for _, an := range r.SubjectAN {
+		h := scanHost(strings.TrimPrefix(strings.TrimSpace(an), "*."))
+		if h == "" || seen[h] {
+			continue
+		}
+		seen[h] = true
+		sans = append(sans, h)
+		if net.ParseIP(h) != nil {
+			s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: h})
+		} else {
+			s.Assets = append(s.Assets, assetInputItem{Type: "subdomain", Domain: h})
+		}
+	}
+	// The scanned host itself is an asset when it is a name or an address the
+	// certificate belongs to; without this a tlsx run over a bare hostname
+	// records a fact and no asset, so the coverage ledger never sees it.
+	if ip := net.ParseIP(host); ip != nil {
+		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: host})
+	} else {
+		s.Assets = append(s.Assets, assetInputItem{Type: "subdomain", Domain: host})
+	}
+	s.note("certs", fmt.Sprintf("%s:%s cn=%s san=%d", host, r.Port, r.SubjectCN, len(sans)))
+	summary := fmt.Sprintf("tlsx: %s:%s presented a certificate for %s (issuer %s, %s)",
+		host, orDash(r.Port), orDash(r.SubjectCN), orDash(r.IssuerCN), orDash(r.TLSVersion))
+	if len(flags) > 0 {
+		summary += "; misconfigurations: " + strings.Join(flags, ", ")
+	}
+	if len(sans) > 0 {
+		shown := sans
+		if len(shown) > 20 {
+			shown = shown[:20]
+		}
+		summary += fmt.Sprintf("; subject alternative names include %s", strings.Join(shown, ", "))
+		if len(sans) > len(shown) {
+			summary += fmt.Sprintf(" and %d more", len(sans)-len(shown))
+		}
+	}
+	s.fact(summary, map[string]any{"host": host, "ip": r.IP, "port": r.Port, "tls_version": r.TLSVersion,
+		"cipher": r.Cipher, "subject_cn": r.SubjectCN, "subject_org": r.SubjectOrg, "subject_an": r.SubjectAN,
+		"issuer_cn": r.IssuerCN, "not_after": r.NotAfter, "wildcard": r.Wildcard,
+		"expired": r.Expired, "self_signed": r.SelfSigned, "mismatched": r.MisMatched, "untrusted": r.Untrusted,
+		"sha256": r.Fingerprint.SHA256})
+}
+
+// orDash returns s, or "-" when s is empty, so a summary never reads "for :".
+func orDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return strings.TrimSpace(s)
+}
+
+// ---- gau (plain URL lines) ----
+//
+// gau writes one URL per line and nothing else. There is no metadata to type,
+// so the line itself is the only field; it is validated and normalized like any
+// other scanner URL and marked as historical in the summary.
+
+func (s *scanIngest) addURL(line []byte) {
+	if s.full() {
+		return
+	}
+	u, host := scanURL(strings.TrimSpace(string(line)))
+	if u == "" {
+		s.Skipped++
+		return
+	}
+	s.Events++
+	s.hosts[host] = true
+	s.urls[u] = true
+	s.Assets = append(s.Assets, assetInputItem{Type: "service", URL: u})
+	s.note("urls", u)
+	s.fact(fmt.Sprintf("gau: %s appeared in a public URL archive; historical candidate, recheck before treating it as live", u),
+		map[string]any{"url": u, "host": host})
+}
+
+// ---- kiterunner -o json ----
+//
+// kiterunner logs one zerolog JSON object per hit:
+// {"level":"info","method":"GET","target":"example.com:443","path":"/api/v1/users",
+//  "responses":[{"sc":200,"len":1234}]}
+// The route path plus the target is the URL; the response code and length come
+// from the first element of the redirect chain. Anything else in the object is
+// kiterunner's own logging and is not typed.
+
+type kiterunnerResult struct {
+	Method    string `json:"method"`
+	Target    string `json:"target"`
+	Path      string `json:"path"`
+	Responses []struct {
+		SC  int   `json:"sc"`
+		Len int64 `json:"len"`
+	} `json:"responses"`
+}
+
+func (s *scanIngest) addKiterunner(line []byte) {
+	var r kiterunnerResult
+	if s.full() {
+		return
+	}
+	if json.Unmarshal(line, &r) != nil {
+		s.Skipped++
+		return
+	}
+	target := strings.TrimSpace(r.Target)
+	if target == "" {
+		s.Skipped++
+		return
+	}
+	// kiterunner prints host:port without a scheme; assume https on 443 and
+	// http otherwise, which is what it probed.
+	scheme := "http"
+	if strings.HasSuffix(target, ":443") || strings.HasSuffix(target, ":8443") {
+		scheme = "https"
+	}
+	path := r.Path
+	if path == "" {
+		path = "/"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	u, host := scanURL(scheme + "://" + target + path)
+	if u == "" {
+		s.Skipped++
+		return
+	}
+	s.Events++
+	s.hosts[host] = true
+	s.urls[u] = true
+	item := assetInputItem{Type: "service", URL: u}
+	status, length := 0, int64(0)
+	if len(r.Responses) > 0 {
+		status, length = r.Responses[0].SC, r.Responses[0].Len
+	}
+	if status > 0 {
+		item.StatusCode = &status
+	}
+	if length > 0 {
+		item.ContentLength = &length
+	}
+	s.Assets = append(s.Assets, item)
+	s.note("routes", fmt.Sprintf("%s %s %d", orUnknown(r.Method), u, status))
+	s.fact(fmt.Sprintf("kiterunner: %s %s responded with status %d, %d bytes", orUnknown(r.Method), u, status, length),
+		map[string]any{"method": r.Method, "target": stripUserinfo(r.Target), "path": path, "status": status, "length": length})
+}
+
+// ---- arjun -oJ ----
+//
+// arjun writes one JSON object keyed by the URL it tested:
+// {"/api/login": {"method":"GET","params":["user","pass"]}}
+// The keys are URLs with the scheme stripped (arjun's exporter lstrips "/"),
+// so a key with no scheme is resolved against the base URL from the task, which
+// the agent passes on the command line — arjun itself never records it. Because
+// that base is not in the file, the key is kept verbatim in the fact and the URL
+// asset is only written when the key is already absolute.
+
+func (s *scanIngest) addArjun(raw json.RawMessage) {
+	if s.full() {
+		return
+	}
+	var entry struct {
+		Method string   `json:"method"`
+		Params []string `json:"params"`
+	}
+	var key string
+	// The document is {"<url>": {...}}; decode it as a one-key map.
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || len(m) != 1 {
+		s.Skipped++
+		return
+	}
+	for k, v := range m {
+		key = k
+		if json.Unmarshal(v, &entry) != nil {
+			s.Skipped++
+			return
+		}
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		s.Skipped++
+		return
+	}
+	params := make([]string, 0, len(entry.Params))
+	for _, p := range entry.Params {
+		if p = strings.TrimSpace(p); p != "" {
+			params = append(params, p)
+		}
+	}
+	if len(params) == 0 {
+		s.Skipped++
+		return
+	}
+	s.Events++
+	shown := key // arjun's key as written; a bare path is not a URL asset
+	if u, h := scanURL(key); u != "" {
+		shown = u
+		s.hosts[h] = true
+		s.urls[u] = true
+		s.Assets = append(s.Assets, assetInputItem{Type: "service", URL: u})
+	}
+	s.note("params", fmt.Sprintf("%s %s %s", orUnknown(entry.Method), shown, strings.Join(params, ",")))
+	s.fact(fmt.Sprintf("arjun: %s %s accepted the parameters %s", orUnknown(entry.Method), shown, strings.Join(params, ", ")),
+		map[string]any{"url": shown, "method": entry.Method, "params": params})
+}
+
+// readArjunJSON walks the top-level object of an arjun -oJ file and hands each
+// value to addArjun together with its key.
+func readArjunJSON(r io.Reader, s *scanIngest) error {
+	dec := json.NewDecoder(r)
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return errors.New("not a JSON object")
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			s.Truncated = true
+			return nil
+		}
+		key, _ := keyTok.(string)
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			s.Truncated = true
+			return nil
+		}
+		pair, err := json.Marshal(map[string]json.RawMessage{key: val})
+		if err != nil {
+			s.Skipped++
+			continue
+		}
+		s.addArjun(pair)
+	}
+	_, err := dec.Token() // '}'
+	if err != nil {
+		s.Truncated = true
+	}
+	return nil
+}
+
+// ---- graphql-cop -o json ----
+//
+// graphql-cop prints one JSON array of test results:
+// [{"result":true,"title":"GraphQL IDE","description":"...","impact":"...",
+//   "severity":"LOW","color":"blue","curl_verify":"..."}]
+// A result with result:true is a configuration weakness, not a vulnerability:
+// it is recorded as a fact so the agent can confirm it, never as a finding.
+
+type graphqlCopResult struct {
+	Result      bool   `json:"result"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Impact      string `json:"impact"`
+	Severity    string `json:"severity"`
+	CurlVerify  string `json:"curl_verify"`
+}
+
+func (s *scanIngest) addGraphqlCop(r graphqlCopResult) {
+	if s.full() {
+		return
+	}
+	if !r.Result || strings.TrimSpace(r.Title) == "" {
+		return
+	}
+	s.Events++
+	s.note("graphql", fmt.Sprintf("%s (%s)", r.Title, orUnknown(r.Severity)))
+	s.fact(fmt.Sprintf("graphql-cop: the GraphQL endpoint exposes %s (%s severity): %s",
+		r.Title, orUnknown(strings.ToUpper(r.Severity)), orUnknown(r.Description)),
+		map[string]any{"title": r.Title, "description": r.Description, "impact": r.Impact,
+			"severity": r.Severity, "curl": stripUserinfo(r.CurlVerify)})
+}
+
+// readGraphqlCopJSON decodes the array graphql-cop prints. A truncated file keeps
+// the results read before the cut.
+func readGraphqlCopJSON(r io.Reader, s *scanIngest) error {
+	dec := json.NewDecoder(r)
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return errors.New("not a JSON array")
+	}
+	for dec.More() {
+		var res graphqlCopResult
+		if err := dec.Decode(&res); err != nil {
+			s.Truncated = true
+			return nil
+		}
+		s.addGraphqlCop(res)
+	}
+	_, err := dec.Token() // ']'
+	if err != nil {
+		s.Truncated = true
+	}
+	return nil
+}
+
+// ---- gitleaks detect --report-format json ----
+//
+// gitleaks writes one JSON array of findings:
+// [{"RuleID":"aws-access-token","Description":"...","StartLine":1,"EndLine":1,
+//   "File":"src/app.py","SymlinkFile":"","Commit":"","Entropy":4.12,
+//   "Author":"","Email":"","Date":"","Message":"","Tags":[],
+//   "Fingerprint":"src/app.py:aws-access-token:1",
+//   "Match":"AKIA4M...N3RW","Secret":"AKIA4M...N3RW"}]
+// Match and Secret are NEVER read: --redact shortens them but the field can
+// still carry a recognisable fragment of a live credential, and the bank and the
+// graph are not places for one. The fact names the rule, the file and the line;
+// the agent opens the file if it needs to look.
+//
+// A hit is a candidate, not a confirmed secret: gitleaks matches patterns and
+// entropy, so the fact says so and never claims the credential is valid.
+
+type gitleaksFinding struct {
+	RuleID      string   `json:"RuleID"`
+	Description string   `json:"Description"`
+	StartLine   int      `json:"StartLine"`
+	EndLine     int      `json:"EndLine"`
+	File        string   `json:"File"`
+	Commit      string   `json:"Commit"`
+	Author      string   `json:"Author"`
+	Date        string   `json:"Date"`
+	Tags        []string `json:"Tags"`
+	Fingerprint string   `json:"Fingerprint"`
+}
+
+func (s *scanIngest) addGitleaks(f gitleaksFinding) {
+	if s.full() {
+		return
+	}
+	file := strings.TrimSpace(f.File)
+	rule := strings.TrimSpace(f.RuleID)
+	if file == "" || rule == "" {
+		s.Skipped++
+		return
+	}
+	s.Events++
+	line := f.StartLine
+	if f.EndLine > f.StartLine {
+		line = f.EndLine
+	}
+	where := file
+	if f.Commit != "" {
+		where = fmt.Sprintf("%s at commit %s", file, f.Commit)
+	}
+	s.note("secrets", fmt.Sprintf("%s %s:%d", rule, file, line))
+	s.fact(fmt.Sprintf("gitleaks flagged a possible %s in %s on line %d; this is a pattern match, so the credential's validity is unconfirmed and the value is deliberately not recorded",
+		orDash(rule), where, line),
+		map[string]any{"rule": rule, "file": file, "line": line, "commit": f.Commit,
+			"author": f.Author, "date": f.Date, "fingerprint": f.Fingerprint,
+			"tags": f.Tags, "description": f.Description})
+}
+
+// readGitleaksJSON decodes the array gitleaks writes. A truncated file keeps the
+// findings read before the cut.
+func readGitleaksJSON(r io.Reader, s *scanIngest) error {
+	dec := json.NewDecoder(r)
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return errors.New("not a JSON array")
+	}
+	for dec.More() {
+		var f gitleaksFinding
+		if err := dec.Decode(&f); err != nil {
+			s.Truncated = true
+			return nil
+		}
+		s.addGitleaks(f)
+	}
+	if _, err := dec.Token(); err != nil {
+		s.Truncated = true
+	}
+	return nil
+}
+
+// ---- syft scan -o cyclonedx-json ----
+//
+// syft writes a CycloneDX document. Only the inventory is typed:
+// metadata.component is the scanned root, components[] carries one entry per
+// package with name, version, purl and licences. Dependencies, hashes and
+// properties are not read: the fact needs to say which package version is
+// present, and the vulnerability verdict comes from osv-scanner.
+
+type cyclonedxDoc struct {
+	Metadata struct {
+		Component struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+			Type    string `json:"type"`
+		} `json:"component"`
+	} `json:"metadata"`
+	Components []struct {
+		Type     string `json:"type"`
+		Name     string `json:"name"`
+		Version  string `json:"version"`
+		PURL     string `json:"purl"`
+		Licenses []struct {
+			License struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"license"`
+		} `json:"licenses"`
+	} `json:"components"`
+}
+
+func (s *scanIngest) addSyft(doc cyclonedxDoc) {
+	if s.full() {
+		return
+	}
+	root := strings.TrimSpace(doc.Metadata.Component.Name)
+	if root == "" {
+		root = "the scanned artifact"
+	}
+	pkgs := make([]string, 0, len(doc.Components))
+	for _, c := range doc.Components {
+		name := strings.TrimSpace(c.Name)
+		if name == "" || strings.HasPrefix(name, "/") {
+			// syft also emits a component for a bare manifest path; it is a
+			// source location, not a package.
+			continue
+		}
+		version := strings.TrimSpace(c.Version)
+		if version != "" {
+			name += "@" + version
+		}
+		pkgs = append(pkgs, name)
+		s.note("packages", name)
+	}
+	if len(pkgs) == 0 {
+		s.Skipped++
+		return
+	}
+	s.Events += len(pkgs)
+	s.fact(fmt.Sprintf("syft inventoried %d packages in %s, including %s; this is an inventory, so a package is not vulnerable until osv-scanner matches it against an advisory",
+		len(pkgs), root, strings.Join(capList(pkgs, 10), ", ")),
+		map[string]any{"root": root, "packages": pkgs, "package_count": len(pkgs)})
+}
+
+// readSyftJSON decodes the whole CycloneDX document: components are one array
+// and the inventory fact is one record, so there is nothing to stream.
+func readSyftJSON(r io.Reader, s *scanIngest) error {
+	var doc cyclonedxDoc
+	if err := json.NewDecoder(r).Decode(&doc); err != nil {
+		return errors.New("not a CycloneDX document")
+	}
+	s.addSyft(doc)
+	return nil
+}
+
+// ---- osv-scanner --format json ----
+//
+// osv-scanner writes {results:[{source:{path,type}, packages:[{package:{name,
+// version,ecosystem,purl}, groups:[{ids,aliases,max_severity}],
+// vulnerabilities:[{id,aliases,summary,details,affected:[...]}]}]}]}
+// One fact per vulnerable package: the ids it is affected by and the highest
+// score in the group. The advisory body is not copied into the fact beyond its
+// summary line, which is the advisory's own text and stays in the detail.
+
+type osvDoc struct {
+	Results []struct {
+		Source struct {
+			Path string `json:"path"`
+			Type string `json:"type"`
+		} `json:"source"`
+		Packages []struct {
+			Package struct {
+				Name      string `json:"name"`
+				Version   string `json:"version"`
+				Ecosystem string `json:"ecosystem"`
+				PURL      string `json:"purl"`
+			} `json:"package"`
+			Groups []struct {
+				IDs         []string `json:"ids"`
+				Aliases     []string `json:"aliases"`
+				MaxSeverity string   `json:"max_severity"`
+			} `json:"groups"`
+			Vulnerabilities []struct {
+				ID      string   `json:"id"`
+				Aliases []string `json:"aliases"`
+				Summary string   `json:"summary"`
+				Details string   `json:"details"`
+			} `json:"vulnerabilities"`
+		} `json:"packages"`
+	} `json:"results"`
+}
+
+func (s *scanIngest) addOsv(doc osvDoc) {
+	for _, res := range doc.Results {
+		for _, p := range res.Packages {
+			if s.full() {
+				return
+			}
+			name := strings.TrimSpace(p.Package.Name)
+			if name == "" {
+				s.Skipped++
+				continue
+			}
+			version := strings.TrimSpace(p.Package.Version)
+			// osv-scanner groups advisories by the range they fix; the ids in a
+			// group are the same advisory under different databases, so the
+			// distinct set across groups is what the package is affected by.
+			ids := map[string]bool{}
+			severity := ""
+			for _, g := range p.Groups {
+				for _, id := range g.IDs {
+					ids[id] = true
+				}
+				if g.MaxSeverity > severity {
+					severity = g.MaxSeverity
+				}
+			}
+			if len(ids) == 0 {
+				continue // osv-scanner lists packages it checked and found clean
+			}
+			all := make([]string, 0, len(ids))
+			for id := range ids {
+				all = append(all, id)
+			}
+			sort.Strings(all)
+			summary := ""
+			for _, v := range p.Vulnerabilities {
+				if strings.TrimSpace(v.Summary) != "" {
+					summary = strings.TrimSpace(v.Summary)
+					break
+				}
+				if summary == "" && strings.TrimSpace(v.Details) != "" {
+					summary = strings.TrimSpace(v.Details)
+				}
+			}
+			pkg := name
+			if version != "" {
+				pkg += "@" + version
+			}
+			s.Events++
+			s.note("vulns", fmt.Sprintf("%s %s", pkg, strings.Join(capList(all, 5), ",")))
+			s.fact(fmt.Sprintf("osv-scanner matched %s against %d known advisories (%s), highest score %s; the advisory match is version-based, so confirm the affected code path before reporting it",
+				pkg, len(all), strings.Join(capList(all, 5), ", "), orDash(severity)),
+				map[string]any{"package": name, "version": version, "ecosystem": p.Package.Ecosystem,
+					"purl": p.Package.PURL, "ids": all, "max_severity": severity,
+					"source": res.Source.Path, "source_type": res.Source.Type, "summary": summary})
+		}
+	}
+}
+
+func readOsvJSON(r io.Reader, s *scanIngest) error {
+	var doc osvDoc
+	if err := json.NewDecoder(r).Decode(&doc); err != nil {
+		return errors.New("not an osv-scanner JSON document")
+	}
+	s.addOsv(doc)
+	return nil
+}
+
+// capList returns at most n items of in, so a fact naming ten of four hundred
+// packages still reads as a sentence.
+func capList(in []string, n int) []string {
+	if len(in) <= n {
+		return in
+	}
+	return in[:n]
+}
+
 // ---- ffuf -of json ----
 
 type ffufResult struct {
@@ -473,6 +1202,101 @@ func readFfufJSON(r io.Reader, s *scanIngest) error {
 		s.Truncated = true
 	}
 	return nil
+}
+
+// ---- semgrep --json ----
+//
+// Semgrep is the static-analysis half of P2: it reads source the task was given
+// and reports code patterns, never a confirmed vulnerability. Two properties of
+// its output matter here. First, `extra.lines` and the matched source are NOT
+// recorded: the rule already names the defect, and a matched line can be the
+// line that holds a literal secret. Second, a finding is a candidate by
+// definition — the fact says so, so a pattern match never becomes a finding
+// without someone reading the code.
+
+type semgrepResult struct {
+	CheckID string `json:"check_id"`
+	Path    string `json:"path"`
+	Start   struct {
+		Line int `json:"line"`
+	} `json:"start"`
+	End struct {
+		Line int `json:"line"`
+	} `json:"end"`
+	Extra struct {
+		Message  string `json:"message"`
+		Severity string `json:"severity"`
+		Metadata struct {
+			CWE      []string `json:"cwe"`
+			OWASP    []string `json:"owasp"`
+			Category string   `json:"category"`
+		} `json:"metadata"`
+	} `json:"extra"`
+}
+
+type semgrepDoc struct {
+	Results []semgrepResult `json:"results"`
+	Errors  []struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"errors"`
+	Paths struct {
+		Scanned []string `json:"scanned"`
+	} `json:"paths"`
+}
+
+func readSemgrepJSON(r io.Reader, s *scanIngest) error {
+	var doc semgrepDoc
+	if err := json.NewDecoder(r).Decode(&doc); err != nil {
+		return errors.New("not a semgrep JSON document")
+	}
+	// A scan that could not read its targets reports zero findings and looks
+	// like a clean codebase, so an error is surfaced rather than swallowed.
+	if len(doc.Errors) > 0 {
+		s.note("errors", "semgrep reported "+doc.Errors[0].Message)
+	}
+	for _, res := range doc.Results {
+		s.addSemgrep(res)
+	}
+	return nil
+}
+
+// semgrepRuleName keeps the last two segments of the rule id: the full id
+// carries the absolute rule-directory path, which differs between builds and is
+// noise in a fact.
+func semgrepRuleName(id string) string {
+	parts := strings.Split(strings.TrimSpace(id), ".")
+	if len(parts) > 2 {
+		parts = parts[len(parts)-2:]
+	}
+	return strings.Join(parts, ".")
+}
+
+func (s *scanIngest) addSemgrep(res semgrepResult) {
+	if s.full() {
+		return
+	}
+	path := strings.TrimSpace(res.Path)
+	rule := semgrepRuleName(res.CheckID)
+	if path == "" || rule == "" {
+		s.Skipped++
+		return
+	}
+	s.Events++
+	line := res.Start.Line
+	if res.End.Line > line {
+		line = res.End.Line
+	}
+	sev := strings.ToLower(strings.TrimSpace(res.Extra.Severity))
+	cwe := capList(res.Extra.Metadata.CWE, 3)
+	s.note("code", fmt.Sprintf("%s %s:%d", rule, path, line))
+	detail := map[string]any{"rule": rule, "path": path, "line": line,
+		"severity": sev, "message": res.Extra.Message, "cwe": cwe}
+	if res.Extra.Metadata.Category != "" {
+		detail["category"] = res.Extra.Metadata.Category
+	}
+	s.fact(fmt.Sprintf("Semgrep matched the %s rule at %s on line %d (severity %s); this is a static pattern match, so it is a candidate that needs the code path read before it becomes a finding",
+		rule, path, line, orDash(sev)), detail)
 }
 
 func (s *scanIngest) addFfuf(raw json.RawMessage) {
