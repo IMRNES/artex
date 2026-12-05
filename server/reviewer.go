@@ -149,6 +149,37 @@ var reviewMetricPattern = regexp.MustCompile(`(?i)(?:^|[\s,;|(\[-])(av|ac|pr|ui|
 // value is a sentence and not a token.
 var reviewReasonPattern = regexp.MustCompile(`(?im)^[\s\-*·•]*(?:reason|rationale)\s*:\s*(.+)$`)
 
+// reviewMetricValues is the legal token set per metric. A single-letter key
+// (`s`, `c`, `i`, `a`) occurs in ordinary prose often enough that the pattern
+// alone would read a sentence as a metric — production finding 24 came back with
+// invalid metrics for exactly that reason. A value outside this set is not a
+// metric and is ignored, so a stray `s: some sentence` cannot poison the vector.
+var reviewMetricValues = map[string][]string{
+	"av":      {"N", "A", "L", "P"},
+	"ac":      {"L", "H"},
+	"pr":      {"N", "L", "H"},
+	"ui":      {"N", "R"},
+	"s":       {"U", "C"},
+	"c":       {"H", "L", "N"},
+	"i":       {"H", "L", "N"},
+	"a":       {"H", "L", "N"},
+	"read":    {"none", "partial", "total"},
+	"write":   {"true", "false"},
+	"down":    {"true", "false"},
+	"cross":   {"true", "false"},
+	"dubious": {"true", "false"},
+}
+
+// legalMetricValue reports whether value is a legal token for key.
+func legalMetricValue(key, value string) bool {
+	for _, v := range reviewMetricValues[key] {
+		if strings.EqualFold(v, value) {
+			return true
+		}
+	}
+	return false
+}
+
 // parseReviewVerdict decodes the reviewer's answer. It takes the JSON object when
 // the model produced one (the instruction) and otherwise reads the `key: value`
 // pairs the model falls back to: 16 of 247 production findings came back in that
@@ -178,6 +209,9 @@ func parseReviewVerdict(text string) (v reviewVerdict, ok bool) {
 		// A value read out of prose can carry the sentence's punctuation
 		// ("partial." / "false,"), which is not part of the metric.
 		value := strings.Trim(m[2], "`\"'*.,;")
+		if !legalMetricValue(key, value) {
+			continue
+		}
 		for _, f := range reviewVerdictFields {
 			if f.name != key {
 				continue
@@ -310,6 +344,11 @@ func (s *Server) reviewFinding(id int64) {
 	}
 	m := cvss.Metrics{Av: verdict.Av, Ac: verdict.Ac, Pr: verdict.Pr, Ui: verdict.Ui, S: verdict.S, C: verdict.C, I: verdict.I, A: verdict.A}
 	if !m.Valid() {
+		// Log the offending vector: without it the failure is undiagnosable, and
+		// the operator cannot tell a truncated answer from a metric the parser
+		// mis-read. The record keeps the same reason for the UI.
+		log.Printf("[reviewer] finding %d invalid metrics av=%q ac=%q pr=%q ui=%q s=%q c=%q i=%q a=%q raw=%s",
+			id, m.Av, m.Ac, m.Pr, m.Ui, m.S, m.C, m.I, m.A, preview(text, 200))
 		s.setFindingReviewFailed(id, "review metrics contain invalid values")
 		return
 	}
