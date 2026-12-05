@@ -712,7 +712,7 @@ func splitLines(s string) []string {
 
 // WorkerTools returns the tool set for a work agent.
 func (t *ToolSet) WorkerTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		t.getIntentContext(),
 		// list_findings stays: check the task's confirmed findings before reporting, to
 		// avoid reporting the same finding twice.
@@ -758,6 +758,12 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// worker only executes and writes back its single intent):
 		// list_facts / list_companies / list_worker_traces.
 	}
+	// recall_memory: cross-task memory, same bank and scope as the planner's.
+	// Only when the reader stage is on, for the same reason as the planner.
+	if MemoryRecallAvailable() {
+		tools = append(tools, t.recallMemory())
+	}
+	return tools
 }
 
 // MainAgentTools returns the human-interface tool set.

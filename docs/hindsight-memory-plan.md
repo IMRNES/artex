@@ -1,6 +1,8 @@
 # Memori ARTEX dan rencana pindah ke Hindsight (bank tanpa LLM)
 
-Status: riset terverifikasi + rencana. Belum ada kode ARTEX yang diubah.
+Status: riset terverifikasi + **sudah diimplementasikan**. Fase 0 lulus pada
+bank probe, fase 1 (penulis) dan fase 2 (pembaca) ada di kode; fase 3 sengaja
+belum dijalankan (menunggu metrik, §10). Lihat §8.1 untuk peta kode.
 Tanggal: 5 Desember 2026. Instance uji: `http://100.79.111.61:8890` (orangevps),
 Hindsight API **1.3.1**.
 
@@ -712,6 +714,11 @@ transkrip mentah yang tidak perlu dicari per-record.
 
 ### Fase 0 — bank & gerbang bukti (tanpa menyentuh ARTEX)
 
+Dijalankan oleh `cmd/artex-memory-check` (bukan langkah manual): perintah itu
+membuat/mengubah konfigurasi bank, mengimpor satu dokumen uji, menjalankan
+seluruh kriteria di tabel bawah, dan menolak memakai bank produksi bila `-probe`
+tidak diberikan.
+
 1. Buat bank `artex` dengan resep §3.1.
 2. Impor satu dokumen uji berisi finding, action, hint (contoh §4.2.2).
 3. Gate lulus hanya jika **semua** benar:
@@ -828,6 +835,37 @@ membatasi satu level, **kalau** metrik membuktikan recall lebih baik.
 
 `graph_overview` tetap ada: itu state hidup, bukan memori. Jangan disentuh di
 fase 1–2.
+
+### 8.1 Peta implementasi
+
+| bagian | berkas |
+| --- | --- |
+| transport + ZIP + redaksi | `memclient/client.go`, `memclient/document.go`, `memclient/redact.go` |
+| penyusun fakta & antrean tulis | `agent/memory.go` |
+| tool `recall_memory` | `agent/tools_memory.go` |
+| pemasangan backend & scope per task | `server/memory_bank.go` |
+| gerbang fase 0 | `cmd/artex-memory-check/main.go` |
+| flag lingkungan | `.env.example`, `docker-compose.yml`, `cmd/artex/main.go` |
+| uji invarian tulis | `agent/memory_test.go` |
+
+Titik pemicu yang terpasang, sesuai daftar di fase 1: `report_finding` →
+`memoryRecordFinding`, action tool → `memoryRecordAction`, hint → `memoryRecordHint`,
+intent terminal → `NoteIntentTerminal` (`server/engine.go`), digest →
+`NoteDigest` (`agent/compaction.go`), lesson → `NoteLesson` (`server/manager.go`).
+Scope diisi per task lewat `SetMemoryScope` pada worker, planner, dan compactor.
+
+Dua hal yang berbeda dari rencana awal, keduanya karena diuji langsung:
+
+- `PUT /banks/<id>` menerima objek datar tetapi **mengabaikan** `retain_extraction_mode`
+  dan flag lain secara diam-diam (200, tanpa efek). Konfigurasi bank harus lewat
+  `PATCH /config` dengan `{"updates":{...}}`. `memclient.EnsureBank` melakukan
+  keduanya.
+- `DocumentSummary.TextLength` bernilai 0 untuk dokumen yang baru diimpor, jadi
+  gerbang fase 0 memakai `OriginalText` sebagai cadangan agar pemeriksaan
+  "teks utuh" tidak lolos secara palsu.
+- Tag `host:` ditulis dan dibaca dalam huruf kecil. Penulis semula memakai host
+  apa adanya sementara pembaca menormalkannya, sehingga dokumen untuk host
+  berhuruf besar tidak akan pernah cocok dengan filter recall-nya sendiri.
 
 ---
 

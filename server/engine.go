@@ -1667,6 +1667,16 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 	}
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
+	// Cross-task memory: a finished direction (done, blocked, exhausted, stopped)
+	// is what a later task on this host should not have to re-walk. Fire and
+	// forget: the write is a side channel and never affects the task's outcome.
+	if e.m != nil && e.m.pg != nil {
+		if companies, host := e.taskMemoryScope(t); len(companies) > 0 || host != "" {
+			if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil && tid > 0 {
+				agent.NoteIntentTerminal(tid, companies, host, intent, state)
+			}
+		}
+	}
 	e.touch(t.ID)
 	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)
 	return true
@@ -1748,6 +1758,42 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 	case <-time.After(d):
 		return false
 	}
+}
+
+// taskMemoryScope resolves the tag scope of a task's memory documents: its
+// companies and the host of its first scoped domain. The host tag is what makes
+// "what did we find on this host" work across tasks; a task with no scope gets
+// no host tag, and recall then scopes on company (or app:artex alone).
+func (e *Engine) taskMemoryScope(t *Task) ([]int64, string) {
+	if e.m == nil {
+		return nil, ""
+	}
+	return taskMemoryScope(e.m, t)
+}
+
+// taskMemoryScope is the one implementation: the engine's intent-settle hook and
+// the planner/worker scope resolvers must agree, or a document written by one
+// would be invisible to a recall issued by the other.
+func taskMemoryScope(m *Manager, t *Task) ([]int64, string) {
+	if m == nil || m.pg == nil || t == nil {
+		return nil, ""
+	}
+	tid, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil || tid <= 0 {
+		return nil, ""
+	}
+	companies := append([]int64(nil), t.CompanyIDs...)
+	host := ""
+	if rows, err := m.pg.Query(`SELECT COALESCE(domain,'') FROM task_scope
+		WHERE task_id=$1 AND kind='domain' AND approved_by_operator=true
+		  AND COALESCE(expanded,false)=false
+		ORDER BY id LIMIT 1`, tid); err == nil {
+		defer rows.Close()
+		if rows.Next() {
+			_ = rows.Scan(&host)
+		}
+	}
+	return companies, strings.ToLower(strings.TrimSpace(host))
 }
 
 func (e *Engine) claimNext(t *Task, name string) (*db.Node, string) {

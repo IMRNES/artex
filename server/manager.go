@@ -1752,8 +1752,35 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 // update. The extraction is idempotent (evidence unique key), so a restart or a
 // manual backfill cannot inflate support.
 func (m *Manager) extractLessons(taskID int64) {
-	if _, err := m.pg.ExtractLessonsForTask(context.Background(), taskID); err != nil {
+	n, err := m.pg.ExtractLessonsForTask(context.Background(), taskID)
+	if err != nil {
 		log.Printf("[rsi] lesson extraction failed for task %d: %v", taskID, err)
+		return
+	}
+	if n > 0 {
+		m.noteLessonsToMemory(taskID)
+	}
+}
+
+// noteLessonsToMemory mirrors the lessons a task just produced into the memory
+// bank, so a future task can recall them by meaning instead of only through the
+// SQL lesson selector (docs/hindsight-memory-plan.md §8 fase 1: "setelah
+// ekstraksi lesson"). It is best-effort and never affects the extraction.
+func (m *Manager) noteLessonsToMemory(taskID int64) {
+	if !agent.MemoryEnabled() {
+		return
+	}
+	t, ok := m.Task(strconv.FormatInt(taskID, 10))
+	if !ok || t == nil {
+		return
+	}
+	companies, host := taskMemoryScope(m, t)
+	lessons, err := m.pg.TaskLessons(context.Background(), taskID, 50)
+	if err != nil {
+		return
+	}
+	for _, l := range lessons {
+		agent.NoteLesson(taskID, companies, host, l.ID, l.Cue, l.Action, l.Support)
 	}
 }
 

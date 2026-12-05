@@ -101,6 +101,14 @@ services:
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
+      # Cross-task memory (docs/hindsight-memory-plan.md). Unset URL = off. Both stages are
+      # off unless their flag is on; ARTEX_HINDSIGHT_OFF stops both without other changes.
+      ARTEX_HINDSIGHT_URL: ${ARTEX_HINDSIGHT_URL:-}
+      ARTEX_HINDSIGHT_BANK: ${ARTEX_HINDSIGHT_BANK:-}
+      ARTEX_HINDSIGHT_TOKEN: ${ARTEX_HINDSIGHT_TOKEN:-}
+      ARTEX_HINDSIGHT_WRITE: ${ARTEX_HINDSIGHT_WRITE:-}
+      ARTEX_HINDSIGHT_RECALL: ${ARTEX_HINDSIGHT_RECALL:-}
+      ARTEX_HINDSIGHT_OFF: ${ARTEX_HINDSIGHT_OFF:-}
       # Agent execution runs in disposable per-task worker containers. The
       # runner is part of this compose file; its token must be set in .env.
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}

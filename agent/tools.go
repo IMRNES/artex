@@ -227,6 +227,10 @@ type ToolSet struct {
 	// Wired for the main agent + cross-task orchestration; nil elsewhere → falls back
 	// to the bare notify.
 	notifyHint func(origin string, texts []string)
+	// memoryScope is the tag scope this run's memory documents carry (task,
+	// company, host). Set once per run by the engine; the zero value disables
+	// writing (no task id → no document). See agent/memory.go.
+	memoryScope memoryScope
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -1968,6 +1972,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			t.notify()
 		}
 		t.writes.Findings++
+		// Cross-task memory: one document per finding, written off the tool path
+		// (agent/memory.go). A failure there never changes this result.
+		t.memoryRecordFinding(input, recorded.FindingID, recorded.NodeID)
 		// Keep the first line's node-ID contract for existing reporter triggers.
 		for i := range recorded.Traffic.Bindings {
 			recorded.Traffic.Bindings[i].Snapshot.ReqHead = ""
@@ -2540,6 +2547,9 @@ func (t *ToolSet) addHint() actool.CoreTool {
 				}
 				ids[i] = id
 				addedTexts = append(addedTexts, strings.TrimSpace(it.Text))
+				// Cross-task memory: a hint (especially a blocked branch) is exactly
+				// what a later task must not have to rediscover.
+				t.memoryRecordHint(id, it.Text)
 			}
 			if len(addedTexts) > 0 {
 				// Wake the planner (once for the whole batch). Prefer notifyHint: one
@@ -2926,7 +2936,7 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
@@ -2953,6 +2963,14 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// (by type + paginated), and decide on supplementary testing yourself.
 		t.listUntestedAssets(),
 	}
+	// recall_memory: cross-task memory (findings, actions, hints, lessons from
+	// earlier tasks on this target), ranked by meaning. Read-only. Offered only
+	// when the reader stage is actually on: a tool that always answers "not
+	// configured" costs a turn and teaches the model the wrong lesson.
+	if MemoryRecallAvailable() {
+		tools = append(tools, t.recallMemory())
+	}
+	return tools
 }
 
 // leaseStatus reports the live per-host mutation leases held within this task

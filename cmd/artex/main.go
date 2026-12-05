@@ -305,6 +305,15 @@ func run() int {
 	}
 
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	// Cross-task memory (docs/hindsight-memory-plan.md). Off unless
+	// ARTEX_HINDSIGHT_URL is set and a stage flag turns it on; a bank that is
+	// down, unreachable or misconfigured never fails the start — memory is a
+	// side channel and the exploration graph remains the source of truth.
+	{
+		memCtx, memCancel := context.WithTimeout(ctx, 20*time.Second)
+		srv.InstallMemoryBank(memCtx)
+		memCancel()
+	}
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
@@ -345,6 +354,10 @@ func run() int {
 	// The health writer flushes on ctx.Done(). Wait for it before the deferred
 	// store close, so the last cooling window is not written at a closed database.
 	srv.FlushLLMHealth()
+	// Push the last queued memory documents. The writer is fire-and-forget during
+	// a run, so a task that ends in the same second as a finding would otherwise
+	// lose that document. Failures are logged, never fatal.
+	srv.FlushMemory()
 	if httpErr != nil || drainErr != nil {
 		return 1
 	}

@@ -43,6 +43,10 @@ type Compactor struct {
 	mu      sync.Mutex
 	running map[int64]bool
 	lastRun map[int64]time.Time
+	// memory resolves (task id, companies, host) for the task being compacted so
+	// a finished digest can be mirrored into the cross-task memory bank. nil =
+	// no mirroring. See agent/memory.go.
+	memory func() (int64, []int64, string)
 }
 
 // NewCompactor builds a compactor. prov/model are used for the §4 body LLM call
@@ -278,8 +282,14 @@ func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *c
 	}
 	final := block{Members: members, Anchors: b.Anchors}
 	payload := digestPayload(body, final, nodeByID, generation, blockSignature(final, cvers))
-	if _, err := ts.AddDigest(payload, members); err != nil {
+	if id, err := ts.AddDigest(payload, members); err != nil {
 		slog.Warn("[compaction] add digest failed", "exp", ts.ID(), "err", err)
+	} else if c.memory != nil {
+		// Cross-task memory: a folded digest is a compact summary of work already
+		// done on this target, useful to a later task without expanding members.
+		if taskID, companies, host := c.memory(); taskID > 0 {
+			NoteDigest(taskID, companies, host, id, body)
+		}
 	}
 }
 

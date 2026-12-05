@@ -37,4 +37,8 @@ func (t *ToolSet) recordAction(action, summary string, extra map[string]any) {
 		return
 	}
 	_ = t.ts.Link(t.ownerNode, db.RelYields, id) // intent -> action
+	// Cross-task memory: an executed action is worth recalling by meaning
+	// ("what did the earlier task try against /admin"), not only by substring.
+	result, _ := payload["result"].(string)
+	t.memoryRecordAction(action, summary, result)
 }
