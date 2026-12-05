@@ -242,7 +242,7 @@ function FindingDetailInner() {
                   <CardTitle className="text-sm">{t("Strix report fields")}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <dl className="grid gap-2 lg:grid-cols-2 text-sm leading-relaxed">
+                  <dl className="grid gap-2 text-sm leading-relaxed lg:grid-cols-2">
                     {finding.cve && (
                       <>
                         <dt className="font-medium text-muted-foreground">{t("CVE")}</dt>

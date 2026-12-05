@@ -145,9 +145,16 @@ function trafficEffect(globals) {
 
 test("traffic polling waits for both snapshots and ignores responses after cleanup", async () => {
   const scheduler = setup();
-  const traffic = [], hosts = [], updates = [];
+  const traffic = [],
+    hosts = [],
+    updates = [];
   const mount = trafficEffect({
-    page: 0, size: 50, applied: {}, filters: {}, sort: {}, companyId: 1,
+    page: 0,
+    size: 50,
+    applied: {},
+    filters: {},
+    sort: {},
+    companyId: 1,
     dispatch: (action) => updates.push(action),
     setVisibleInterval: scheduler.setVisibleInterval,
     api: {

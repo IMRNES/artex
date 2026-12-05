@@ -691,7 +691,7 @@ function CustomToolDialog({
         <SheetHeader className="px-4">
           {/* The sheet stays mounted while closed (open={!!edit}), so edit can be
               null here even though the title is only read when it is open. */}
-          <SheetTitle>{isNew ? t("Create custom tool") : t("Edit {key}", { key: tool?.key ?? "" })}</SheetTitle>
+          <SheetTitle>{tool ? t("Edit {key}", { key: tool.key }) : t("Create custom tool")}</SheetTitle>
           <SheetDescription>
             {t(
               "shell = a bash environment declaration (name + description only, telling the model bash is available); command/script/http need an execution spec.",

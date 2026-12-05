@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { sep } from "node:path";
 import { test } from "node:test";
-import vm from "node:vm";
 import { setImmediate } from "node:timers/promises";
+import vm from "node:vm";
 
 const output = ts.transpileModule(readFileSync(new URL("../src/lib/auth.ts", import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -83,8 +83,13 @@ function browser(respond, protocol = "https:") {
         XMLHttpRequest: class {
           upload = {};
           headers = {};
-          open(method, url) { this.method = method; this.url = url; }
-          setRequestHeader(name, value) { this.headers[name] = value; }
+          open(method, url) {
+            this.method = method;
+            this.url = url;
+          }
+          setRequestHeader(name, value) {
+            this.headers[name] = value;
+          }
           send(body) {
             requests.push({ url: this.url, init: { method: this.method, headers: this.headers, body } });
             const { status, body: text = "" } = respond(this.url, requests.at(-1).init);
@@ -182,8 +187,17 @@ test("apiFetch keeps credentials same-origin and refuses redirects, even if the 
 
 for (const makeHeaders of [
   () => ({ "X-Request-ID": "synthetic-request", "content-type": "text/plain", authorization: "Bearer override" }),
-  () => new Headers({ "X-Request-ID": "synthetic-request", "content-type": "text/plain", authorization: "Bearer override" }),
-  () => [["X-Request-ID", "synthetic-request"], ["content-type", "text/plain"], ["authorization", "Bearer override"]],
+  () =>
+    new Headers({
+      "X-Request-ID": "synthetic-request",
+      "content-type": "text/plain",
+      authorization: "Bearer override",
+    }),
+  () => [
+    ["X-Request-ID", "synthetic-request"],
+    ["content-type", "text/plain"],
+    ["authorization", "Bearer override"],
+  ],
 ]) {
   for (const caller of ["apiFetch", "http"]) {
     test(`${caller} preserves ${makeHeaders().constructor.name} headers and case-insensitive overrides`, async () => {
@@ -217,7 +231,8 @@ test("http defaults string bodies to JSON and leaves multipart boundaries to the
 // Render the real settings component functions with minimal hook/JSX adapters.
 // Requests still run through the real http and session helpers above.
 function settingsCard(b, name, initial = []) {
-  const messages = { success: [], error: [] }, updates = [];
+  const messages = { success: [], error: [] },
+    updates = [];
   let slot = 0;
   const react = {
     useState: (value) => {
@@ -240,10 +255,13 @@ function settingsCard(b, name, initial = []) {
       if (module === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
       if (module === "@/lib/api") return b;
       if (module === "@/lib/api-fetch") return b;
-      if (module === "sonner") return { toast: {
-        success: (message) => messages.success.push(message),
-        error: (message) => messages.error.push(message),
-      } };
+      if (module === "sonner")
+        return {
+          toast: {
+            success: (message) => messages.success.push(message),
+            error: (message) => messages.error.push(message),
+          },
+        };
       if (module === "lucide-react" || module.startsWith("@/components/ui/"))
         return new Proxy({}, { get: (_, key) => key });
       throw new Error(`Unexpected settings import: ${module}`);

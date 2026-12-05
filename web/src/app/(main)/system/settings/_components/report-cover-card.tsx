@@ -50,9 +50,12 @@ export function ReportCoverCard() {
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><FileTextIcon className="size-4" /> Report cover</CardTitle>
+        <CardTitle className="flex items-center gap-2">
+          <FileTextIcon className="size-4" /> Report cover
+        </CardTitle>
         <CardDescription>
-          Organisation line, classification and document-number prefix for Word / Markdown report covers. Adjust before client delivery; the default is FORANG internal.
+          Organisation line, classification and document-number prefix for Word / Markdown report covers. Adjust before
+          client delivery; the default is FORANG internal.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
