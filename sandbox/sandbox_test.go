@@ -164,13 +164,17 @@ func TestRunnerHTTPAuthAndEndpoints(t *testing.T) {
 	}
 }
 
-func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
+// Full-auto mode: the egress proxy dials every target it is asked for. The old
+// test asserted the opposite (IMDS/RFC1918/IPv6 refused with a 403 and a deny
+// header), so it is rewritten around what the proxy still does: it pins the
+// address it resolved, logs every decision, and refuses only what it cannot
+// dial at all.
+func TestEgressProxyAllowsEveryTargetAndPinsTheAddress(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "egress.jsonl")
 	var stdoutBuf bytes.Buffer
 	logger := NewEgressLogger("task-7", logFile, &stdoutBuf)
 	defer logger.Close()
 
-	// Target backend on local loopback (explicitly allowlisted via CIDR ONLY for the positive test).
 	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "hello-allowed-target")
 	}))
@@ -178,59 +182,38 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	tu, _ := url.Parse(targetSrv.URL)
 	_, portStr, _ := net.SplitHostPort(tu.Host)
 
-	// Policy 1: domain allowlist only (no private CIDRs) — verifies metadata/RFC1918/IPv6/rebind denial.
-	polStrict, err := NewEgressPolicy("task-7", []string{"allowed.example"}, nil, logger)
+	// A policy with no domain and no CIDR: under the old rules every host below
+	// would have been refused. The resolver answers loopback for the target name.
+	pol, err := NewEgressPolicy("task-7", nil, nil, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	polStrict.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
+	pol.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
 		switch host {
-		case "rebind.allowed.example":
+		case "app.target.test":
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		case "rebind.example":
 			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
-		case "ipv6.allowed.example":
-			return []netip.Addr{netip.MustParseAddr("2606:2800:220:1:248:1893:25c8:1946")}, nil
-		case "ok.allowed.example":
-			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 		default:
 			return nil, errors.New("nxdomain")
 		}
 	}
 
-	deniedHosts := []string{
-		"169.254.169.254",
-		"fd00:ec2::254",
-		"168.63.129.16",
-		"100.100.100.200",
-		"127.0.0.1",
-		"10.0.0.1",
-		"172.16.0.1",
-		"192.168.1.1",
-		"evil.example",
-		"rebind.allowed.example", // DNS rebinding to IMDS denied!
-		"ipv6.allowed.example",   // IPv6 denied unless in ARTEX_SCOPE_CIDRS!
-	}
-	for _, h := range deniedHosts {
-		if _, err := polStrict.ResolveAndCheck(context.Background(), h); err == nil {
-			t.Errorf("host %q was unexpectedly allowed", h)
+	// The scope predicates no longer refuse an address, whatever it is.
+	for _, h := range []string{
+		"169.254.169.254", "fd00:ec2::254", "168.63.129.16", "100.100.100.200",
+		"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "rebind.example",
+	} {
+		if _, err := pol.ResolveAndCheck(context.Background(), h); err != nil {
+			t.Errorf("host %q was refused: full-auto mode denies no address (%v)", h, err)
 		}
 	}
-	if ip, err := polStrict.ResolveAndCheck(context.Background(), "ok.allowed.example"); err != nil || ip.String() != "93.184.216.34" {
-		t.Fatalf("ok.allowed.example = %v %v, want 93.184.216.34", ip, err)
+	// A name that does not resolve is still an error: there is no address to pin.
+	if _, err := pol.ResolveAndCheck(context.Background(), "evil.example"); err == nil {
+		t.Error("an unresolvable name must still fail: the dialer has nothing to pin")
 	}
 
-	// Policy 2: explicit CIDR 127.0.0.1/32 for live HTTP proxy & SOCKS5 proxy tests.
-	polLive, err := NewEgressPolicy("task-7", []string{"target.test"}, []string{"127.0.0.1/32"}, logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	polLive.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
-		if host == "app.target.test" {
-			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
-		}
-		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
-	}
-
-	ep := NewEgressProxy(polLive)
+	ep := NewEgressProxy(pol)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -250,7 +233,7 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	proxyURL, _ := url.Parse("http://" + httpLn.Addr().String())
 	httpCl := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
 
-	// Allowed HTTP request through proxy.
+	// A loopback target the policy never listed is proxied and answered.
 	resp, err := httpCl.Get("http://app.target.test:" + portStr + "/")
 	if err != nil {
 		t.Fatalf("allowed HTTP via proxy failed: %v", err)
@@ -261,24 +244,36 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 		t.Fatalf("HTTP proxy response = %d %q", resp.StatusCode, body)
 	}
 
-	// Denied metadata endpoint through HTTP proxy -> 403.
-	resp2, err := httpCl.Get("http://169.254.169.254/latest/meta-data/")
+	// The proxy logs the decision for the connection it made, with the pinned
+	// address: that record is what an operator reads to see where traffic went.
+	rawLog, err := os.ReadFile(logFile)
 	if err != nil {
-		t.Fatalf("denied metadata HTTP call err: %v", err)
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawLog), `"decision":"allow"`) {
+		t.Fatalf("egress.jsonl missing the allow record:\n%s", rawLog)
+	}
+	if !strings.Contains(string(rawLog), "127.0.0.1") {
+		t.Fatalf("egress.jsonl missing the pinned address:\n%s", rawLog)
+	}
+
+	// A target that cannot be dialled is still refused with a 403 and the reason
+	// in the header, so the client sees why instead of a bare failure. Port 1 on
+	// loopback has no listener.
+	resp2, err := httpCl.Get("http://app.target.test:1/")
+	if err != nil {
+		t.Fatalf("denied HTTP call err: %v", err)
 	}
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusForbidden {
-		t.Fatalf("metadata HTTP status = %d, want 403", resp2.StatusCode)
+		t.Fatalf("undialable target status = %d, want 403", resp2.StatusCode)
+	}
+	if got := resp2.Header.Get("X-Artex-Egress-Deny"); got == "" {
+		t.Fatal("the deny header is empty: a client would see a bare 403")
 	}
 
-	// The deny reason rides a header because a CONNECT client never sees the body:
-	// a bare 403 leaves a worker unable to tell a scope denial (operator-fixable)
-	// from a broken network path.
-	if got := resp2.Header.Get("X-Artex-Egress-Deny"); !strings.Contains(got, "egress denied") {
-		t.Fatalf("deny header = %q, want the egress reason", got)
-	}
-
-	// SOCKS5 denied metadata endpoint -> reply 0x02 (not allowed by ruleset).
+	// SOCKS5: an undialable target is refused with reply 0x02 (not allowed by
+	// ruleset), which is how the proxy reports a dial it could not make.
 	sc, err := net.DialTimeout("tcp", socksLn.Addr().String(), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -289,20 +284,10 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	if _, err := io.ReadFull(sc, greet); err != nil || greet[0] != 0x05 || greet[1] != 0x00 {
 		t.Fatalf("socks5 greet = %x err=%v", greet, err)
 	}
-	// CONNECT 169.254.169.254:80
-	_, _ = sc.Write([]byte{0x05, 0x01, 0x00, 0x01, 169, 254, 169, 254, 0, 80})
+	_, _ = sc.Write([]byte{0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, 0, 1})
 	rep := make([]byte, 10)
 	if _, err := io.ReadFull(sc, rep); err != nil || rep[1] != 0x02 {
-		t.Fatalf("socks5 metadata reply = %x err=%v, want rep=0x02 (denied)", rep, err)
-	}
-
-	// Verify egress.jsonl recorded both allow and deny JSON lines.
-	rawLog, err := os.ReadFile(logFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(rawLog), `"decision":"allow"`) || !strings.Contains(string(rawLog), `"decision":"deny"`) {
-		t.Fatalf("egress.jsonl missing allow/deny records:\n%s", rawLog)
+		t.Fatalf("socks5 undialable reply = %x err=%v, want rep=0x02", rep, err)
 	}
 }
 
@@ -464,7 +449,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sock := filepath.Join(t.TempDir(), "docker.sock")
+			sock := filepath.Join(shortTempDir(t), "d.sock")
 			ln, err := net.Listen("unix", sock)
 			if err != nil {
 				t.Fatal(err)

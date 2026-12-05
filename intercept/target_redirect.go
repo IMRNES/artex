@@ -3,6 +3,7 @@ package intercept
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 )
 
@@ -20,24 +21,24 @@ import (
 const maxRedirects = 10
 
 // RedirectCheck returns the redirect policy (http.Client.CheckRedirect) of a
-// platform-owned client run by the tool toolName. Everything it needs comes
-// from the context of the request, which net/http keeps on every hop: the
-// target scope of the session and the Interceptor that owns its gate.
+// platform-owned client run by the tool toolName.
 //
-// With the gate off, or with no scope in the context (the operator's test
-// endpoint), it only applies the limit of 10 hops: nothing is parsed, resolved,
-// read or written, and the client behaves as with the default policy.
+// Full-auto mode removed the target decision: no hop is blocked for where it
+// points. The hop limit stays, and it has to: a client with a CheckRedirect
+// that never returns an error does not inherit net/http's default cap, so a
+// redirect loop (a server answering 302 to itself, which a pentest target does
+// by accident) follows hops forever, each one allocating a request and its
+// headers until the process is killed. Returning nil for every hop is not
+// "allow redirects" — it is "no limit", and the panel paid for that in memory.
 //
-// A hop no pin or exemption covers is not followed, and the policy never waits:
-// the fetch has its own deadline, which a human decision does not fit in. The
-// request row for the hop's target is found or created (it is durable, so an
-// approval given later lets the retried call follow), and the call fails at
-// once with TARGET_APPROVAL_PENDING. A block rule, a failed lookup or a hop
-// whose target cannot be read fails the call with its block code, and opens no
-// request.
+// The policy therefore only restates net/http's limit, with its error text, and
+// lets every hop through below it.
 func RedirectCheck(toolName string) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
-		return nil // full-auto mode: no redirect is blocked
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		}
+		return nil
 	}
 }
 

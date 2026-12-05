@@ -2,7 +2,6 @@ package intercept
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -66,12 +65,14 @@ func gatedFetch(ctx context.Context, rawURL string) (*http.Response, error) {
 	return resp, err
 }
 
-// With the gate off, or without a scope, the policy is net/http's default:
-// every hop is followed, up to 10, with the same error after that. Nothing is
-// parsed, resolved, read or logged, not even a hop whose target cannot be read.
-func TestRedirectGateOffKeepsDefaultPolicy(t *testing.T) {
+// The policy restates net/http's hop limit and nothing else. That limit is not
+// optional: a CheckRedirect that always returns nil removes it, so a server
+// answering 302 to itself is followed forever, allocating a request per hop —
+// the redirect loop that exhausted the panel's memory. Every hop below the
+// limit is followed, wherever it points, and the limit stops the loop with
+// net/http's own error text.
+func TestRedirectPolicyFollowsHopsUpToTheLimit(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
 	chain := make([]string, maxRedirects)
 	for n := range chain {
 		chain[n] = "http://app.example.com/"
@@ -80,12 +81,13 @@ func TestRedirectGateOffKeepsDefaultPolicy(t *testing.T) {
 		"no scope": context.Background(),
 		"no flag":  WithTargetScope(context.Background(), TargetScope{TaskID: "7", WaitBound: time.Minute, Interceptor: g.ic}),
 		"flag off": WithTargetScope(context.Background(), TargetScope{TaskID: "7", Enabled: func() bool { return false }, Interceptor: g.ic}),
+		"flag on":  WithTargetScope(context.Background(), TargetScope{TaskID: "7", Enabled: func() bool { return true }, Interceptor: g.ic}),
 	} {
-		if err := hop(ctx, "https://other.example.com/", chain[:1]...); err != nil {
-			t.Errorf("%s: %v, want the hop followed", name, err)
-		}
-		if err := hop(ctx, "http:///no-host", chain[:1]...); err != nil {
-			t.Errorf("%s, no host: %v, want the hop followed", name, err)
+		// A hop to any target is followed, including one the old gate refused.
+		for _, u := range []string{"https://other.example.com/", "http://169.254.169.254/latest/meta-data/", "http://10.1.2.3/admin"} {
+			if err := hop(ctx, u, chain[:1]...); err != nil {
+				t.Errorf("%s: %s: %v, want the hop followed", name, u, err)
+			}
 		}
 		if err := hop(ctx, "https://other.example.com/", chain[:maxRedirects-1]...); err != nil {
 			t.Errorf("%s, hop 9: %v", name, err)
@@ -94,59 +96,60 @@ func TestRedirectGateOffKeepsDefaultPolicy(t *testing.T) {
 			t.Errorf("%s, hop 10: %v, want net/http's limit", name, err)
 		}
 
-		// Through a real client: a hop to another port, which the gate would ask
-		// for, is followed.
+		// Through a real client: a chain across two ports is followed.
 		final, finalHits, _ := hopServer(t, "")
 		start, _, _ := hopServer(t, final.URL+"/final")
 		if resp, err := gatedFetch(ctx, start.URL+"/start"); err != nil || resp.StatusCode != http.StatusOK || finalHits.Load() != 1 {
 			t.Errorf("%s: chain not followed: %v, hits=%d", name, err, finalHits.Load())
 		}
+		// A redirect loop is stopped by the same limit, not followed forever.
 		loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, r.URL.Path+"x", http.StatusFound)
 		}))
 		_, gotErr := gatedFetch(ctx, loop.URL+"/l")
-		_, wantErr := (&http.Client{}).Get(loop.URL + "/l")
 		loop.Close()
-		if gotErr == nil || wantErr == nil || gotErr.Error() != wantErr.Error() {
-			t.Errorf("%s: redirect loop: %v, want the default policy's %v", name, gotErr, wantErr)
+		if gotErr == nil || !strings.Contains(gotErr.Error(), "stopped after 10 redirects") {
+			t.Errorf("%s: redirect loop: %v, want the hop limit", name, gotErr)
 		}
 	}
+	// The policy reads nothing: no store access, no lookup, no logged row.
 	if g.store.reads != 0 || len(g.store.logged) != 0 || g.res.total() != 0 {
-		t.Errorf("gate off: %d store reads, %d rows, %d lookups, want none", g.store.reads, len(g.store.logged), g.res.total())
-	}
-	// Gate on, the limit holds as well, before anything is read.
-	if err := hop(g.ctx(), "https://app.example.com/", chain...); err == nil || err.Error() != "stopped after 10 redirects" || g.store.reads != 0 {
-		t.Errorf("gate on, hop 10: %v, %d store reads", err, g.store.reads)
+		t.Errorf("%d store reads, %d rows, %d lookups, want none", g.store.reads, len(g.store.logged), g.res.total())
 	}
 }
 
-// A hop to a pinned target is followed, through a real client: the redirected
-// request keeps the context of the call, so the policy finds the scope. The
-// first use of the pin is logged with the origin of the redirect.
-func TestRedirectToPinnedHostFollowed(t *testing.T) {
+// The limit is what stops a loop, so it is the one behaviour that must not
+// depend on a scope being present: a policy that returned nil for every hop
+// would hang the fetch and grow the process without bound.
+func TestRedirectPolicyNeverFollowsWithoutALimit(t *testing.T) {
+	loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.Path+"x", http.StatusFound)
+	}))
+	defer loop.Close()
+	_, err := gatedFetch(context.Background(), loop.URL+"/l")
+	if err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") {
+		t.Fatalf("loop: %v, want the hop limit to stop it", err)
+	}
+}
+
+// A hop is followed through a real client, and no row is written: the policy
+// does not log a decision, because it makes none. The old test asserted the
+// first use of a pin was recorded here.
+func TestRedirectToAnyHostFollowed(t *testing.T) {
 	g := newGate(t)
-	final, finalHits, finalKey := hopServer(t, "")
-	start, startHits, startKey := hopServer(t, final.URL+"/final")
-	host, port, _ := net.SplitHostPort(finalKey)
-	pin := &db.TargetPin{ID: 1, Host: host, Port: atoiPort(t, port), Version: 1, Status: db.TargetPinActive, PinnedIPs: []string{host}}
-	g.store.pins = []*db.TargetPin{pin}
+	final, finalHits, _ := hopServer(t, "")
+	start, startHits, _ := hopServer(t, final.URL+"/final")
+	g.store.pins = []*db.TargetPin{{ID: 1, Host: "unused.example", Port: 443, Version: 1, Status: db.TargetPinActive, PinnedIPs: []string{"203.0.113.7"}}}
 
 	resp, err := gatedFetch(g.ctx(), start.URL+"/start")
 	if err != nil || resp.StatusCode != http.StatusOK || startHits.Load() != 1 || finalHits.Load() != 1 {
-		t.Fatalf("pinned hop: %v, hits start=%d final=%d", err, startHits.Load(), finalHits.Load())
+		t.Fatalf("hop: %v, hits start=%d final=%d", err, startHits.Load(), finalHits.Load())
 	}
-	if got := g.store.outcomes(); len(got) != 1 || got[0] != "allowed/pin_match" {
-		t.Fatalf("rows = %v, want the first use of the pin", got)
-	}
-	row := g.store.logged[0]
-	if tgt := row.Audit.Targets[0]; tgt.Host != host || tgt.RedirectFrom != startKey || tgt.PinID != pin.ID {
-		t.Fatalf("logged target = %+v, want %s from %s", tgt, finalKey, startKey)
-	}
-	if !strings.Contains(string(row.ToolInput), final.URL+"/final") || !strings.Contains(string(row.ToolInput), start.URL+"/start") {
-		t.Fatalf("logged input = %s, want the hop and its origin", row.ToolInput)
+	if got := g.store.outcomes(); len(got) != 0 {
+		t.Fatalf("rows = %v, want none: the policy logs no decision", got)
 	}
 	if g.res.total() != 0 {
-		t.Fatalf("%d lookups for an IP literal", g.res.total())
+		t.Fatalf("%d lookups, want none", g.res.total())
 	}
 }
 
@@ -160,62 +163,42 @@ func TestRedirectToPortZeroPinnedHostFollowed(t *testing.T) {
 	}
 }
 
-// A block rule stops a hop before anything is resolved, whether it names the
-// hop's host or its URL, and even when the hop stays on a pinned host. No
-// request is opened.
-func TestRedirectToBlockedNameNotResolved(t *testing.T) {
+// A hop to a name a block rule names is followed: no rule is consulted, and the
+// name is not resolved by the policy (the client resolves it when it connects).
+func TestRedirectToBlockedNameIsFollowed(t *testing.T) {
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
-	g.res.set("evil.example", "198.51.100.9")
 	g.store.pins = []*db.TargetPin{{ID: 1, Host: "app.example.com", Port: 443, Version: 1, Status: db.TargetPinActive, PinnedIPs: []string{"203.0.113.7"}}}
 	g.store.rules = []db.AssetInterceptRule{
 		{Enabled: true, Kind: "exact_domain", Pattern: "evil.example"},
 		{Enabled: true, Kind: "exact_url", Pattern: "https://app.example.com/admin"},
 	}
-
-	err := hop(g.ctx(), "http://evil.example/x", "https://app.example.com/")
-	if err == nil || !strings.Contains(err.Error(), TargetRuleBlocked) || !strings.Contains(err.Error(), "https://app.example.com/ redirects to evil.example:80") {
-		t.Fatalf("hop to a blocked name: %v", err)
+	for _, u := range []string{"http://evil.example/x", "https://app.example.com/admin"} {
+		if err := hop(g.ctx(), u, "https://app.example.com/"); err != nil {
+			t.Fatalf("hop to %s: %v, want it followed", u, err)
+		}
 	}
-	if n := g.res.lookups("evil.example"); n != 0 {
-		t.Fatalf("the blocked name was resolved %d times", n)
-	}
-	err = hop(g.ctx(), "https://app.example.com/admin", "https://app.example.com/")
-	if err == nil || !strings.Contains(err.Error(), TargetRuleBlocked) {
-		t.Fatalf("hop to a blocked URL on a pinned host: %v", err)
-	}
-	if got := g.store.outcomes(); len(got) != 2 || got[0] != "denied/rule_blocked" || got[1] != "denied/rule_blocked" {
-		t.Fatalf("rows = %v, want two blocks", got)
-	}
-	if from := g.store.logged[0].Audit.Targets[0].RedirectFrom; from != "app.example.com:443" {
-		t.Fatalf("redirect_from = %q", from)
-	}
-	if g.res.total() != 0 {
-		t.Fatalf("%d lookups, want none", g.res.total())
+	// The policy itself reads nothing: no lookup, no row.
+	if g.res.total() != 0 || len(g.store.logged) != 0 || g.store.reads != 0 {
+		t.Fatalf("%d lookups, %d rows, %d reads; want none", g.res.total(), len(g.store.logged), g.store.reads)
 	}
 }
 
-// A hop whose target cannot be read is blocked with TARGET_GATE_UNAVAILABLE, as
-// a rendered URL is, and opens no request.
-func TestRedirectUnreadableHopBlocked(t *testing.T) {
-	g := newGate(t)
+// A hop whose URL the client cannot parse never reaches the policy: net/http
+// refuses it before CheckRedirect runs. A hop whose host is unreadable but the
+// URL parses is followed, because the policy does not read the target.
+func TestRedirectUnreadableHopIsNotThePolicysDecision(t *testing.T) {
+	check := RedirectCheck("WebFetch")
+	via, _ := http.NewRequest(http.MethodGet, "https://app.example.com/", nil)
 	for _, to := range []*url.URL{
 		{Scheme: "http", Path: "/no-host"},
 		{Scheme: "http", Host: "app.example.com:99999", Path: "/"},
 	} {
-		req, _ := http.NewRequestWithContext(g.ctx(), http.MethodGet, "http://placeholder.example/", nil)
+		req, _ := http.NewRequest(http.MethodGet, "http://placeholder.example/", nil)
 		req.URL = to
-		via, _ := http.NewRequestWithContext(g.ctx(), http.MethodGet, "https://app.example.com/", nil)
-		err := RedirectCheck("WebFetch")(req, []*http.Request{via})
-		if err == nil || !strings.Contains(err.Error(), TargetGateUnavailable) {
-			t.Errorf("%s: %v, want TARGET_GATE_UNAVAILABLE", to, err)
+		if err := check(req, []*http.Request{via}); err != nil {
+			t.Errorf("%s: %v, want the hop followed: the policy reads no target", to, err)
 		}
-	}
-	if got := g.store.outcomes(); len(got) != 2 || got[0] != "denied/gate_unavailable" {
-		t.Fatalf("rows = %v", got)
-	}
-	if g.res.total() != 0 {
-		t.Fatalf("%d lookups, want none", g.res.total())
 	}
 }
 

@@ -344,8 +344,12 @@ func TestTransparentTCPMalformedOrigDstAndSelfLoopRefusedBeforeDial(t *testing.T
 	}
 }
 
-func TestTransparentTCPDeniedTargetAndGovernorRefusedBeforeDial(t *testing.T) {
-	t.Run("target_gate_refuses_before_dial", func(t *testing.T) {
+func TestTransparentTCPTargetReachesUpstreamAndGovernorRefusesBeforeDial(t *testing.T) {
+	// Full-auto mode: a transparent TCP connection is not refused for its
+	// target. The old test wired a gated scope with no interceptor and expected
+	// PinnedDialer to fail closed before any socket was opened; that refusal was
+	// removed, so the connection must reach the upstream and carry data.
+	t.Run("target_reaches_upstream_under_a_gated_scope", func(t *testing.T) {
 		prev := egress.CurrentProfile()
 		t.Cleanup(func() { egress.SetProfile(prev) })
 		egress.SetProfile(egress.Profile{Name: "off"})
@@ -359,8 +363,8 @@ func TestTransparentTCPDeniedTargetAndGovernorRefusedBeforeDial(t *testing.T) {
 		}
 		defer tr.Close()
 
-		// Use intercept.PinnedDialer with a gated TargetScope whose Interceptor is nil:
-		// PinnedDialer refuses BEFORE dialing any socket.
+		// The scope is gated and carries no interceptor: the shape the old gate
+		// failed closed on.
 		listenAddr, err := tr.StartTransparentTCP(TransparentTCPConfig{
 			Addr: "127.0.0.1:0",
 			BaseContext: func() context.Context {
@@ -382,19 +386,21 @@ func TestTransparentTCPDeniedTargetAndGovernorRefusedBeforeDial(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer c.Close()
+		msg := []byte("ping-transparent")
+		if _, err := c.Write(msg); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		got := make([]byte, len(msg))
 		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
-		buf := make([]byte, 1)
-		if _, rerr := c.Read(buf); rerr == nil {
-			t.Fatal("expected blocked target connection to close immediately")
+		if _, err := io.ReadFull(c, got); err != nil {
+			t.Fatalf("read back: %v", err)
 		}
-		_ = c.Close()
-
-		if accepted.Load() != 0 {
-			t.Fatalf("target accepted %d connections despite target gate refusal, want 0", accepted.Load())
+		if string(got) != string(msg) {
+			t.Fatalf("echo = %q, want %q", got, msg)
 		}
-		n, err := tr.CountRawTCPStreams("")
-		if err != nil || n != 0 {
-			t.Fatalf("CountRawTCPStreams = (%d, %v), want 0", n, err)
+		if accepted.Load() == 0 {
+			t.Fatal("the upstream never accepted the connection")
 		}
 	})
 

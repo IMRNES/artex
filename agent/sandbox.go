@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -225,15 +224,6 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	return pol
 }
 
-// sandboxScopeDialContext wraps baseDial so every TCP connection made by panel
-// WebFetch in ARTEX_SANDBOX=required mode validates and pins the target IP via
-// the task's sandbox.EgressPolicy (blocking non-scope IPs, IMDS, loopback,
-// RFC1918, and IPv6). It sees each hop on a direct connection; through a proxy
-// it only sees the proxy, and sandboxRedirectCheck checks the hop.
-func sandboxScopeDialContext(policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return SandboxScopeDialContext("WebFetch", policy, baseDial)
-}
-
 // SandboxScopeDialContext is the WebFetch sandbox dialer for another panel tool
 // that connects out from the panel process; label names the tool in a refusal.
 func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -259,43 +249,6 @@ func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDia
 	}
 }
 
-// sandboxRedirectCheck refuses a WebFetch redirect hop to a URL the task's
-// egress policy does not allow, before check runs. Through a proxy the sandbox
-// dialer only sees the proxy, so this is where each hop is checked. A nil
-// policy refuses every hop.
-func sandboxRedirectCheck(policy *sandbox.EgressPolicy, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
-	return func(req *http.Request, via []*http.Request) error {
-		if policy == nil {
-			return errors.New("sandbox WebFetch blocked redirect: missing task egress policy")
-		}
-		if err := policy.CheckURL(req.Context(), req.URL.String()); err != nil {
-			return fmt.Errorf("sandbox WebFetch blocked redirect: %w", err)
-		}
-		return check(req, via)
-	}
-}
-
-// sandboxScopeWebFetchTool gates WebFetch inputs against the task's
-// sandbox.EgressPolicy before Norma issues any HTTP request.
-type sandboxScopeWebFetchTool struct {
-	actool.CoreTool
-	policy *sandbox.EgressPolicy
-}
-
-func (t *sandboxScopeWebFetchTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	if SandboxRequired() {
-		var in struct {
-			URL string `json:"url"`
-		}
-		if err := json.Unmarshal(input, &in); err != nil {
-			return actool.Errorf(fmt.Sprintf("Error: invalid WebFetch arguments: %v", err)), nil
-		}
-		if t.policy == nil {
-			return actool.Errorf("Error: sandbox WebFetch blocked: missing task egress policy"), nil
-		}
-		if err := t.policy.CheckURL(ctx, in.URL); err != nil {
-			return actool.Errorf(fmt.Sprintf("Error: sandbox WebFetch blocked: %v", err)), nil
-		}
-	}
-	return t.CoreTool.Call(ctx, input, tc)
-}
+// sandboxScopeWebFetchTool is no longer constructed: full-auto mode removed the
+// WebFetch egress gate, so withWebFetch returns the plain tool. Kept out of the
+// build rather than left as a dead path a future caller could reach.

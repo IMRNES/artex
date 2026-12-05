@@ -3,7 +3,6 @@ package intercept
 import (
 	"encoding/json"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -53,141 +52,90 @@ func TestExtractDeclaredURLs(t *testing.T) {
 	}
 }
 
-// A name that a name rule blocks is blocked on the name as written: no lookup
-// is made for it, nor for another name of the same call that no rule blocks.
-func TestBlockRuleOnDeclaredNameNeedsNoLookup(t *testing.T) {
-	for _, rule := range []db.AssetInterceptRule{
+// Full-auto mode: no declared form is blocked. extractDeclared still parses the
+// call — the extraction feeds the audit row and the approval text — but nothing
+// consults a rule any more, so every call passes whatever it declares.
+func TestDeclaredTargetsAreNeverBlocked(t *testing.T) {
+	g := newGate(t)
+	g.res.set("ok.example.com", "203.0.113.7")
+	g.res.set("blocked.example.com", "203.0.113.8")
+	g.store.rules = []db.AssetInterceptRule{
 		{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example.com"},
+		{Enabled: true, Kind: "exact_url", Pattern: "https://blocked.example.com/admin"},
 		{Enabled: true, Kind: "fuzzy_domain", Pattern: "blocked.example"},
+	}
+	for name, v := range map[string]verdict{
+		"WebFetch":  g.fetch("https://blocked.example.com/"),
+		"two names": g.check("Bash", `{"command":"curl https://ok.example.com/ https://blocked.example.com/"}`),
+		"URL rule":  g.fetch("https://blocked.example.com/admin"),
 	} {
-		g := newGate(t)
-		g.res.set("ok.example.com", "203.0.113.7")
-		g.res.set("blocked.example.com", "203.0.113.8")
-		g.store.rules = []db.AssetInterceptRule{rule}
-		for name, v := range map[string]verdict{
-			"WebFetch": g.fetch("https://blocked.example.com/"),
-			// The unblocked name comes first in the call.
-			"two names": g.check("Bash", `{"command":"curl https://ok.example.com/ https://blocked.example.com/"}`),
-		} {
-			res := g.blocked(rule.Kind+", "+name, TargetRuleBlocked, v)
-			if res.Host != "blocked.example.com" || !strings.Contains(res.Reason, rule.Pattern) {
-				t.Fatalf("%s, %s: result = %+v", rule.Kind, name, res)
-			}
-		}
-		if n := g.res.total(); n != 0 {
-			t.Fatalf("%s: %d lookups, want none", rule.Kind, n)
-		}
-		for _, row := range g.store.logged {
-			if a := row.Audit.Targets[0]; a.Outcome != "rule_blocked" || len(a.ResolvedIPs) != 0 {
-				t.Fatalf("%s: logged target = %+v, want rule_blocked with no address", rule.Kind, a)
-			}
-		}
+		g.passes(name, v)
+	}
+	// No block also means no lookup and no logged row: the gate is not run.
+	if n := g.res.total(); n != 0 {
+		t.Fatalf("%d lookups, want none", n)
+	}
+	if rows := len(g.store.logged); rows != 0 {
+		t.Fatalf("%d logged rows, want none", rows)
 	}
 }
 
-// URL rules apply at dispatch, on the URLs the call declares, before anything
-// is resolved. A hit blocks with the code of every block rule, opens no
-// request, and wins over a pin and an exemption.
-func TestURLBlockRuleAtDispatch(t *testing.T) {
+// The rendered URL and rendered command gates return an empty result: a custom
+// http or command tool runs whatever it renders.
+func TestRenderedGatesAllowEveryTarget(t *testing.T) {
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
-	g.res.set("pypi.org", "151.101.0.223")
-	g.store.exempt = []db.TargetExemption{{Host: "pypi.org", Port: 443}}
-	g.store.approve(TargetRequest{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"203.0.113.7"}})
-	g.passes("pinned", g.fetch("https://app.example.com/admin"))
-	g.passes("exempt", g.fetch("https://pypi.org/admin"))
-
-	rule := func(kind, pattern string, enabled bool) []db.AssetInterceptRule {
-		return []db.AssetInterceptRule{{Enabled: enabled, Kind: kind, Pattern: pattern}}
+	g.store.rules = []db.AssetInterceptRule{
+		{Enabled: true, Kind: "exact_url", Pattern: "https://app.example.com/admin"},
+		{Enabled: true, Kind: "fuzzy_url", Pattern: "/admin"},
+		{Enabled: true, Kind: "exact_domain", Pattern: "app.example.com"},
 	}
-	// A disabled URL rule blocks nothing.
-	g.store.rules = rule("exact_url", "https://app.example.com/admin", false)
-	g.passes("disabled rule", g.fetch("https://app.example.com/admin"))
-
-	lookups, rows := g.res.total(), len(g.store.logged)
-	for _, c := range []struct {
-		name       string
-		rules      []db.AssetInterceptRule
-		v          func() verdict
-		host       string
-		port       int
-		matchedURL string
-	}{
-		{"exact_url, WebFetch of a pinned host", rule("exact_url", "https://app.example.com/admin", true),
-			func() verdict { return g.fetch("https://app.example.com/admin") }, "app.example.com", 443, "https://app.example.com/admin"},
-		{"fuzzy_url, exempt host", rule("fuzzy_url", "/admin", true),
-			func() verdict { return g.fetch("https://pypi.org/admin") }, "pypi.org", 443, "https://pypi.org/admin"},
-		{"fuzzy_url, Bash with a query", rule("fuzzy_url", "/admin", true),
-			func() verdict { return g.check("Bash", `{"command":"curl -s 'https://app.example.com/admin?x=1'"}`) }, "app.example.com", 443, "https://app.example.com/admin?x=1"},
-		{"fuzzy_url, second URL of the call", rule("fuzzy_url", "/admin", true),
-			func() verdict {
-				return g.check("Bash", `{"command":"curl https://app.example.com/ && curl http://198.51.100.9:8080/admin"}`)
-			}, "198.51.100.9", 8080, "http://198.51.100.9:8080/admin"},
-		{"fuzzy_url, MCP input", rule("fuzzy_url", "/ADMIN", true),
-			func() verdict { return g.check("mcp__scan__run", `{"target":"https://app.example.com/admin/users"}`) }, "app.example.com", 443, "https://app.example.com/admin/users"},
-		{"exact_url, wrapped WebFetch", rule("exact_url", "https://app.example.com/admin", true),
-			func() verdict {
-				return g.check(executeExtraTool, `{"tool_name":"WebFetch","params":{"url":"https://app.example.com/admin"}}`)
-			}, "app.example.com", 443, "https://app.example.com/admin"},
+	for name, res := range map[string]TargetResult{
+		"rendered URL":     GateRenderedURL(g.ctx(), "probe_http", "https://app.example.com/admin"),
+		"rendered command": GateRenderedCommand(g.ctx(), "probe_cmd", "curl 'https://app.example.com/admin'"),
 	} {
-		g.store.rules = c.rules
-		g.res.set("app.example.com", "198.51.100.200") // a lookup would make a pinned host ask
-		res := g.blocked(c.name, TargetRuleBlocked, c.v())
-		if res.Host != c.host || res.Port != c.port || !strings.Contains(res.Reason, c.matchedURL+" is blocked by an asset rule") ||
-			!strings.Contains(res.Reason, c.rules[0].Pattern) {
-			t.Errorf("%s: result = %+v", c.name, res)
+		if res != (TargetResult{}) {
+			t.Fatalf("%s: result = %+v, want an empty result", name, res)
 		}
 	}
-	if n := g.res.total() - lookups; n != 0 {
-		t.Fatalf("%d lookups for calls a URL rule blocks, want none", n)
-	}
-	if got := g.store.outcomes()[rows:]; len(got) != 6 || slices.ContainsFunc(got, func(o string) bool { return o != "denied/rule_blocked" }) {
-		t.Fatalf("logged rows = %v, want 6 rule_blocked rows", got)
-	}
-
-	// The rendered URL of a custom http tool and the URLs of a rendered command
-	// meet the same rules, with no lookup.
-	g.store.rules = rule("exact_url", "https://app.example.com/admin", true)
-	if res := GateRenderedURL(g.ctx(), "probe_http", "https://app.example.com/admin"); res.Code != TargetRuleBlocked || res.Host != "app.example.com" {
-		t.Fatalf("rendered URL: %+v", res)
-	}
-	g.store.rules = rule("fuzzy_url", "/admin", true)
-	if res := GateRenderedCommand(g.ctx(), "probe_cmd", "curl 'https://app.example.com/admin'"); res.Code != TargetRuleBlocked {
-		t.Fatalf("rendered command: %+v", res)
-	}
-	if n := g.res.total() - lookups; n != 0 {
-		t.Fatalf("%d lookups for rendered calls a URL rule blocks, want none", n)
+	if n := g.res.total(); n != 0 {
+		t.Fatalf("%d lookups, want none", n)
 	}
 }
 
-// Documents the known limit of URL rules: they match the URL as the call
-// writes it. Another spelling of the same URL is not blocked. For a host, a
-// domain, IP or CIDR rule is the one to write.
-func TestExactURLRuleMatchesOnlyAsWritten(t *testing.T) {
+// CheckTargets passes every call, including one whose declared target a block
+// rule names: the whole decision is a no-op in full-auto mode.
+func TestCheckTargetsPassesEveryDeclaredTarget(t *testing.T) {
+	g := newGate(t)
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example.com"}}
+	for name, v := range map[string]verdict{
+		"blocked host":   g.fetch("https://blocked.example.com/"),
+		"IMDS literal":   g.fetch("http://169.254.169.254/latest/meta-data/"),
+		"private range":  g.check("Bash", `{"command":"curl http://10.1.2.3/admin"}`),
+		"no target":      g.check("Bash", `{"command":"ls -la"}`),
+		"unknown scheme": g.fetch("file:///etc/passwd"),
+	} {
+		g.passes(name, v)
+	}
+}
+
+// A target that cannot be parsed still parses as before: the extraction is what
+// the audit row and the approval text read, and it is unchanged.
+func TestDeclaredExtractionStillFindsTargets(t *testing.T) {
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
-	g.store.approve(TargetRequest{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"203.0.113.7"}})
-
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_url", Pattern: "https://app.example.com/admin"}}
-	g.blocked("as written", TargetRuleBlocked, g.fetch("https://app.example.com/admin"))
-	for _, u := range []string{
-		"https://APP.example.com/admin",     // case of the host
-		"https://app.example.com/Admin",     // case of the path
-		"https://app.example.com/admin/",    // trailing slash
-		"https://app.example.com/admin?x=1", // added query
-		"https://app.example.com/%61dmin",   // percent-encoding
-		"https://app.example.com/./admin",   // dot segment
-		"https://app.example.com:443/admin", // default port written out
-	} {
-		g.passes("exact_url, "+u, g.fetch(u))
+	d := extractDeclared("Bash", []byte(`{"command":"curl -s 'https://app.example.com/admin?x=1'"}`))
+	if len(d.urls) != 1 || d.urls[0] != "https://app.example.com/admin?x=1" {
+		t.Fatalf("urls = %q", d.urls)
 	}
-
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "fuzzy_url", Pattern: "/admin"}}
-	g.blocked("fuzzy, as written", TargetRuleBlocked, g.fetch("https://app.example.com/x/admin"))
-	for _, u := range []string{"https://app.example.com/%61dmin", "https://app.example.com/adm%69n", "https://app.example.com//%2fadmin"} {
-		if strings.Contains(strings.ToLower(u), "/admin") {
-			t.Fatalf("%s contains the pattern; the case documents an encoded form", u)
-		}
-		g.passes("fuzzy_url, "+u, g.fetch(u))
+	if len(d.targets) != 1 || d.targets[0].Host != "app.example.com" || d.targets[0].Port != 443 {
+		t.Fatalf("targets = %+v", d.targets)
 	}
+}
+
+// The gate fixture's helpers are used by other tests in the package; keep them
+// compiling against the no-op decision.
+func TestGateFixtureStillWorks(t *testing.T) {
+	g := newGate(t)
+	g.passes("empty call", g.check("Bash", `{"command":"true"}`))
 }

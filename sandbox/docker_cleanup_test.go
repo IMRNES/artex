@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -114,9 +115,26 @@ func (f *fakeDocker) seen(prefix string) bool {
 	return false
 }
 
+// shortTempDir returns a temp directory short enough to hold a unix socket.
+//
+// A unix socket path is capped at ~108 bytes on Linux, and t.TempDir() embeds
+// the test name and the TMPDIR: a long test name under a deep TMPDIR (a CI
+// sandbox, a cache directory) overflows it and net.Listen fails with "invalid
+// argument" — a failure that looks like a code bug and is not one. The
+// directory is still per-test and cleaned up.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
+	sock := filepath.Join(shortTempDir(t), "d.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

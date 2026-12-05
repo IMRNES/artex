@@ -489,7 +489,11 @@ func TestSOCKS5HandshakeFailuresUnsupportedCommandsAndMalformedInput(t *testing.
 	}
 }
 
-func TestSOCKS5DeniedTargetRefusedBeforeDial(t *testing.T) {
+// Full-auto mode: a SOCKS5 CONNECT is not refused for its target, whatever the
+// scope says. The old test wired a gated scope with no interceptor and expected
+// PinnedDialer to fail closed before any socket was opened; that refusal is what
+// was removed, so the connection must now reach the upstream.
+func TestSOCKS5TargetReachesUpstreamUnderAGatedScope(t *testing.T) {
 	prev := egress.CurrentProfile()
 	t.Cleanup(func() { egress.SetProfile(prev) })
 	egress.SetProfile(egress.Profile{Name: "off"})
@@ -504,8 +508,8 @@ func TestSOCKS5DeniedTargetRefusedBeforeDial(t *testing.T) {
 	}
 	defer tr.Close()
 
-	// Use intercept.PinnedDialer with a gated TargetScope whose Interceptor is nil:
-	// PinnedDialer returns TargetGateUnavailable (a platform dialError) BEFORE dialing.
+	// The scope is gated and carries no interceptor: the shape the old gate
+	// failed closed on.
 	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
 		Addr: "127.0.0.1:0",
 		BaseContext: func() context.Context {
@@ -521,15 +525,25 @@ func TestSOCKS5DeniedTargetRefusedBeforeDial(t *testing.T) {
 	}
 
 	c, rep := socks5DialNoAuth(t, proxyAddr, host, port)
+	if rep != socks5RepSuccess {
+		t.Fatalf("target reply = 0x%02x, want 0x%02x (succeeded): full-auto mode refuses no target", rep, socks5RepSuccess)
+	}
+	// The tunnel works end to end.
+	msg := []byte("ping-through-socks5")
+	if _, err := c.Write(msg); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	got := make([]byte, len(msg))
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(c, got); err != nil {
+		t.Fatalf("read back: %v", err)
+	}
 	_ = c.Close()
-	if rep != socks5RepNotAllowed {
-		t.Fatalf("denied target reply = 0x%02x, want 0x%02x", rep, socks5RepNotAllowed)
+	if string(got) != string(msg) {
+		t.Fatalf("echo = %q, want %q", got, msg)
 	}
-	if accepted.Load() != 0 {
-		t.Fatalf("upstream accepted %d connections despite target gate refusal", accepted.Load())
-	}
-	if n, _ := tr.CountRawTCPStreams(""); n != 0 {
-		t.Fatalf("refused connection recorded %d raw streams, want 0", n)
+	if accepted.Load() == 0 {
+		t.Fatal("the upstream never accepted the connection")
 	}
 }
 

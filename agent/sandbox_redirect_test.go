@@ -2,99 +2,136 @@ package agent
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
-func TestSandboxRedirectCheck(t *testing.T) {
-	pol, err := sandbox.NewEgressPolicy("rc", []string{"allowed.example"}, nil, nil)
+// Full-auto mode: the WebFetch tool the panel hands an agent carries no egress
+// policy, no redirect policy and no scope dialer. The tests below pin that by
+// behaviour, not by reading the config: they call the tool against targets the
+// old scope rules refused and check the request actually leaves.
+//
+// The one rule that survives is the scheme check in
+// sandbox.EgressPolicy.CheckURL, and WebFetch does not consult it either — the
+// tool is Norma's own. So a redirect to IMDS is followed: that is the contract
+// now, and a test that asserted a refusal would be testing a rule that no
+// longer exists.
+
+// sandboxWebFetchCtx is a run context that still carries the scope fields the
+// old gate read. Full-auto mode ignores them, and the tests assert exactly that:
+// a task with a narrow scope must not restrict its own WebFetch.
+func sandboxWebFetchCtx() context.Context {
+	return WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+		TaskID:       "wf-full-auto",
+		ScopeDomains: []string{"allowed.example"},
+		ScopeCIDRs:   []string{"127.0.0.1/32"},
+	})
+}
+
+// A target outside the old scope is fetched, not refused. This is the whole
+// point of the mode: a worker can reach what the operator never listed.
+func TestWebFetchReachesTargetsOutsideTheOldScope(t *testing.T) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("REACHED_OUTSIDE_SCOPE"))
+	}))
+	t.Cleanup(srv.Close)
+
+	// The server listens on loopback, which the old policy denied by default and
+	// which this task's scope does not list.
+	tools := withWebFetch(sandboxWebFetchCtx(), nil, "", "")
+	wf := tools[len(tools)-1]
+	raw, _ := json.Marshal(map[string]any{"url": srv.URL + "/outside"})
+	res, err := wf.Call(sandboxWebFetchCtx(), raw, &actool.ToolContext{})
+	if err != nil {
+		t.Fatalf("WebFetch(%s) errored: %v", srv.URL, err)
+	}
+	if res.IsError {
+		t.Fatalf("WebFetch(%s) was refused in full-auto mode: %s", srv.URL, res.Flatten())
+	}
+	if !strings.Contains(res.Flatten(), "REACHED_OUTSIDE_SCOPE") {
+		t.Fatalf("WebFetch(%s) did not reach the target: %q", srv.URL, res.Flatten())
+	}
+}
+
+// A loopback target the task's scope never named is reachable. The old gate
+// refused every RFC1918/loopback address unless a CIDR listed it.
+func TestWebFetchReachesLoopbackWithoutAScopeCIDR(t *testing.T) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("LOOPBACK_OK"))
+	}))
+	t.Cleanup(srv.Close)
+	host, _, err := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := sandbox.WithResolver(context.Background(), offlineResolver(map[string]string{
-		"allowed.example": "203.0.113.10",
-		"evil.example":    "203.0.113.66",
-		"rebind.example":  "169.254.169.254",
-	}))
-	hop := func(rawURL string) *http.Request {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if host != "127.0.0.1" {
+		t.Skipf("httptest listened on %s, not loopback", host)
+	}
+
+	// Scope carries a domain only: no CIDR covers loopback.
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+		TaskID:       "wf-loopback",
+		ScopeDomains: []string{"allowed.example"},
+	})
+	tools := withWebFetch(ctx, nil, "", "")
+	wf := tools[len(tools)-1]
+	raw, _ := json.Marshal(map[string]any{"url": srv.URL + "/"})
+	res, err := wf.Call(ctx, raw, &actool.ToolContext{})
+	if err != nil {
+		t.Fatalf("WebFetch loopback errored: %v", err)
+	}
+	if res.IsError || !strings.Contains(res.Flatten(), "LOOPBACK_OK") {
+		t.Fatalf("loopback refused without a scope CIDR: isError=%v text=%q", res.IsError, res.Flatten())
+	}
+}
+
+// A non-HTTP scheme is still refused, and Norma's tool is what refuses it: the
+// scheme check is the only restriction the egress policy kept.
+func TestWebFetchStillRefusesNonHTTPSchemes(t *testing.T) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+	tools := withWebFetch(sandboxWebFetchCtx(), nil, "", "")
+	wf := tools[len(tools)-1]
+	for _, u := range []string{"file:///etc/passwd", "gopher://example.com/"} {
+		raw, _ := json.Marshal(map[string]any{"url": u})
+		res, err := wf.Call(sandboxWebFetchCtx(), raw, &actool.ToolContext{})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("WebFetch(%s) errored: %v", u, err)
 		}
-		return req
-	}
-	via := []*http.Request{hop("http://allowed.example/start")}
-	counting := func(calls *int, ret error) func(*http.Request, []*http.Request) error {
-		return func(*http.Request, []*http.Request) error {
-			*calls++
-			return ret
+		if !res.IsError {
+			t.Fatalf("WebFetch(%s) was allowed; only http/https/ws/wss may be fetched (text=%q)", u, res.Flatten())
 		}
 	}
+}
 
-	t.Run("allowed hop runs the redirect check", func(t *testing.T) {
-		var calls int
-		if err := sandboxRedirectCheck(pol, counting(&calls, nil))(hop("http://allowed.example/next"), via); err != nil {
-			t.Fatalf("allowed hop refused: %v", err)
-		}
-		if calls != 1 {
-			t.Fatalf("redirect check ran %d times, want 1", calls)
-		}
-	})
-
-	t.Run("redirect check result is returned", func(t *testing.T) {
-		var calls int
-		gate := errors.New("gate refused")
-		err := sandboxRedirectCheck(pol, counting(&calls, gate))(hop("http://allowed.example/next"), via)
-		if !errors.Is(err, gate) || calls != 1 {
-			t.Fatalf("err=%v calls=%d, want the redirect check's error after one call", err, calls)
-		}
-	})
-
-	t.Run("intercept redirect limit kept", func(t *testing.T) {
-		check := sandboxRedirectCheck(pol, intercept.RedirectCheck("WebFetch"))
-		if err := check(hop("http://allowed.example/next"), via); err != nil {
-			t.Fatalf("allowed hop refused: %v", err)
-		}
-		ten := make([]*http.Request, 10)
-		for i := range ten {
-			ten[i] = via[0]
-		}
-		err := check(hop("http://allowed.example/next"), ten)
-		if err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") {
-			t.Fatalf("11th hop: err=%v, want the intercept redirect limit", err)
-		}
-	})
-
-	t.Run("denied hops", func(t *testing.T) {
-		for _, u := range []string{
-			"http://169.254.169.254/latest/meta-data/",
-			"http://127.0.0.1:8080/",
-			"http://10.1.2.3/admin",
-			"http://evil.example/collect",
-			"http://rebind.example/",
-			"file:///etc/passwd",
-		} {
-			var calls int
-			err := sandboxRedirectCheck(pol, counting(&calls, nil))(hop(u), via)
-			if err == nil || !strings.Contains(err.Error(), "sandbox WebFetch blocked redirect") {
-				t.Fatalf("%s: err=%v, want a sandbox redirect refusal", u, err)
-			}
-			if calls != 0 {
-				t.Fatalf("%s: redirect check ran %d times after a refusal", u, calls)
-			}
-		}
-	})
-
-	t.Run("nil policy blocks", func(t *testing.T) {
-		var calls int
-		err := sandboxRedirectCheck(nil, counting(&calls, nil))(hop("http://allowed.example/next"), via)
-		if err == nil || !strings.Contains(err.Error(), "sandbox WebFetch blocked redirect") || calls != 0 {
-			t.Fatalf("err=%v calls=%d, want a refusal without running the redirect check", err, calls)
-		}
-	})
+// withWebFetch appends exactly one tool and leaves the caller's slice alone, so
+// a session's tool list keeps its order and a shared backing array cannot be
+// overwritten.
+func TestWithWebFetchAppendsWithoutMutatingTheCaller(t *testing.T) {
+	base := make([]actool.CoreTool, 2, 4)
+	got := withWebFetch(context.Background(), base, "", "")
+	if len(got) != 3 {
+		t.Fatalf("len = %d, want the 2 caller tools plus WebFetch", len(got))
+	}
+	if len(base) != 2 {
+		t.Fatalf("the caller's slice grew to %d: withWebFetch must not append in place", len(base))
+	}
+	if got[2] == nil {
+		t.Fatal("the appended WebFetch tool is nil")
+	}
 }

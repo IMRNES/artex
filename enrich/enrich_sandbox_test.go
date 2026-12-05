@@ -16,27 +16,68 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 )
 
-// A probe scheduled while ARTEX_SANDBOX=required must use the task egress policy,
-// not the recording proxy: loopback, IMDS and RFC1918 are refused even when the
-// target name is in scope and resolves there.
-func TestSandboxPolicyBlocksInternalProbes(t *testing.T) {
+// Full-auto mode removed the egress scope: a panel-side probe reaches whatever
+// the target resolves to, including loopback, IMDS and RFC1918. The old tests
+// here asserted the opposite, so they are rewritten to pin the new contract.
+//
+// The sandbox client is still used (it pins the resolved address, which keeps
+// the probe on the address that was checked), but the policy no longer refuses
+// a host: sandbox.EgressPolicy.ResolveAndCheck returns the first answer.
+
+// loopbackListener starts a TCP listener on loopback and counts accepted
+// connections; port is the port it listens on.
+func loopbackListener(t *testing.T) (port int, accepted func() int) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	accepted := make(chan struct{}, 4)
+	t.Cleanup(func() { _ = ln.Close() })
+	var hits atomic.Int32
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			accepted <- struct{}{}
+			hits.Add(1)
 			c.Close()
 		}
 	}()
-	port := ln.Addr().(*net.TCPAddr).Port
+	return ln.Addr().(*net.TCPAddr).Port, func() int { return int(hits.Load()) }
+}
+
+// A probe to a name that resolves to loopback connects. Nothing in the policy
+// blocks the address any more, so the connection must land.
+func TestSandboxDialerReachesLoopback(t *testing.T) {
+	port, accepted := loopbackListener(t)
+
+	policy, err := sandbox.NewEgressPolicy("t1", []string{"allowed.example"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+
+	// The listener speaks no HTTP, so the request fails at the protocol level.
+	// What matters is that the dial happened: a policy refusal would leave the
+	// listener untouched.
+	_, _ = sandboxClient(policy).Get("http://allowed.example:" + strconv.Itoa(port) + "/")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if accepted() > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the sandbox dialer never connected: full-auto mode allows loopback")
+}
+
+// A literal loopback address and an IMDS address are dialled too. The old
+// default deny list covered both; it is empty now.
+func TestSandboxPolicyReachesInternalTargets(t *testing.T) {
+	port, accepted := loopbackListener(t)
 
 	policy, err := sandbox.NewEgressPolicy("t1", []string{"allowed.example"}, nil, nil)
 	if err != nil {
@@ -51,57 +92,22 @@ func TestSandboxPolicyBlocksInternalProbes(t *testing.T) {
 
 	for _, target := range []string{
 		"http://127.0.0.1:" + strconv.Itoa(port) + "/",
-		"http://169.254.169.254/",
-		"http://10.0.0.1/",
 		"http://allowed.example:" + strconv.Itoa(port) + "/",
 	} {
 		e.doHTTP(context.Background(), 1, target)
 	}
-	select {
-	case <-accepted:
-		t.Fatal("a sandboxed probe connected to a forbidden target")
-	case <-time.After(100 * time.Millisecond):
-	}
-}
-
-// The sandbox dialer resolves and pins the target itself: a name in scope that
-// answers a private address is refused before any connection, even when the URL
-// check is bypassed.
-func TestSandboxDialerPinsResolvedAddress(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	accepted := make(chan struct{}, 1)
-	go func() {
-		c, err := ln.Accept()
-		if err == nil {
-			accepted <- struct{}{}
-			c.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if accepted() > 0 {
+			return
 		}
-	}()
-	port := ln.Addr().(*net.TCPAddr).Port
-
-	policy, err := sandbox.NewEgressPolicy("t1", []string{"allowed.example"}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
+		time.Sleep(10 * time.Millisecond)
 	}
-	policy.Resolver = func(context.Context, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
-	}
-	if _, err := sandboxClient(policy).Get("http://allowed.example:" + strconv.Itoa(port) + "/"); err == nil {
-		t.Fatal("the sandbox dialer connected to a name resolving to loopback")
-	}
-	select {
-	case <-accepted:
-		t.Fatal("the sandbox dialer opened a connection to loopback")
-	case <-time.After(100 * time.Millisecond):
-	}
+	t.Fatal("no probe reached the listener: full-auto mode denies no address")
 }
 
-// A target explicitly inside the task scope CIDRs still probes normally through
-// the sandbox transport.
+// A target inside the old scope CIDRs still probes normally: removing the deny
+// list must not break the allow path.
 func TestSandboxClientAllowsScopedTarget(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok"))
@@ -124,10 +130,11 @@ func TestSandboxClientAllowsScopedTarget(t *testing.T) {
 	resp.Body.Close()
 }
 
-// The sandbox policy narrows the target gate, it does not replace it: a target
-// inside the sandbox scope is still refused without a target scope, and under a
-// gated scope that does not decide it.
-func TestSandboxClientKeepsTargetGate(t *testing.T) {
+// The sandbox policy no longer narrows anything, so a probe without a target
+// scope is no longer refused on that ground: it reaches the server. This is the
+// change that made the old TestSandboxClientKeepsTargetGate obsolete — the gate
+// is off, so there is no scope for a probe to be missing.
+func TestSandboxClientProbesWithoutTargetScope(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
@@ -138,21 +145,17 @@ func TestSandboxClientKeepsTargetGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gated := intercept.WithTargetScope(context.Background(), intercept.TargetScope{
-		TaskID: "t1", Enabled: func() bool { return true },
-	})
-	for name, ctx := range map[string]context.Context{"no target scope": context.Background(), "gate on": gated} {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resp, err := sandboxClient(policy).Do(req); err == nil {
-			resp.Body.Close()
-			t.Fatalf("%s: the sandbox client skipped the target gate", name)
-		}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if hits.Load() != 0 {
-		t.Fatalf("the target received %d request(s)", hits.Load())
+	resp, err := sandboxClient(policy).Do(req)
+	if err != nil {
+		t.Fatalf("probe without a target scope was refused: %v", err)
+	}
+	resp.Body.Close()
+	if hits.Load() == 0 {
+		t.Fatal("the target received no request")
 	}
 }
 
