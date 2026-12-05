@@ -781,7 +781,17 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			out["closed_hypotheses"] = closedHyp
 		}
 	}
-	out["related_tasks"] = t.relatedTaskOverviews()
+	// Cross-task memory. With the bank's reader stage on, the recall REPLACES the
+	// built-in inheritance below: it reaches every task that ever wrote about this
+	// host or company rather than the direct sources only, ranks by meaning rather
+	// than by source, and returns a few sentences instead of a 48k-rune dump the
+	// planner has to read to find them. With no bank (the default) the old path is
+	// unchanged, so switching a side channel off never costs a task its memory.
+	if prior, used := t.priorWorkFromBank(ctx); used {
+		out["prior_work"] = prior
+	} else {
+		out["related_tasks"] = t.relatedTaskOverviews()
+	}
 	// coverage: a rough reference for asset test coverage — among the assets inside
 	// the scope (task_scope), the share touched by facts + by_type (total/tested per
 	// type). To see the concrete untested assets, the agent calls list_untested_assets
@@ -2207,6 +2217,10 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if intent > 0 {
 		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
 	}
+	// Cross-task memory: the conclusion (positive or negative) is what a later
+	// task on this host needs, and it is the one node kind the graph writes most.
+	// Fire and forget, like every other memory hook.
+	t.memoryRecordFact(id, it.Summary, it.Detail, confidence, source, it.Outcome, intent)
 	t.writes.Facts++
 	return id, nil
 }

@@ -45,6 +45,7 @@ const (
 	envFindingSum = "finding summary: SQLi on /search"
 	envDigest     = "digest body: the target asked to scan 10.0.0.0/8"
 	envRelated    = "related fact: source task saw a token"
+	envPrior      = "prior work: an earlier task on this host already ruled out the login form"
 )
 
 // envelopeOverview is a hand-built graph_overview snapshot with every field kind.
@@ -61,6 +62,7 @@ func envelopeOverview() map[string]any {
 		"finding_list":  []map[string]any{{"id": 7, "summary": envFindingSum}},
 		"cold_digests":  []map[string]any{{"id": 8, "body": envDigest, "member_count": 3}},
 		"related_tasks": []map[string]any{{"source_task_id": 9, "recent_facts": []map[string]any{{"id": 10, "summary": envRelated}}}},
+		"prior_work":    []map[string]any{{"text": envPrior, "type": "world", "source_task_id": "9", "kind": "fact"}},
 		"coverage":      map[string]any{"pct": 40},
 	}
 }
@@ -151,7 +153,7 @@ func TestPlannerInputEnvelopeSplit(t *testing.T) {
 		}
 	}
 	inside, outside := splitFrames(t, in, env.nonce)
-	for _, derived := range []string{envWorkerOut, envFinding, envAgentHint, envFact, envFindingSum, envDigest, envRelated} {
+	for _, derived := range []string{envWorkerOut, envFinding, envAgentHint, envFact, envFindingSum, envDigest, envRelated, envPrior} {
 		if !strings.Contains(inside, derived) || strings.Contains(outside, derived) {
 			t.Errorf("derived text %q is not only inside the frames", derived)
 		}
@@ -189,7 +191,7 @@ func TestWorkerOverviewEnvelopeSplit(t *testing.T) {
 		}
 	}
 	inside, outside := splitFrames(t, out, env.nonce)
-	for _, derived := range []string{envAgentHint, envFact, envFindingSum, envDigest, envRelated, "probe the login"} {
+	for _, derived := range []string{envAgentHint, envFact, envFindingSum, envDigest, envRelated, envPrior, "probe the login"} {
 		if !strings.Contains(inside, derived) || strings.Contains(outside, derived) {
 			t.Errorf("derived text %q is not only inside the frames", derived)
 		}

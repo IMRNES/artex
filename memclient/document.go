@@ -109,18 +109,29 @@ type Manifest struct {
 
 // BuildDocument assembles a document from one fact per record: it chunks the
 // original text, assigns each fact the chunk it came from, and validates.
+//
+// The importer types both `tags` and `facts[].tags` as a required array: a nil
+// slice marshals to null and the whole archive is rejected with
+// "Input should be a valid array". A document built here therefore always
+// carries at least the app tag, so a caller cannot ship a payload the server
+// refuses for a reason that has nothing to do with its content.
 func BuildDocument(id, originalText, context string, facts []Fact) (Document, error) {
 	chunks := SplitChunks(originalText, FactMaxChars)
+	tags := []string{"app:artex"}
 	d := Document{
 		ID:           id,
 		OriginalText: originalText,
 		RetainParams: RetainParams{Context: context, ResolveEntities: true, ObservationScopes: [][]string{{"app:artex"}}},
+		Tags:         tags,
 		Chunks:       chunks,
 		Facts:        facts,
 	}
 	for i := range d.Facts {
 		if d.Facts[i].ChunkIndex < 0 || d.Facts[i].ChunkIndex >= len(chunks) {
 			d.Facts[i].ChunkIndex = 0
+		}
+		if d.Facts[i].Tags == nil {
+			d.Facts[i].Tags = tags
 		}
 		if d.Facts[i].ObservationScopes == nil {
 			d.Facts[i].ObservationScopes = [][]string{{"app:artex"}}
@@ -138,6 +149,9 @@ func BuildDocument(id, originalText, context string, facts []Fact) (Document, er
 func (d Document) Validate() error {
 	if strings.TrimSpace(d.ID) == "" {
 		return fmt.Errorf("document id is required")
+	}
+	if len(d.Tags) == 0 {
+		return fmt.Errorf("document %s has no tags: the importer types tags as a required array and rejects a null", d.ID)
 	}
 	if len(d.Facts) == 0 {
 		return fmt.Errorf("document %s has no facts: the import would succeed and recall would never return it", d.ID)

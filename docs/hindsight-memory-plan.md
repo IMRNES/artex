@@ -1,8 +1,9 @@
 # Memori ARTEX dan rencana pindah ke Hindsight (bank tanpa LLM)
 
 Status: riset terverifikasi + **sudah diimplementasikan**. Fase 0 lulus pada
-bank probe, fase 1 (penulis) dan fase 2 (pembaca) ada di kode; fase 3 sengaja
-belum dijalankan (menunggu metrik, §10). Lihat §8.1 untuk peta kode.
+bank probe, fase 1 (penulis) dan fase 2 (pembaca) ada di kode, **fase 3
+dijalankan**: `relatedTaskOverviews` digantikan bank saat pembaca aktif (§8.2).
+Lihat §8.1 untuk peta kode.
 Tanggal: 5 Desember 2026. Instance uji: `http://100.79.111.61:8890` (orangevps),
 Hindsight API **1.3.1**.
 
@@ -538,9 +539,15 @@ floor 0.30 -> 0 hasil
 Query tak berhubungan dengan `min_scores: {"reranker": 0.45}` → **0 hasil**.
 Jadi abstain bekerja: bukan mengurutkan sampah, tapi benar-benar kosong.
 
-**Rekomendasi: `min_scores: {"reranker": 0.45}`.** Di bawah 0.4 hasil sampah
-mulai lolos; di atas 0.5 hasil sah mulai hilang. Kalibrasi ulang setelah bank
-berisi data nyata — ambang ini bergantung pada distribusi dokumen.
+**Rekomendasi: `min_scores: {"reranker": 0.05}`.** Sweep di §5.3 hanya mengukur
+satu jenis dokumen (finding), yaitu satu-satunya jenis yang skornya tinggi. Diuji
+ulang pada korpus enam jenis milik penulis ARTEX sendiri (finding, lesson, hint,
+intent, digest, action), query yang seharusnya mengembalikan intent/digest/action
+untuk host yang sama memberi skor 0.09 / 0.10 / 0.29 sementara finding 0.92:
+ambang 0.45 menjawab 4 dari 7 query realistis, ambang 0.05 menjawab 7 dari 7
+dengan satu noise. Ambang tetap non-nol — pada 0.05 query ngawur tetap 0 hasil
+karena semua kandidat berskor 0.000 — karena ambang itulah yang membuat hasil
+kosong menjadi jawaban. Kalibrasi ulang setelah bank berisi data nyata.
 
 ### 5.4 Gaya teks menentukan skor (uji A/B, empat varian isi identik)
 
@@ -828,13 +835,43 @@ Aturan implementasi:
   otomatis; kosong adalah jawaban yang sah (abstain bekerja).
 - Jangan panggil `reflect`.
 
-### Fase 3 — matikan jalur lama (opsional, berbasis metrik)
+### Fase 3 — matikan jalur lama (sudah dijalankan)
 
-Pensiunkan `relatedTaskOverviews` (`agent/tools.go:933`) yang memotong budget dan
-membatasi satu level, **kalau** metrik membuktikan recall lebih baik.
+`relatedTaskOverviews` (`agent/tools.go`) sudah **digantikan** oleh bank, bukan
+dihapus: `graph_overview` mengisi `prior_work` dari recall bank ketika pembaca
+aktif, dan jatuh kembali ke `related_tasks` hanya ketika bank tidak terpasang
+atau pembaca dimatikan (§8.2). Dengan begitu mematikan side channel tidak pernah
+mencabut memori sebuah task.
 
 `graph_overview` tetap ada: itu state hidup, bukan memori. Jangan disentuh di
 fase 1–2.
+
+### 8.2 Fase 3: bagaimana bank menggantikan `relatedTaskOverviews`
+
+Berkas: `agent/memory_prior.go`, satu titik sambung di `graphOverviewData`.
+
+| aspek | jalur lama (`related_tasks`) | jalur baru (`prior_work`) |
+| --- | --- | --- |
+| jangkauan | hanya source task langsung, satu level | setiap task yang pernah menulis tentang host/company itu |
+| pemilihan | semua sumber, dipotong budget 48k rune | 10 entri teratas menurut makna, ambang reranker |
+| biaya prompt | besar dan tetap | `max_tokens` 1200 |
+| cakupan tag | n/a | `app:artex` + `host:<host>` dengan `tags_match=all_strict` |
+| saat bank mati | — | jatuh kembali ke `related_tasks` |
+
+Dua keputusan yang diuji langsung:
+
+- **Scope host, bukan company.** Semua task di produksi punya `company_id` NULL,
+  sehingga scope company merosot menjadi seluruh bank dan prompt terisi host yang
+  tidak berhubungan. Tanpa host, recall dilewati dan jalur lama yang dipakai.
+- **Cache 2 menit per task.** `graph_overview` dipanggil di awal setiap ronde
+  perencanaan; recall adalah round trip jaringan plus rerank. Cache dipangkas saat
+  run task berakhir (`ForgetTaskPriorWork`) agar id task yang dipakai ulang tidak
+  mewarisi jawaban basi.
+
+Hanya fakta yang ditulis ke bank, bukan setiap node: `record_fact` (termasuk
+konklusi negatif), finding, action, hint, intent terminal, digest, lesson.
+Node intent yang masih berjalan adalah state hidup dan sudah ada di
+`graph_overview`, jadi tidak diduplikasi ke bank.
 
 ### 8.1 Peta implementasi
 

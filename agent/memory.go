@@ -600,6 +600,47 @@ func (t *ToolSet) memoryRecordLesson(lessonID int64, cue, action string, support
 	t.memoryDoc("lesson", fmt.Sprintf("artex:lesson:%d", lessonID), sentence, tailFields("support", fmt.Sprint(support)), nil, m)
 }
 
+// memoryRecordFact writes one exploration fact (record_fact) as a world or
+// experience fact. Facts are the largest class of graph node, and they are the
+// record a later task most needs ("what was already concluded about this host"),
+// so leaving them out of the bank while writing findings and intents would make
+// the bank a strictly worse memory than the graph it is meant to replace.
+//
+// A negative conclusion is written too, and deliberately: "not injectable" and
+// "port closed" are exactly the branches a later task must not re-walk.
+func (t *ToolSet) memoryRecordFact(nodeID int64, summary, detail, confidence, source, outcome string, intent int64) {
+	if currentMemoryBackend() == nil || nodeID <= 0 {
+		return
+	}
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		return
+	}
+	host := t.memoryScope.Host
+	sentence := "An exploration conclusion was recorded for " + hostOrTarget(host) + ": " + summaryClause(summary)
+	if detail != "" {
+		sentence += ". The detail recorded with it: " + summaryClause(detail)
+	}
+	if outcome != "" {
+		sentence += ". Outcome: " + outcome
+	}
+	tail := tailFields(
+		"task", fmt.Sprint(t.taskID),
+		"host", host,
+		"confidence", confidence,
+		"source", source,
+		"outcome", outcome,
+	)
+	m := meta{}
+	m.set("kind", "fact")
+	m.set("confidence", confidence)
+	m.set("source", source)
+	m.set("outcome", outcome)
+	m.setInt("node", nodeID)
+	m.setInt("intent", intent)
+	t.memoryDocAt(host, db.KindFact, fmt.Sprintf("artex:fact:%d", nodeID), sentence, tail, hostEntities(host), m)
+}
+
 // assetHost resolves the host of one asset id, best effort.
 func (t *ToolSet) assetHost(assetID int64) string {
 	if t.as == nil || assetID <= 0 {

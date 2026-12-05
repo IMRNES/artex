@@ -32,9 +32,15 @@ const (
 	memoryRecallMaxTokens = 800
 	// memoryRecallChunkTokens caps the surrounding chunk text per hit.
 	memoryRecallChunkTokens = 600
-	// memoryRecallRerankerFloor is the measured abstention threshold: below 0.4
-	// junk starts passing, above 0.5 real hits start disappearing (§5.3).
-	memoryRecallRerankerFloor = 0.45
+	// memoryRecallRerankerFloor is the abstention threshold. It was 0.45 on the
+	// plan's §5.3 sweep, which measured one document kind (findings) — the only
+	// kind that reranks high. Measured on ARTEX's own six-kind writer, a query
+	// that should return the intent/digest/action record for the same host scores
+	// it 0.09/0.10/0.29 while the finding scores 0.92, so 0.45 answered 4 of 7
+	// realistic queries and 0.05 answered 7 of 7 with one noise hit. The floor is
+	// what makes an empty result an answer, so it stays non-zero: at 0.05 a
+	// nonsense query still returns nothing because every hit scores 0.000.
+	memoryRecallRerankerFloor = 0.05
 )
 
 // recallMemory is the read side of the bank.

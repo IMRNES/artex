@@ -47,7 +47,25 @@ var redactionRules = []redactionRule{
 	// PEM-armoured certificate bodies are not secrets, but their presence in a
 	// memory is never useful and they are large; leave them alone.
 	// Generic assignments: password=, passwd:, api_key=, secret=, token=.
-	{"assigned_secret", regexp.MustCompile(`(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*["']?([^\s"'&,;]{6,})`), 1},
+	//
+	// "token" is deliberately bare here, not only access_/auth_: measured against
+	// ARTEX's own output, `token=…`, `refresh_token=…` and `session_id=…` all
+	// survived the narrower pattern untouched, and those are the three keys a
+	// scanner reports most often. A false positive costs one unreadable token in
+	// a memory; a false negative puts a live session on a shared server.
+	//
+	// The key is allowed a trailing suffix and a closing quote before the
+	// separator because the keys that matter are written as `"refresh_token":"…"`
+	// and `secret_key=…`: an exact-word match stops at the underscore or the
+	// quote and the value walks straight through.
+	{"assigned_secret", regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|apikey|api[_-]?key|token|session|cookie|credential)[a-z0-9_-]{0,12}["']?\s*[:=]\s*["']?([^\s"'&,;]{6,})`), 1},
+	// Cookie / Set-Cookie headers: the whole header value is a credential when
+	// the session lives in it, and the generic rule above cannot see
+	// "Cookie: sessionid=…" because the key is the header, not the pair.
+	{"cookie_header", regexp.MustCompile(`(?i)\b(?:set-)?cookie\s*:\s*([^\r\n]{8,})`), 1},
+	// HTTP Basic credentials: the base64 blob is the password with a trivially
+	// reversible encoding, so it is a secret in everything but name.
+	{"basic_auth", regexp.MustCompile(`(?i)\bAuthorization\s*:\s*Basic\s+([A-Za-z0-9+/=]{8,})`), 1},
 	// Credentials in a URL's userinfo.
 	{"url_userinfo", regexp.MustCompile(`://([^/\s:@]{1,64}):([^/\s@]{3,64})@`), 2},
 	// Bearer tokens.
