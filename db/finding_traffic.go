@@ -474,7 +474,7 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 	codeLocsJSON, _ := json.Marshal(in.CodeLocations)
 	httpExchangeJSON, _ := json.Marshal(in.HTTPExchangeIDs)
 	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,cve,cwe,cvss_vector,poc_description,poc_script_code,remediation,confidence,fix_effort,technical_analysis,assumptions,code_locations,http_exchange_ids)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVE, in.CWE, in.CVSS, in.PocDescription, in.PocScriptCode, in.RemediationSteps, in.Confidence, in.FixEffort, in.TechnicalAnalysis, in.Assumptions, string(codeLocsJSON), string(httpExchangeJSON)).Scan(&out.FindingID); err != nil {
+VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVE, in.CWE, in.CVSS, in.PocDescription, in.PocScriptCode, in.RemediationSteps, in.Confidence, in.FixEffort, in.TechnicalAnalysis, in.Assumptions, string(codeLocsJSON), string(httpExchangeJSON)).Scan(&out.FindingID); err != nil {
 		return nil, err
 	}
 	// Register a push event in the **same transaction**: committing guarantees
