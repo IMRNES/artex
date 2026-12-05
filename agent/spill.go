@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strconv"
 
@@ -51,7 +52,21 @@ func SessionSpillDir(base, sessionID string) string {
 // oversized output is truncated instead.
 func toolOutputDir(base, runDir, spillDir string) string {
 	if spillDirMaker == nil {
-		return filepath.Join(runDir, "cmd-output")
+		dir := filepath.Join(runDir, "cmd-output")
+		if SandboxRequired() {
+			// The systemd runner is a separate user in the panel's group.
+			// Norma otherwise creates this directory with mode 0700, which
+			// prevents Daytona from mirroring the next command's workspace.
+			if err := os.MkdirAll(dir, 0o770); err != nil {
+				slog.Warn("[agent] spill directory creation failed", "dir", dir, "err", err)
+				return ""
+			}
+			if err := os.Chmod(dir, 0o770); err != nil {
+				slog.Warn("[agent] spill directory sharing failed", "dir", dir, "err", err)
+				return ""
+			}
+		}
+		return dir
 	}
 	if err := spillDirMaker(base, spillDir); err != nil {
 		slog.Warn("[agent] spill directory creation failed", "dir", spillDir, "err", err)
@@ -84,10 +99,37 @@ type spillHooks struct {
 // SpillHooks returns the hooks of a run whose ToolOutputDir is dir. With a sharer
 // set they wrap hooks (which may be nil); otherwise hooks is returned as it is.
 func SpillHooks(hooks harness.HookRunner, dir string) harness.HookRunner {
-	if spillFileSharer == nil || dir == "" {
+	share := spillFileSharer
+	if share == nil && SandboxRequired() {
+		share = shareSandboxSpillFiles
+	}
+	if share == nil || dir == "" {
 		return hooks
 	}
-	return spillHooks{inner: hooks, share: spillFileSharer, dir: dir}
+	return spillHooks{inner: hooks, share: share, dir: dir}
+}
+
+// Capture writes files as 0600. Share only regular spill files with the
+// runner's supplementary group; never follow a workspace symlink.
+func shareSandboxSpillFiles(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if err := root.Chmod(entry.Name(), 0o660); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h spillHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {

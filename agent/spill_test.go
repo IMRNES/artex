@@ -143,3 +143,27 @@ func TestToolOutputDir(t *testing.T) {
 		t.Errorf("forwarded calls: pre %d post %d stop %d, want 2 each", inner.pre, inner.post, inner.stop)
 	}
 }
+
+func TestSandboxSpillIsSharedWithRunner(t *testing.T) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: "required"})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+	base := t.TempDir()
+	dir := TaskToolOutputDir(base, 1, filepath.Join(base, "tasks", "1", "main"))
+	result := actool.Capture(&actool.ToolContext{OutputDir: dir, MaxOutputChars: 100}, strings.Repeat("x", 1000))
+	if !strings.Contains(result, string(spillMarker)) {
+		t.Fatal("output was not persisted")
+	}
+	SpillHooks(nil, dir).PostToolUse(context.Background(), "Bash", nil, []byte(result), false)
+	info, err := os.Stat(dir)
+	if err != nil || info.Mode().Perm() != 0o770 {
+		t.Fatalf("spill directory is not group accessible: %v, %v", info, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("spill entries = %v, error = %v", entries, err)
+	}
+	info, err = entries[0].Info()
+	if err != nil || info.Mode().Perm() != 0o660 {
+		t.Fatalf("spill file is not group accessible: %v, %v", info, err)
+	}
+}
