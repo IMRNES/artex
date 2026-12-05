@@ -236,6 +236,92 @@ function FindingDetailInner() {
                   </CardContent>
                 </Card>
               )}
+              {/* Strix report fields */}
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">{t("Strix report fields")}</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <dl className="grid gap-2 lg:grid-cols-2 text-sm leading-relaxed">
+                    {finding.cve && (
+                      <>
+                        <dt className="font-medium text-muted-foreground">{t("CVE")}</dt>
+                        <dd className="break-all">{finding.cve}</dd>
+                      </>
+                    )}
+                    {finding.cwe && (
+                      <>
+                        <dt className="font-medium text-muted-foreground">{t("CWE")}</dt>
+                        <dd className="break-all">{finding.cwe}</dd>
+                      </>
+                    )}
+                    {finding.cvss_vector && (
+                      <>
+                        <dt className="font-medium text-muted-foreground">{t("CVSS 3.1")}</dt>
+                        <dd className="break-all">{finding.cvss_vector}</dd>
+                      </>
+                    )}
+                    {finding.confidence && (
+                      <>
+                        <dt className="font-medium text-muted-foreground">{t("Confidence")}</dt>
+                        <dd className="break-all">{finding.confidence}</dd>
+                      </>
+                    )}
+                    {finding.fix_effort && (
+                      <>
+                        <dt className="font-medium text-muted-foreground">{t("Fix effort")}</dt>
+                        <dd className="break-all">{finding.fix_effort}</dd>
+                      </>
+                    )}
+                  </dl>
+                  {finding.poc_description && (
+                    <div className="mt-3">
+                      <dt className="font-medium text-muted-foreground">{t("PoC description")}</dt>
+                      <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 font-mono text-xs">
+                        {finding.poc_description}
+                      </pre>
+                    </div>
+                  )}
+                  {finding.poc_script_code && (
+                    <div className="mt-3">
+                      <dt className="font-medium text-muted-foreground">{t("PoC script")}</dt>
+                      <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 font-mono text-xs">
+                        {finding.poc_script_code}
+                      </pre>
+                    </div>
+                  )}
+                  {finding.remediation_steps && (
+                    <div className="mt-3">
+                      <dt className="font-medium text-muted-foreground">{t("Remediation")}</dt>
+                      <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 font-mono text-xs">
+                        {finding.remediation_steps}
+                      </pre>
+                    </div>
+                  )}
+                  {finding.assumptions && (
+                    <div className="mt-3">
+                      <dt className="font-medium text-muted-foreground">{t("Assumptions")}</dt>
+                      <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 font-mono text-xs">
+                        {finding.assumptions}
+                      </pre>
+                    </div>
+                  )}
+                  {finding.technical_analysis && (
+                    <div className="mt-3">
+                      <dt className="font-medium text-muted-foreground">{t("Technical analysis")}</dt>
+                      <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 font-mono text-xs">
+                        {finding.technical_analysis}
+                      </pre>
+                    </div>
+                  )}
+                  {finding.http_exchange_ids && finding.http_exchange_ids.length > 0 && (
+                    <div className="mt-3">
+                      <dt className="font-medium text-muted-foreground">{t("HTTP exchange ids")}</dt>
+                      <dd className="break-all text-xs">{finding.http_exchange_ids.join(", ")}</dd>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
               <FindingTrafficPanel
                 key={id}
                 findingId={id}

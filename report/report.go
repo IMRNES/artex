@@ -134,6 +134,7 @@ func Markdown(in Input) string {
 			if f.PoC != "" {
 				fmt.Fprintf(&b, "**PoC / Evidence:**\n\n%s\n", fencedBlock(f.PoC))
 			}
+			b.WriteString(strixFields(f.Q))      // Strix-style vulnerability report fields
 			b.WriteString(qualityNarrative(f.Q)) // why it holds / what failed, only when written
 			// The same warning, from the same helper, that the findings export prints: a
 			// report written against older evidence is stale on both surfaces or on neither.

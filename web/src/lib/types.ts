@@ -517,6 +517,29 @@ export interface Finding {
   verification_note?: string; // why the status was reached; empty when verified
   counterevidence?: string; // what was tested and did not work; optional, omitted when empty
   confidence_rationale?: string; // why the conclusion holds; optional, omitted when empty
+
+  // Strix-style vulnerability report fields (mirrored from the findings row).
+  cve?: string;
+  cwe?: string;
+  cvss_vector?: string;
+  poc_description?: string;
+  poc_script_code?: string;
+  remediation_steps?: string;
+  assumptions?: string;
+  confidence?: string;
+  fix_effort?: string;
+  technical_analysis?: string;
+  http_exchange_ids?: string[];
+  code_locations?: {
+    file: string;
+    start_line: number;
+    end_line: number;
+    label?: string;
+    snippet?: string;
+    fix_before?: string;
+    fix_after?: string;
+  }[];
+
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   vulnclass: string;

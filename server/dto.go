@@ -354,6 +354,20 @@ type FindingDTO struct {
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
 
+	// Strix-style vulnerability report fields.
+	CVE               string            `json:"cve,omitempty"`
+	CWE               string            `json:"cwe,omitempty"`
+	CVSSVector        string            `json:"cvss_vector,omitempty"`
+	PoCDescription    string            `json:"poc_description,omitempty"`
+	PoCScriptCode     string            `json:"poc_script_code,omitempty"`
+	RemediationSteps  string            `json:"remediation_steps,omitempty"`
+	Assumptions       string            `json:"assumptions,omitempty"`
+	Confidence        string            `json:"confidence,omitempty"`
+	FixEffort         string            `json:"fix_effort,omitempty"`
+	TechnicalAnalysis string            `json:"technical_analysis,omitempty"`
+	HTTPExchangeIDs   []string          `json:"http_exchange_ids,omitempty"`
+	CodeLocations     []db.CodeLocation `json:"code_locations,omitempty"`
+
 	ID          string `json:"id"`
 	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
 	VulnClass   string `json:"vulnclass"`
@@ -500,15 +514,28 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
-		VulnClass:   f.VulnClass,
-		Name:        f.Name,
-		Severity:    f.Severity,
-		Status:      status,
-		ReportState: reportState,
-		Summary:     f.Summary,
-		Evidence:    f.Evidence,
-		Report:      f.Report,
-		TS:          rfc3339(f.CreatedAt),
+		// Strix fields
+		CVE:               f.CVE,
+		CWE:               f.CWE,
+		CVSSVector:        f.CVSSVector,
+		PoCDescription:    f.PoCDescription,
+		PoCScriptCode:     f.PoCScriptCode,
+		RemediationSteps:  f.RemediationSteps,
+		Assumptions:       f.Assumptions,
+		Confidence:        f.Confidence,
+		FixEffort:         f.FixEffort,
+		TechnicalAnalysis: f.TechnicalAnalysis,
+		HTTPExchangeIDs:   f.HTTPExchangeIDs,
+		CodeLocations:     f.CodeLocations,
+		VulnClass:         f.VulnClass,
+		Name:              f.Name,
+		Severity:          f.Severity,
+		Status:            status,
+		ReportState:       reportState,
+		Summary:           f.Summary,
+		Evidence:          f.Evidence,
+		Report:            f.Report,
+		TS:                rfc3339(f.CreatedAt),
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {

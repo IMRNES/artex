@@ -41,6 +41,19 @@ type DBFinding struct {
 
 	Counterevidence     string // what was tested and did not work; optional, "" = not given
 	ConfidenceRationale string // why the conclusion holds; optional, "" = not given
+	// Strix-style vulnerability report fields (persisted on the findings row).
+	CVE               string         // CVE-YYYY-NNNN
+	CWE               string         // CWE-NNN
+	CVSSVector        string         // CVSS:3.1/... vector string
+	PoCDescription    string         // proof of concept description
+	PoCScriptCode     string         // proof of concept script/code
+	RemediationSteps  string         // remediation steps
+	Assumptions       string         // exploitability prerequisites
+	Confidence        string         // high|medium|low
+	FixEffort         string         // trivial|low|medium|high
+	TechnicalAnalysis string         // technical analysis
+	HTTPExchangeIDs   []string       // bound proxy/traffic exchange ids
+	CodeLocations     []CodeLocation // affected code locations (file/lines/snippet/fix_before/fix_after)
 	// Packet is the raw HTTP request that reproduces the finding, verbatim, for
 	// direct Repeater replay. Empty for non-HTTP findings.
 	Packet string
@@ -1015,6 +1028,19 @@ type FindingQuality struct {
 	Report                string
 	EvidenceVersion       int64
 	ReportEvidenceVersion int64
+	// Strix-style vulnerability report fields.
+	CVE               string
+	CWE               string
+	CVSSVector        string
+	PoCDescription    string
+	PoCScriptCode     string
+	RemediationSteps  string
+	Assumptions       string
+	Confidence        string
+	FixEffort         string
+	TechnicalAnalysis string
+	HTTPExchangeIDs   []string
+	CodeLocations     []CodeLocation
 }
 
 // ReportStale reports whether the stored report predates the evidence it
@@ -1080,6 +1106,9 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 	}
 	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`,
 			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''), COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
+			COALESCE(cve,''), COALESCE(cwe,''), COALESCE(cvss_vector,''), COALESCE(poc_description,''), COALESCE(poc_script_code,''),
+			COALESCE(remediation,''), COALESCE(assumptions,''), COALESCE(confidence,''), COALESCE(fix_effort,''),
+			COALESCE(technical_analysis,''), COALESCE(code_locations,'[]'), COALESCE(http_exchange_ids,'[]'),
 			evidence_version, report_evidence_version, COALESCE(report,'')
 		FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
@@ -1090,13 +1119,18 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 	for rows.Next() {
 		var nid int64
 		var q FindingQuality
-		var aidsJSON string
+		var aidsJSON, codeLocsJSON, httpExchangeJSON string
 		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount,
 			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.Counterevidence, &q.ConfidenceRationale,
+			&q.CVE, &q.CWE, &q.CVSSVector, &q.PoCDescription, &q.PoCScriptCode,
+			&q.RemediationSteps, &q.Assumptions, &q.Confidence, &q.FixEffort,
+			&q.TechnicalAnalysis, &codeLocsJSON, &httpExchangeJSON,
 			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &q.AssetIDs)
+		_ = json.Unmarshal([]byte(codeLocsJSON), &q.CodeLocations)
+		_ = json.Unmarshal([]byte(httpExchangeJSON), &q.HTTPExchangeIDs)
 		out[nid] = q
 	}
 	return out, rows.Err()

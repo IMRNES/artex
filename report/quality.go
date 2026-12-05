@@ -30,6 +30,20 @@ type Quality struct {
 	EvidenceVersion       int64  // version of the evidence bound to the row
 	ReportEvidenceVersion int64  // evidence version the stored report was written against
 
+	// Strix-style vulnerability report fields (rendered on every finding).
+	CVE               string
+	CWE               string
+	CVSSVector        string
+	PoCDescription    string
+	PoCScriptCode     string
+	RemediationSteps  string
+	Assumptions       string
+	Confidence        string
+	FixEffort         string
+	TechnicalAnalysis string
+	HTTPExchangeIDs   []string
+	CodeLocations     []db.CodeLocation
+
 	// Missing marks a finding node with no standalone findings row at all: no
 	// PoE level, no verification state and no traffic binding was ever recorded.
 	// It is distinct from a row that exists and says unverified.
@@ -77,6 +91,19 @@ func qualityFromRows(nodeID int64, rows map[int64]db.FindingQuality) Quality {
 		Report:                q.Report,
 		EvidenceVersion:       q.EvidenceVersion,
 		ReportEvidenceVersion: q.ReportEvidenceVersion,
+		// Strix fields
+		CVE:               q.CVE,
+		CWE:               q.CWE,
+		CVSSVector:        q.CVSSVector,
+		PoCDescription:    q.PoCDescription,
+		PoCScriptCode:     q.PoCScriptCode,
+		RemediationSteps:  q.RemediationSteps,
+		Assumptions:       q.Assumptions,
+		Confidence:        q.Confidence,
+		FixEffort:         q.FixEffort,
+		TechnicalAnalysis: q.TechnicalAnalysis,
+		HTTPExchangeIDs:   q.HTTPExchangeIDs,
+		CodeLocations:     q.CodeLocations,
 	}
 }
 
@@ -93,6 +120,19 @@ func qualityFromDBFinding(f *db.DBFinding) Quality {
 		Report:                f.Report,
 		EvidenceVersion:       f.EvidenceVersion,
 		ReportEvidenceVersion: f.ReportEvidenceVersion,
+		// Strix fields
+		CVE:               f.CVE,
+		CWE:               f.CWE,
+		CVSSVector:        f.CVSSVector,
+		PoCDescription:    f.PoCDescription,
+		PoCScriptCode:     f.PoCScriptCode,
+		RemediationSteps:  f.RemediationSteps,
+		Assumptions:       f.Assumptions,
+		Confidence:        f.Confidence,
+		FixEffort:         f.FixEffort,
+		TechnicalAnalysis: f.TechnicalAnalysis,
+		HTTPExchangeIDs:   f.HTTPExchangeIDs,
+		CodeLocations:     f.CodeLocations,
 	}
 }
 
@@ -246,4 +286,66 @@ func verificationLabel(s string) string {
 // oneLine collapses a note onto a single line so it can sit inside a bullet.
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// strixFields renders the Strix-style vulnerability report fields (CVE/CWE/CVSS,
+// PoC, remediation, confidence, effort, assumptions, code locations and traffic
+// exchanges). It emits nothing when all are empty, so findings without Strix data
+// render exactly as before.
+func strixFields(q Quality) string {
+	var b strings.Builder
+	if q.CVE == "" && q.CWE == "" && q.CVSSVector == "" && q.PoCDescription == "" &&
+		q.PoCScriptCode == "" && q.RemediationSteps == "" && q.Assumptions == "" &&
+		q.Confidence == "" && q.FixEffort == "" && q.TechnicalAnalysis == "" &&
+		len(q.HTTPExchangeIDs) == 0 && len(q.CodeLocations) == 0 {
+		return b.String()
+	}
+	b.WriteString("## Strix report fields\n\n")
+	if q.CVE != "" {
+		fmt.Fprintf(&b, "- **CVE**: %s\n", q.CVE)
+	}
+	if q.CWE != "" {
+		fmt.Fprintf(&b, "- **CWE**: %s\n", q.CWE)
+	}
+	if q.CVSSVector != "" {
+		fmt.Fprintf(&b, "- **CVSS 3.1**: %s\n", q.CVSSVector)
+	}
+	if q.Confidence != "" {
+		fmt.Fprintf(&b, "- **Confidence**: %s\n", q.Confidence)
+	}
+	if q.FixEffort != "" {
+		fmt.Fprintf(&b, "- **Fix effort**: %s\n", q.FixEffort)
+	}
+	if q.PoCDescription != "" {
+		fmt.Fprintf(&b, "- **PoC description**:\n\n%s\n", fencedBlock(q.PoCDescription))
+	}
+	if q.PoCScriptCode != "" {
+		fmt.Fprintf(&b, "- **PoC script**:\n\n%s\n", fencedBlock(q.PoCScriptCode))
+	}
+	if q.RemediationSteps != "" {
+		fmt.Fprintf(&b, "- **Remediation**:\n\n%s\n", fencedBlock(q.RemediationSteps))
+	}
+	if q.Assumptions != "" {
+		fmt.Fprintf(&b, "- **Assumptions**:\n\n%s\n", fencedBlock(q.Assumptions))
+	}
+	if q.TechnicalAnalysis != "" {
+		fmt.Fprintf(&b, "- **Technical analysis**:\n\n%s\n", fencedBlock(q.TechnicalAnalysis))
+	}
+	if len(q.HTTPExchangeIDs) > 0 {
+		fmt.Fprintf(&b, "- **HTTP exchange ids**: %s\n", strings.Join(q.HTTPExchangeIDs, ", "))
+	}
+	if len(q.CodeLocations) > 0 {
+		b.WriteString("- **Code locations**:\n\n")
+		for _, loc := range q.CodeLocations {
+			fmt.Fprintf(&b, "  - %s:%d-%d %s\n", loc.File, loc.StartLine, loc.EndLine, loc.Label)
+			if loc.Snippet != "" {
+				fmt.Fprintf(&b, "    ```\n    %s\n    ```\n", loc.Snippet)
+			}
+			if loc.FixBefore != "" || loc.FixAfter != "" {
+				fmt.Fprintf(&b, "    fix before:\n    ```\n    %s\n    ```\n    fix after:\n    ```\n    %s\n    ```\n", loc.FixBefore, loc.FixAfter)
+			}
+		}
+	}
+	b.WriteString("\n")
+	return b.String()
 }
