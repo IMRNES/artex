@@ -2865,5 +2865,14 @@
   "Auto-deepens": "Tự động đào sâu",
   "Auto-retests": "Tự động kiểm tra lại",
   "Spawned tasks": "Tác vụ đã tạo",
-  "Recent autonomous decisions": "Các quyết định tự động gần đây"
+  "Recent autonomous decisions": "Các quyết định tự động gần đây",
+  "Auto-unblock stuck planner (needs_attention / stalled)": "Tự động gỡ kẹt planner (needs_attention / stalled)",
+  "Max auto-recoveries / task": "Số lần tự khôi phục tối đa / tác vụ",
+  "Planner recoveries": "Lần khôi phục planner",
+  "Autonomous recovery triggered": "Đã kích hoạt tự động khôi phục",
+  "Auto-recover failed: {error}": "Tự khôi phục thất bại: {error}",
+  "Auto-recover": "Tự khôi phục",
+  "Toggle Full-Auto Agent Mode (AI Guardrails)": "Bật/tắt chế độ Agent tự động hoàn toàn (AI Guardrails)",
+  "Full-Auto: ON": "Tự động: BẬT",
+  "Full-Auto: OFF": "Tự động: TẮT"
 }

@@ -33,6 +33,8 @@ func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
 	log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, runnerErr)
 	if _, err := s.applyTaskControlWithCause(task, "pause", agent.AbortSandboxUnavailable); err != nil {
 		log.Printf("[sandbox] task %s pause: %v", taskID, err)
+	} else if s.autonomy != nil {
+		s.autonomy.MarkSandboxPaused(taskID)
 	}
 }
 

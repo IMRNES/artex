@@ -2865,5 +2865,14 @@
   "Auto-deepens": "Otomatik derinleştirme",
   "Auto-retests": "Otomatik yeniden test",
   "Spawned tasks": "Oluşturulan görevler",
-  "Recent autonomous decisions": "Son otonom kararlar"
+  "Recent autonomous decisions": "Son otonom kararlar",
+  "Auto-unblock stuck planner (needs_attention / stalled)": "Takılan planlayıcıyı otomatik aç (needs_attention / stalled)",
+  "Max auto-recoveries / task": "Görev başına maks. otomatik kurtarma",
+  "Planner recoveries": "Planlayıcı kurtarmaları",
+  "Autonomous recovery triggered": "Otonom kurtarma tetiklendi",
+  "Auto-recover failed: {error}": "Otomatik kurtarma başarısız: {error}",
+  "Auto-recover": "Otomatik kurtar",
+  "Toggle Full-Auto Agent Mode (AI Guardrails)": "Tam Otomatik Ajan Modunu değiştir (YZ Korumaları)",
+  "Full-Auto: ON": "Tam Otomatik: AÇIK",
+  "Full-Auto: OFF": "Tam Otomatik: KAPALI"
 }

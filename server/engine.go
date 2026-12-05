@@ -173,6 +173,26 @@ type Engine struct {
 	// return fast: it runs on the emit path, so the supervisor hands off to its own
 	// goroutine. Wired once at startup; nil → nobody observes.
 	onActivity func(t *Task, r db.Activity)
+
+	// onPlanningBlocked is invoked when a planning round leaves planner_progress
+	// in a blocked/stalled/waiting/needs_attention state (used by Full-Auto recovery).
+	onPlanningBlockedMu sync.RWMutex
+	onPlanningBlocked   func(ctx context.Context, t *Task, progress db.PlanningProgress)
+}
+
+// SetPlanningBlockedHook installs an asynchronous callback fired when a planning
+// round ends in needs_attention, stalled, or waiting.
+func (e *Engine) SetPlanningBlockedHook(fn func(ctx context.Context, t *Task, progress db.PlanningProgress)) {
+	e.onPlanningBlockedMu.Lock()
+	e.onPlanningBlocked = fn
+	e.onPlanningBlockedMu.Unlock()
+}
+
+func (e *Engine) getPlanningBlockedHook() func(ctx context.Context, t *Task, progress db.PlanningProgress) {
+	e.onPlanningBlockedMu.RLock()
+	fn := e.onPlanningBlocked
+	e.onPlanningBlockedMu.RUnlock()
+	return fn
 }
 
 type taskRuntime struct {
@@ -1224,6 +1244,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
+			if t.Store != nil {
+				if fn := e.getPlanningBlockedHook(); fn != nil {
+					if progress, perr := t.Store.PlanningProgress(ctx); perr == nil &&
+						(progress.State == "needs_attention" || progress.State == "stalled" || progress.State == "waiting") {
+						go fn(ctx, t, progress)
+					}
+				}
+			}
 		case met:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).

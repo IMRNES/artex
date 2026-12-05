@@ -935,6 +935,7 @@ export default function TasksPage() {
                   <BulkDeleteTasksDialog ids={[...selectedIds]} onDelete={deleteTasks} />
                 </>
               )}
+              <FullAutoQuickToggle />
               <ConcurrencySettingsDialog />
               <CategoryManagementSheet
                 categories={categories}
@@ -3208,6 +3209,46 @@ function CategoryManagementSheet({
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+function FullAutoQuickToggle() {
+  const [cfg, setCfg] = React.useState<import("@/lib/types").AutonomyConfig | null>(null);
+  const [busy, setBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    api
+      .autonomyStatus()
+      .then((res) => setCfg(res.config))
+      .catch(() => undefined);
+  }, []);
+
+  if (!cfg) return null;
+
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      const res = await api.setAutonomyConfig({ ...cfg, enabled: !cfg.enabled });
+      setCfg(res.config);
+      toast.success(res.config.enabled ? t("Full-Auto Agent Mode enabled") : t("Full-Auto Agent Mode disabled"));
+    } catch (e) {
+      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Button
+      size="sm"
+      variant={cfg.enabled ? "default" : "outline"}
+      onClick={() => void toggle()}
+      disabled={busy}
+      title={t("Toggle Full-Auto Agent Mode (AI Guardrails)")}
+    >
+      <BotIcon data-icon="inline-start" />
+      {cfg.enabled ? t("Full-Auto: ON") : t("Full-Auto: OFF")}
+    </Button>
   );
 }
 

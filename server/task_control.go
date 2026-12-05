@@ -153,6 +153,10 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 			s.engine.ResumePlanning(t)
 			s.engine.decInflight(t.ID)
 		}
+		if s.autonomy != nil {
+			s.autonomy.ClearSandboxPaused(t.ID)
+			s.autonomy.ResetTaskRecoveries(t.ID)
+		}
 		out.Queued = queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[queued]
 	case "resume_planning":
@@ -184,6 +188,10 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 			s.engine.Resume(t)
 		}
 		s.engine.ResumePlanning(t)
+		if s.autonomy != nil {
+			s.autonomy.ClearSandboxPaused(t.ID)
+			s.autonomy.ResetTaskRecoveries(t.ID)
+		}
 		out.Queued = lifecycle.Queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[lifecycle.Queued]
 	default:

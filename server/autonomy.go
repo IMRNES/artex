@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -23,30 +24,43 @@ const (
 // with AI Guardrails). Enabled defaults to false so existing deployments and
 // tests retain standard human-gated behavior until opted in.
 type AutonomyConfig struct {
-	Enabled               bool  `json:"enabled"`
-	AutoSetup             bool  `json:"auto_setup"`
-	AutoApprove           bool  `json:"auto_approve"`
-	AutoPostFinding       bool  `json:"auto_post_finding"`
-	AutoOrchestrate       bool  `json:"auto_orchestrate"`
-	ProfileID             int64 `json:"profile_id"`
-	MaxAutoDeepenPerTask  int   `json:"max_auto_deepen_per_task"`
-	MaxAutoRetestPerTask  int   `json:"max_auto_retest_per_task"`
-	MaxAutoChildren       int   `json:"max_auto_children"`
-	MaxOrchestrationDepth int   `json:"max_orchestration_depth"`
+	Enabled                  bool  `json:"enabled"`
+	AutoSetup                bool  `json:"auto_setup"`
+	AutoApprove              bool  `json:"auto_approve"`
+	AutoPostFinding          bool  `json:"auto_post_finding"`
+	AutoOrchestrate          bool  `json:"auto_orchestrate"`
+	AutoRecoverPlanner       bool  `json:"auto_recover_planner"`
+	ProfileID                int64 `json:"profile_id"`
+	MaxAutoDeepenPerTask     int   `json:"max_auto_deepen_per_task"`
+	MaxAutoRetestPerTask     int   `json:"max_auto_retest_per_task"`
+	MaxAutoChildren          int   `json:"max_auto_children"`
+	MaxOrchestrationDepth    int   `json:"max_orchestration_depth"`
+	MaxAutoRecoveriesPerTask int   `json:"max_auto_recoveries_per_task"`
+}
+
+func envBoolTrue(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 func defaultAutonomyConfig() AutonomyConfig {
 	return AutonomyConfig{
-		Enabled:               false,
-		AutoSetup:             true,
-		AutoApprove:           true,
-		AutoPostFinding:       true,
-		AutoOrchestrate:       true,
-		ProfileID:             0,
-		MaxAutoDeepenPerTask:  5,
-		MaxAutoRetestPerTask:  5,
-		MaxAutoChildren:       3,
-		MaxOrchestrationDepth: 2,
+		Enabled:                  envBoolTrue("ARTEX_FULL_AUTO"),
+		AutoSetup:                true,
+		AutoApprove:              true,
+		AutoPostFinding:          true,
+		AutoOrchestrate:          true,
+		AutoRecoverPlanner:       true,
+		ProfileID:                0,
+		MaxAutoDeepenPerTask:     5,
+		MaxAutoRetestPerTask:     5,
+		MaxAutoChildren:          3,
+		MaxOrchestrationDepth:    2,
+		MaxAutoRecoveriesPerTask: 6,
 	}
 }
 
@@ -74,6 +88,11 @@ func (c *AutonomyConfig) clamp() {
 	} else if c.MaxOrchestrationDepth > 4 {
 		c.MaxOrchestrationDepth = 4
 	}
+	if c.MaxAutoRecoveriesPerTask <= 0 {
+		c.MaxAutoRecoveriesPerTask = 6
+	} else if c.MaxAutoRecoveriesPerTask > 30 {
+		c.MaxAutoRecoveriesPerTask = 30
+	}
 }
 
 // AutonomyDecision records one autonomous decision taken by the control plane
@@ -90,12 +109,13 @@ type AutonomyDecision struct {
 
 // AutonomyStats summarizes cumulative autonomous actions in the current process.
 type AutonomyStats struct {
-	TotalApprovals        int `json:"total_approvals"`
-	TotalDenials          int `json:"total_denials"`
-	TotalOperatorResolved int `json:"total_operator_resolved"`
-	TotalDeepens          int `json:"total_deepens"`
-	TotalRetests          int `json:"total_retests"`
-	TotalSpawnedTasks     int `json:"total_spawned_tasks"`
+	TotalApprovals         int `json:"total_approvals"`
+	TotalDenials           int `json:"total_denials"`
+	TotalOperatorResolved  int `json:"total_operator_resolved"`
+	TotalDeepens           int `json:"total_deepens"`
+	TotalRetests           int `json:"total_retests"`
+	TotalSpawnedTasks      int `json:"total_spawned_tasks"`
+	TotalPlannerRecoveries int `json:"total_planner_recoveries"`
 }
 
 // AutonomyManager owns the configuration, per-task autonomy limits, adaptive
@@ -113,6 +133,11 @@ type AutonomyManager struct {
 	actedFindings     map[int64]bool
 	reviewRetried     map[int64]bool
 	orchestratedTasks map[int64]bool
+	recoveryInFlight  map[string]bool
+	recoveryLastAt    map[string]time.Time
+	recoveryAttempts  map[string]int
+	recoveryLastDone  map[string]int
+	sandboxPaused     map[string]bool
 }
 
 // NewAutonomyManager builds an AutonomyManager backed by pg (nil-tolerant for tests).
@@ -126,6 +151,11 @@ func NewAutonomyManager(pg *db.DB) *AutonomyManager {
 		actedFindings:     map[int64]bool{},
 		reviewRetried:     map[int64]bool{},
 		orchestratedTasks: map[int64]bool{},
+		recoveryInFlight:  map[string]bool{},
+		recoveryLastAt:    map[string]time.Time{},
+		recoveryAttempts:  map[string]int{},
+		recoveryLastDone:  map[string]int{},
+		sandboxPaused:     map[string]bool{},
 	}
 	am.loadConfig()
 	return am
@@ -193,6 +223,8 @@ func (am *AutonomyManager) Active(layer string) bool {
 		return cfg.AutoPostFinding
 	case "orchestrate":
 		return cfg.AutoOrchestrate
+	case "recover":
+		return cfg.AutoRecoverPlanner
 	default:
 		return true
 	}
@@ -228,6 +260,8 @@ func (am *AutonomyManager) RecordDecision(d AutonomyDecision) {
 		if d.Action == "spawn_followup" {
 			am.stats.TotalSpawnedTasks++
 		}
+	case "planner_recovery":
+		am.stats.TotalPlannerRecoveries++
 	}
 	am.decisions = append(am.decisions, d)
 	if len(am.decisions) > autonomyDecisionCap {
@@ -346,6 +380,96 @@ func (am *AutonomyManager) IsTaskOrchestrated(taskID int64) bool {
 	return am.orchestratedTasks[taskID]
 }
 
+// TryStartRecovery acquires the per-task autonomous recovery slot if not already
+// running and outside cooldown.
+func (am *AutonomyManager) TryStartRecovery(taskID string, cooldown time.Duration) bool {
+	if am == nil || taskID == "" {
+		return false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if am.recoveryInFlight[taskID] {
+		return false
+	}
+	if last, ok := am.recoveryLastAt[taskID]; ok && cooldown > 0 && time.Since(last) < cooldown {
+		return false
+	}
+	am.recoveryInFlight[taskID] = true
+	am.recoveryLastAt[taskID] = time.Now()
+	return true
+}
+
+// FinishRecovery releases the per-task autonomous recovery slot.
+func (am *AutonomyManager) FinishRecovery(taskID string) {
+	if am == nil || taskID == "" {
+		return
+	}
+	am.mu.Lock()
+	delete(am.recoveryInFlight, taskID)
+	am.mu.Unlock()
+}
+
+// NextRecoveryAttempt records one recovery attempt for taskID. If doneCount
+// increased since the previous attempt, the counter resets so productive tasks
+// do not prematurely exhaust their recovery allowance.
+func (am *AutonomyManager) NextRecoveryAttempt(taskID string, doneCount int) (attempt int, exceeded bool) {
+	if am == nil || taskID == "" {
+		return 0, true
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if prev, ok := am.recoveryLastDone[taskID]; !ok || doneCount > prev {
+		am.recoveryLastDone[taskID] = doneCount
+		if ok && doneCount > prev {
+			am.recoveryAttempts[taskID] = 0
+		}
+	}
+	am.recoveryAttempts[taskID]++
+	attempt = am.recoveryAttempts[taskID]
+	return attempt, attempt > am.cfg.MaxAutoRecoveriesPerTask
+}
+
+// ResetTaskRecoveries clears the recovery attempt counter and cooldown for taskID.
+func (am *AutonomyManager) ResetTaskRecoveries(taskID string) {
+	if am == nil || taskID == "" {
+		return
+	}
+	am.mu.Lock()
+	delete(am.recoveryAttempts, taskID)
+	delete(am.recoveryLastAt, taskID)
+	am.mu.Unlock()
+}
+
+// MarkSandboxPaused records that taskID was paused automatically due to sandbox unavailability.
+func (am *AutonomyManager) MarkSandboxPaused(taskID string) {
+	if am == nil || taskID == "" {
+		return
+	}
+	am.mu.Lock()
+	am.sandboxPaused[taskID] = true
+	am.mu.Unlock()
+}
+
+// ClearSandboxPaused removes the sandbox-paused marker for taskID.
+func (am *AutonomyManager) ClearSandboxPaused(taskID string) {
+	if am == nil || taskID == "" {
+		return
+	}
+	am.mu.Lock()
+	delete(am.sandboxPaused, taskID)
+	am.mu.Unlock()
+}
+
+// IsSandboxPaused reports whether taskID was auto-paused for sandbox unavailability.
+func (am *AutonomyManager) IsSandboxPaused(taskID string) bool {
+	if am == nil || taskID == "" {
+		return false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	return am.sandboxPaused[taskID]
+}
+
 // StatusPayload builds the HTTP response payload for GET/PUT /api/autonomy/config.
 func (am *AutonomyManager) StatusPayload(profiles []supervisorProfileOpt) map[string]any {
 	am.mu.Lock()
@@ -371,6 +495,7 @@ func (s *Server) registerAutonomyRoutes(mux *apiMux) {
 	s.handle(mux, "PUT /api/autonomy/config", perm.Authenticated, s.autonomySetConfig)
 	s.handle(mux, "POST /api/tasks/auto/plan", perm.Authenticated, s.planAutoTaskHandler)
 	s.handle(mux, "POST /api/tasks/auto", perm.Authenticated, s.createAutoTaskHandler)
+	s.handle(mux, "POST /api/tasks/{id}/auto-recover", perm.Authenticated, s.autoRecoverTaskHandler)
 }
 
 func (s *Server) autonomyProfileOpts() []supervisorProfileOpt {

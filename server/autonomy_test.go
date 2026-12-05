@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -288,5 +289,96 @@ func TestAutonomyHTTPHandlers(t *testing.T) {
 	s.planAutoTaskHandler(planRec, planReq)
 	if planRec.Code != 200 {
 		t.Fatalf("POST /api/tasks/auto/plan = %d, want 200: %s", planRec.Code, planRec.Body.String())
+	}
+}
+
+func TestAutonomyEnvDefaultAndPlannerRecoveryHelpers(t *testing.T) {
+	t.Setenv("ARTEX_FULL_AUTO", "true")
+	am := NewAutonomyManager(nil)
+	if !am.GetConfig().Enabled || !am.Active("recover") {
+		t.Fatal("expected ARTEX_FULL_AUTO=true to enable autonomy and recover layer by default")
+	}
+
+	_ = am.SetConfig(AutonomyConfig{
+		Enabled:                  true,
+		AutoRecoverPlanner:       true,
+		MaxAutoRecoveriesPerTask: 2,
+	})
+
+	// Cooldown and in-flight guard.
+	if !am.TryStartRecovery("9", 10*time.Second) {
+		t.Fatal("first TryStartRecovery should succeed")
+	}
+	if am.TryStartRecovery("9", 10*time.Second) {
+		t.Fatal("concurrent TryStartRecovery while in-flight must be rejected")
+	}
+	am.FinishRecovery("9")
+	if am.TryStartRecovery("9", 10*time.Second) {
+		t.Fatal("TryStartRecovery inside cooldown must be rejected")
+	}
+	am.ResetTaskRecoveries("9")
+	if !am.TryStartRecovery("9", 10*time.Second) {
+		t.Fatal("TryStartRecovery after ResetTaskRecoveries should succeed")
+	}
+	am.FinishRecovery("9")
+
+	// Per-task recovery budget resets when doneCount increases.
+	if a, ex := am.NextRecoveryAttempt("9", 0); a != 1 || ex {
+		t.Fatalf("attempt 1 = (%d, %v), want (1, false)", a, ex)
+	}
+	if a, ex := am.NextRecoveryAttempt("9", 0); a != 2 || ex {
+		t.Fatalf("attempt 2 = (%d, %v), want (2, false)", a, ex)
+	}
+	if a, ex := am.NextRecoveryAttempt("9", 0); a != 3 || !ex {
+		t.Fatalf("attempt 3 = (%d, %v), want (3, true)", a, ex)
+	}
+	if a, ex := am.NextRecoveryAttempt("9", 1); a != 1 || ex {
+		t.Fatalf("after doneCount increased, expected reset to (1, false), got (%d, %v)", a, ex)
+	}
+
+	// Sandbox-paused tracking.
+	if am.IsSandboxPaused("9") {
+		t.Fatal("expected IsSandboxPaused=false initially")
+	}
+	am.MarkSandboxPaused("9")
+	if !am.IsSandboxPaused("9") {
+		t.Fatal("expected IsSandboxPaused=true after mark")
+	}
+	am.ClearSandboxPaused("9")
+	if am.IsSandboxPaused("9") {
+		t.Fatal("expected IsSandboxPaused=false after clear")
+	}
+
+	// Provider refusal detection.
+	if !isProviderRefusalOrError("provider refused the request (content_filter)") {
+		t.Fatal("expected content_filter refusal detected")
+	}
+	if !isProviderRefusalOrError("synthetic provider outage: HTTP 503") {
+		t.Fatal("expected HTTP 503 provider error detected")
+	}
+	if isProviderRefusalOrError("open_goals=1 ready=0 running=0; No valid wait was registered") {
+		t.Fatal("did not expect plain empty round to classify as provider refusal")
+	}
+
+	// Recovery decision parsing & fallback.
+	dec, ok := parsePlannerRecoveryDecision("```json\n{\"action\":\"inject_intent\",\"intent_summary\":\"Probe /api/v2/admin for IDOR\",\"hint\":\"Try bearer token reuse\",\"rationale\":\"Pivot to untested API\"}\n```")
+	if !ok || dec.Action != "inject_intent" || dec.IntentSummary == "" {
+		t.Fatalf("unexpected parsed recovery decision: %+v ok=%v", dec, ok)
+	}
+	if _, ok := parsePlannerRecoveryDecision(`{"action":"inject_intent","intent_summary":""}`); ok {
+		t.Fatal("inject_intent with empty summary must be rejected")
+	}
+	conclude, ok := parsePlannerRecoveryDecision(`{"action":"conclude_task","rationale":"all surfaces exhausted"}`)
+	if !ok || conclude.Action != "conclude_task" {
+		t.Fatalf("expected conclude_task parsed, got %+v ok=%v", conclude, ok)
+	}
+
+	fb1 := fallbackPlannerRecoveryDecision(&Task{ID: "9", Goal: "Test https://example.com"}, db.PlanningProgress{Reason: "empty round"}, 1)
+	if fb1.Action != "inject_intent" || fb1.IntentSummary == "" {
+		t.Fatalf("expected attempt 1 fallback inject_intent, got %+v", fb1)
+	}
+	fb3 := fallbackPlannerRecoveryDecision(&Task{ID: "9", Goal: "Test https://example.com"}, db.PlanningProgress{Reason: "empty round"}, 3)
+	if fb3.Action != "conclude_task" {
+		t.Fatalf("expected attempt 3 fallback conclude_task, got %+v", fb3)
 	}
 }

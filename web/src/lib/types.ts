@@ -1119,11 +1119,13 @@ export interface AutonomyConfig {
   auto_approve: boolean;
   auto_post_finding: boolean;
   auto_orchestrate: boolean;
+  auto_recover_planner: boolean;
   profile_id: number;
   max_auto_deepen_per_task: number;
   max_auto_retest_per_task: number;
   max_auto_children: number;
   max_orchestration_depth: number;
+  max_auto_recoveries_per_task: number;
 }
 
 export interface AutonomyStats {
@@ -1133,6 +1135,7 @@ export interface AutonomyStats {
   total_deepens: number;
   total_retests: number;
   total_spawned_tasks: number;
+  total_planner_recoveries: number;
 }
 
 export interface AutonomyDecision {

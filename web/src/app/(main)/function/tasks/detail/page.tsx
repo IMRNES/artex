@@ -5,7 +5,16 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
-import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, PauseIcon, PlayIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  ArrowLeftIcon,
+  BotIcon,
+  BrainIcon,
+  CheckIcon,
+  CircleAlertIcon,
+  PauseIcon,
+  PlayIcon,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
@@ -335,6 +344,21 @@ function TaskDetailInner() {
     }
   }
 
+  const [autoRecovering, setAutoRecovering] = React.useState(false);
+
+  async function autoRecoverTask() {
+    setAutoRecovering(true);
+    try {
+      const res = await api.autoRecoverTask(id);
+      toast.success(res.summary || t("Autonomous recovery triggered"));
+      load();
+    } catch (e) {
+      toast.error(t("Auto-recover failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setAutoRecovering(false);
+    }
+  }
+
   // resume_planning clears the planner recovery state of a running task; the
   // server turns it into the full resume for a paused one.
   async function resumePlanning() {
@@ -466,10 +490,21 @@ function TaskDetailInner() {
               </Tooltip>
               {/* A paused task has the normal resume in the control button. */}
               {!paused && (
-                <Button size="sm" variant="outline" onClick={() => void resumePlanning()} disabled={resumingPlanning}>
-                  {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
-                  {t("Resume planning")}
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    variant="default"
+                    onClick={() => void autoRecoverTask()}
+                    disabled={autoRecovering || resumingPlanning}
+                  >
+                    {autoRecovering ? <Spinner data-icon="inline-start" /> : <BotIcon data-icon="inline-start" />}
+                    {t("Auto-recover")}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => void resumePlanning()} disabled={resumingPlanning}>
+                    {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
+                    {t("Resume planning")}
+                  </Button>
+                </>
               )}
             </>
           )}

@@ -1057,6 +1057,7 @@ export const api = {
     source_task_ids?: string[];
     credentials?: TaskCredentialInput[];
   }) => post<import("@/lib/types").AutoTaskCreateResult>(`/tasks/auto`, input),
+  autoRecoverTask: (id: string) => post<{ action: string; summary: string }>(`/tasks/${id}/auto-recover`, {}),
   // Run a real "test" search with the given (or saved) config to verify it works.
   testWebSearch: (patch: {
     web_search_backend?: string;

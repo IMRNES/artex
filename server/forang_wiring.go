@@ -33,6 +33,7 @@ func (s *Server) wirePortedSubsystems() {
 
 	s.wireAgentHooks()
 	s.wireAutonomyGuard()
+	s.wireAutonomyRecovery()
 	s.mintInternalToken()
 	s.startPortedLoops()
 }
@@ -160,6 +161,7 @@ func (s *Server) startPortedLoops() {
 	s.startNotifyHealthLoop()         // notification channel health probe (every 6h)
 	s.StartProxySubscriptionLoop()    // egress proxy subscription polling
 	s.startAutonomyOrchestratorLoop() // autonomous multi-task follow-up orchestrator
+	s.startAutonomyRecoveryLoop()     // autonomous planner unblock & sandbox-pause recovery
 	s.StartFeishuWS(s.ctx)            // Feishu long connection (card approval)
 	go s.cleanupOrphanContainers()    // startup sweep of ownerless task containers
 }

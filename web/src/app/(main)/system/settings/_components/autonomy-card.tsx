@@ -22,11 +22,13 @@ const DEFAULT_CONFIG: AutonomyConfig = {
   auto_approve: true,
   auto_post_finding: true,
   auto_orchestrate: true,
+  auto_recover_planner: true,
   profile_id: 0,
   max_auto_deepen_per_task: 5,
   max_auto_retest_per_task: 5,
   max_auto_children: 3,
   max_orchestration_depth: 2,
+  max_auto_recoveries_per_task: 6,
 };
 
 export function AutonomyCard() {
@@ -72,7 +74,7 @@ export function AutonomyCard() {
   };
 
   const toggleLayer = (
-    key: "auto_setup" | "auto_approve" | "auto_post_finding" | "auto_orchestrate",
+    key: "auto_setup" | "auto_approve" | "auto_post_finding" | "auto_orchestrate" | "auto_recover_planner",
     value: boolean,
   ) => {
     const next = { ...cfg, [key]: value };
@@ -147,6 +149,14 @@ export function AutonomyCard() {
               onCheckedChange={(v) => toggleLayer("auto_orchestrate", v)}
             />
           </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">{t("Auto-unblock stuck planner (needs_attention / stalled)")}</span>
+            <Switch
+              checked={cfg.auto_recover_planner}
+              disabled={loading || saving}
+              onCheckedChange={(v) => toggleLayer("auto_recover_planner", v)}
+            />
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
@@ -206,6 +216,20 @@ export function AutonomyCard() {
               onChange={(e) => setCfg({ ...cfg, max_orchestration_depth: Number(e.target.value) || 1 })}
             />
           </div>
+          <div className="col-span-2 grid gap-1.5">
+            <Label htmlFor="auto-recoveries-cap" className="text-xs">
+              {t("Max auto-recoveries / task")}
+            </Label>
+            <Input
+              id="auto-recoveries-cap"
+              type="number"
+              min={1}
+              max={30}
+              className="h-8 font-mono text-xs"
+              value={cfg.max_auto_recoveries_per_task}
+              onChange={(e) => setCfg({ ...cfg, max_auto_recoveries_per_task: Number(e.target.value) || 1 })}
+            />
+          </div>
         </div>
 
         <div className="flex items-end gap-2">
@@ -263,6 +287,10 @@ export function AutonomyCard() {
             <div>
               <div className="font-mono font-semibold">{stats.total_spawned_tasks}</div>
               <div className="text-muted-foreground">{t("Spawned tasks")}</div>
+            </div>
+            <div className="col-span-3 border-t pt-2">
+              <div className="font-mono font-semibold">{stats.total_planner_recoveries}</div>
+              <div className="text-muted-foreground">{t("Planner recoveries")}</div>
             </div>
           </div>
         ) : null}

@@ -2865,5 +2865,14 @@
   "Auto-deepens": "自动深化",
   "Auto-retests": "自动复测",
   "Spawned tasks": "派生子任务",
-  "Recent autonomous decisions": "近期自治决策记录"
+  "Recent autonomous decisions": "近期自治决策记录",
+  "Auto-unblock stuck planner (needs_attention / stalled)": "自动解除规划阻塞（needs_attention / stalled）",
+  "Max auto-recoveries / task": "单任务自动恢复上限",
+  "Planner recoveries": "规划自动恢复",
+  "Autonomous recovery triggered": "已触发自治恢复",
+  "Auto-recover failed: {error}": "自动恢复失败：{error}",
+  "Auto-recover": "自动恢复",
+  "Toggle Full-Auto Agent Mode (AI Guardrails)": "切换全自动 Agent 模式（AI 安全护栏）",
+  "Full-Auto: ON": "全自动：开启",
+  "Full-Auto: OFF": "全自动：关闭"
 }

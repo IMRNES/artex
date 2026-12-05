@@ -2865,5 +2865,14 @@
   "Auto-deepens": "Approfondissements auto",
   "Auto-retests": "Retests auto",
   "Spawned tasks": "Tâches créées",
-  "Recent autonomous decisions": "Décisions autonomes récentes"
+  "Recent autonomous decisions": "Décisions autonomes récentes",
+  "Auto-unblock stuck planner (needs_attention / stalled)": "Débloquer automatiquement le planificateur bloqué (needs_attention / stalled)",
+  "Max auto-recoveries / task": "Max de récupérations auto / tâche",
+  "Planner recoveries": "Récupérations du planificateur",
+  "Autonomous recovery triggered": "Récupération autonome déclenchée",
+  "Auto-recover failed: {error}": "Échec de la récupération auto : {error}",
+  "Auto-recover": "Récupération auto",
+  "Toggle Full-Auto Agent Mode (AI Guardrails)": "Basculer le mode agent entièrement automatique (garde-fous IA)",
+  "Full-Auto: ON": "Auto complet : ACTIVÉ",
+  "Full-Auto: OFF": "Auto complet : DÉSACTIVÉ"
 }
