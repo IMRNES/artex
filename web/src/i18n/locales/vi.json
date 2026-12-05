@@ -2817,5 +2817,17 @@
   "Toolbox": "Hộp công cụ",
   "Knowledge Base": "Cơ sở kiến thức",
   "Source Code Audit": "Kiểm toán mã nguồn",
-  "POC Library": "Thư viện POC"
+  "POC Library": "Thư viện POC",
+  "Strix report fields": "Trường báo cáo Strix",
+  "CVE": "CVE",
+  "CWE": "CWE",
+  "CVSS 3.1": "CVSS 3.1",
+  "Confidence": "Độ tin cậy",
+  "Fix effort": "Nỗ lực khắc phục",
+  "PoC description": "Mô tả PoC",
+  "PoC script": "Script PoC",
+  "Remediation": "Khắc phục",
+  "Assumptions": "Giả định",
+  "Technical analysis": "Phân tích kỹ thuật",
+  "HTTP exchange ids": "ID trao đổi HTTP"
 }

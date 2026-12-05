@@ -2817,5 +2817,17 @@
   "Toolbox": "Caixa de ferramentas",
   "Knowledge Base": "Base de conhecimento",
   "Source Code Audit": "Auditoria de código-fonte",
-  "POC Library": "Biblioteca de POC"
+  "POC Library": "Biblioteca de POC",
+  "Strix report fields": "Campos do relatório Strix",
+  "CVE": "CVE",
+  "CWE": "CWE",
+  "CVSS 3.1": "CVSS 3.1",
+  "Confidence": "Confiança",
+  "Fix effort": "Esforço de correção",
+  "PoC description": "Descrição do PoC",
+  "PoC script": "Script PoC",
+  "Remediation": "Remediação",
+  "Assumptions": "Premissas",
+  "Technical analysis": "Análise técnica",
+  "HTTP exchange ids": "IDs de trocas HTTP"
 }
