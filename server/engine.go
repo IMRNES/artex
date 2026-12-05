@@ -1787,14 +1787,19 @@ func taskMemoryScope(m *Manager, t *Task) ([]int64, string) {
 	// The host tag is the task's declared target domain. `task_scope` has no
 	// 'domain' kind (its CHECK allows company/root_domain/subdomain/ip/cidr/icp/
 	// keyword), so the earlier `kind='domain'` matched nothing and every document
-	// went out without a host tag — invisible to a host-filtered recall. Prefer a
-	// declared root_domain over a declared subdomain, and never an auto row: an
-	// auto row is a host the workers happened to touch, not the task's target.
+	// went out without a host tag — invisible to a host-filtered recall.
+	//
+	// Three rules, in order: an operator-approved row beats one the agent
+	// declared (the operator's statement of the target is the authoritative one);
+	// a root_domain beats a subdomain (a task on api.example.com is a task on
+	// example.com); and an auto row never counts, because an auto row is a host
+	// the workers happened to touch, not the task's target.
 	host := ""
 	if rows, err := m.pg.Query(`SELECT COALESCE(domain,'') FROM task_scope
 		WHERE task_id=$1 AND kind IN ('root_domain','subdomain') AND source <> 'auto'
 		  AND COALESCE(domain,'') <> ''
-		ORDER BY CASE kind WHEN 'root_domain' THEN 0 ELSE 1 END, id LIMIT 1`, tid); err == nil {
+		ORDER BY COALESCE(approved_by_operator,false) DESC,
+		         CASE kind WHEN 'root_domain' THEN 0 ELSE 1 END, id LIMIT 1`, tid); err == nil {
 		defer rows.Close()
 		if rows.Next() {
 			_ = rows.Scan(&host)
