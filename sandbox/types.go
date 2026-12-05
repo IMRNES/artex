@@ -63,6 +63,9 @@ var (
 	ErrBadRequest        = errors.New("sandbox runner invalid request")
 	ErrNotFound          = errors.New("sandbox task not found")
 	ErrDockerUnavailable = errors.New("sandbox runner cannot reach docker")
+	// ErrBackendFailure is an operation failure reported by a reachable runner.
+	// It must not pause the entire task as if the runner were offline.
+	ErrBackendFailure = errors.New("sandbox backend operation failed")
 	// ErrMissingSandboxContext marks a call that never reached the runner: the
 	// context carries no task sandbox run info (e.g. a standalone chat agent,
 	// #805). It is deliberately not runner-unavailable: the runner may be

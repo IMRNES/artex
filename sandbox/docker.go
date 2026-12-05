@@ -136,6 +136,9 @@ func (b *DockerBackend) dockerDo(ctx context.Context, method, path string, body 
 	}
 	resp, err := b.http.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("docker request canceled: %w", ctx.Err())
+		}
 		return nil, fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
 	}
 	return resp, nil

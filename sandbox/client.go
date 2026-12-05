@@ -85,6 +85,10 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 			return fmt.Errorf("%w: %s", ErrNotFound, msg)
 		case http.StatusConflict:
 			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
+		case http.StatusInternalServerError:
+			// RunnerServer uses 500 for operation errors, including remote
+			// cancellation. Actual backend unavailability is reported as 409.
+			return fmt.Errorf("%w: HTTP %d: %s", ErrBackendFailure, resp.StatusCode, msg)
 		default:
 			return fmt.Errorf("%w: HTTP %d: %s", ErrRunnerUnavailable, resp.StatusCode, msg)
 		}

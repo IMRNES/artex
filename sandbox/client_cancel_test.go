@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -74,6 +75,69 @@ func TestClientLiveContextFailuresRemainUnavailable(t *testing.T) {
 			_, err := c.Exec(context.Background(), "1", ExecRequest{Argv: []string{"true"}})
 			if !IsUnavailable(err) {
 				t.Fatalf("Exec error = %v, want unavailability", err)
+			}
+		})
+	}
+}
+
+type failingExecBackend struct {
+	Backend
+	err error
+}
+
+func (b failingExecBackend) Exec(context.Context, string, ExecRequest) (ExecResponse, error) {
+	return ExecResponse{}, b.err
+}
+
+// A backend can cancel an operation while the panel's request context remains
+// live. Exercise the wire protocol: losing the error type over HTTP must not
+// turn an operation failure into a task-wide sandbox outage.
+func TestClientRemoteOperationFailureIsNotUnavailable(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		err         error
+		unavailable bool
+	}{
+		{"canceled", context.Canceled, false},
+		{"deadline", context.DeadlineExceeded, false},
+		{"wrapped_canceled", fmt.Errorf("exec start: %w", context.Canceled), false},
+		{"exec_error", errors.New("cannot prove exec completed"), false},
+		{"docker_unavailable", ErrDockerUnavailable, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rs, err := NewRunnerServer("token", "test", failingExecBackend{err: tt.err})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(rs.Handler())
+			defer srv.Close()
+			_, err = NewClient(srv.URL, "token").Exec(context.Background(), "1", ExecRequest{Argv: []string{"true"}})
+			if err == nil || IsUnavailable(err) != tt.unavailable {
+				t.Fatalf("Exec error = %v, want unavailable=%v", err, tt.unavailable)
+			}
+			if !tt.unavailable && !errors.Is(err, ErrBackendFailure) {
+				t.Fatalf("Exec error = %v, want ErrBackendFailure", err)
+			}
+		})
+	}
+}
+
+func TestDockerRequestCancellationIsNotUnavailable(t *testing.T) {
+	for _, reason := range []string{"cancel", "deadline"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			want := context.Canceled
+			if reason == "deadline" {
+				ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+				want = context.DeadlineExceeded
+			}
+			cancel()
+			b := NewDockerBackend(DockerConfig{})
+			b.http.Transport = cancelTestTransport(func(*http.Request) (*http.Response, error) {
+				return nil, ctx.Err()
+			})
+			if err := b.Ping(ctx); !errors.Is(err, want) || IsUnavailable(err) {
+				t.Fatalf("Ping error = %v, want %v without unavailability", err, want)
 			}
 		})
 	}
