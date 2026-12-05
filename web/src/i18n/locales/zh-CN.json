@@ -2874,5 +2874,10 @@
   "Auto-recover": "自动恢复",
   "Toggle Full-Auto Agent Mode (AI Guardrails)": "切换全自动 Agent 模式（AI 安全护栏）",
   "Full-Auto: ON": "全自动：开启",
-  "Full-Auto: OFF": "全自动：关闭"
+  "Full-Auto: OFF": "全自动：关闭",
+  "No limit": "无限制",
+  "Auto-extend & revive timed-out tasks": "自动延长并恢复超时任务",
+  "Auto-extend step (minutes)": "自动延长步长（分钟）",
+  "Max auto-extensions / task": "每任务最大自动延长次数",
+  "Timeout fixes": "超时恢复"
 }

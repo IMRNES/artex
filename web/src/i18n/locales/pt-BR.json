@@ -2874,5 +2874,10 @@
   "Auto-recover": "Auto-recuperar",
   "Toggle Full-Auto Agent Mode (AI Guardrails)": "Alternar modo agente totalmente automático (guardrails de IA)",
   "Full-Auto: ON": "Auto total: LIGADO",
-  "Full-Auto: OFF": "Auto total: DESLIGADO"
+  "Full-Auto: OFF": "Auto total: DESLIGADO",
+  "No limit": "Sem limite",
+  "Auto-extend & revive timed-out tasks": "Estender e reativar tarefas expiradas automaticamente",
+  "Auto-extend step (minutes)": "Passo de extensão automática (minutos)",
+  "Max auto-extensions / task": "Máx. de extensões automáticas / tarefa",
+  "Timeout fixes": "Correções de timeout"
 }

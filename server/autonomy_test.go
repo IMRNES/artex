@@ -141,6 +141,26 @@ func TestPlanAutoTaskFallbackAndNormalization(t *testing.T) {
 	if plan.TimeoutSeconds != 600 || plan.PlanHeartbeatSeconds != 600 {
 		t.Fatalf("expected timeout/heartbeat clamped to 600, got %d / %d", plan.TimeoutSeconds, plan.PlanHeartbeatSeconds)
 	}
+	// Verify 0 (unlimited) is preserved, negative clamps to 0, and >86400 clamps to 86400.
+	pZero := AutoTaskPlan{TimeoutSeconds: 0}
+	normalizeAutoTaskPlan(&pZero, AutoTaskRequest{Input: "https://example.com"}, nil, nil)
+	if pZero.TimeoutSeconds != 0 {
+		t.Fatalf("expected TimeoutSeconds=0 preserved, got %d", pZero.TimeoutSeconds)
+	}
+	pNeg := AutoTaskPlan{TimeoutSeconds: -5}
+	normalizeAutoTaskPlan(&pNeg, AutoTaskRequest{Input: "https://example.com"}, nil, nil)
+	if pNeg.TimeoutSeconds != 0 {
+		t.Fatalf("expected negative TimeoutSeconds clamped to 0, got %d", pNeg.TimeoutSeconds)
+	}
+	pMax := AutoTaskPlan{TimeoutSeconds: 100000}
+	normalizeAutoTaskPlan(&pMax, AutoTaskRequest{Input: "https://example.com"}, nil, nil)
+	if pMax.TimeoutSeconds != 86400 {
+		t.Fatalf("expected large TimeoutSeconds clamped to 86400, got %d", pMax.TimeoutSeconds)
+	}
+	fb := fallbackAutoTaskPlan("https://example.com", nil)
+	if fb.TimeoutSeconds != 0 {
+		t.Fatalf("expected fallbackAutoTaskPlan TimeoutSeconds=0, got %d", fb.TimeoutSeconds)
+	}
 	if !plan.LLMRotate || len(plan.LLMProfileIDs) != 2 {
 		t.Fatalf("expected LLM rotation across 2 profiles, got rotate=%v ids=%v", plan.LLMRotate, plan.LLMProfileIDs)
 	}
@@ -380,5 +400,145 @@ func TestAutonomyEnvDefaultAndPlannerRecoveryHelpers(t *testing.T) {
 	fb3 := fallbackPlannerRecoveryDecision(&Task{ID: "9", Goal: "Test https://example.com"}, db.PlanningProgress{Reason: "empty round"}, 3)
 	if fb3.Action != "conclude_task" {
 		t.Fatalf("expected attempt 3 fallback conclude_task, got %+v", fb3)
+	}
+}
+
+func TestAutonomyTimeoutConfigAndCounters(t *testing.T) {
+	am := NewAutonomyManager(nil)
+	cfg := am.GetConfig()
+	if !cfg.AutoHandleTimeout || cfg.AutoExtendSeconds != 1800 || cfg.MaxAutoExtensionsPerTask != 4 {
+		t.Fatalf("unexpected timeout defaults: %+v", cfg)
+	}
+	_ = am.SetConfig(AutonomyConfig{
+		Enabled:                  true,
+		AutoHandleTimeout:        true,
+		AutoExtendSeconds:        60,
+		MaxAutoExtensionsPerTask: 2,
+	})
+	if !am.Active("timeout") {
+		t.Fatal("expected Active(timeout) == true")
+	}
+	if got := am.GetConfig().AutoExtendSeconds; got != 300 {
+		t.Fatalf("expected AutoExtendSeconds clamped to 300, got %d", got)
+	}
+
+	// Active task can extend up to cap (2).
+	if n, ok := am.TryReserveTaskExtension("10", 0, true); !ok || n != 1 {
+		t.Fatalf("ext 1 failed: n=%d ok=%v", n, ok)
+	}
+	// Idle task with no progress since last extension is refused.
+	if _, ok := am.TryReserveTaskExtension("10", 0, false); ok {
+		t.Fatal("expected stagnant idle task extension refused")
+	}
+	// Progress (doneCount > prev) allows second extension.
+	if n, ok := am.TryReserveTaskExtension("10", 1, false); !ok || n != 2 {
+		t.Fatalf("ext 2 with progress failed: n=%d ok=%v", n, ok)
+	}
+	// Cap reached.
+	if _, ok := am.TryReserveTaskExtension("10", 2, true); ok {
+		t.Fatal("expected extension cap enforced")
+	}
+
+	// Revive counter capped at MaxAutoExtensionsPerTask (2).
+	if n, ok := am.TryReserveTimeoutRevive("10"); !ok || n != 1 {
+		t.Fatalf("revive 1 failed: n=%d ok=%v", n, ok)
+	}
+	if n, ok := am.TryReserveTimeoutRevive("10"); !ok || n != 2 {
+		t.Fatalf("revive 2 failed: n=%d ok=%v", n, ok)
+	}
+	if _, ok := am.TryReserveTimeoutRevive("10"); ok {
+		t.Fatal("expected revive cap enforced")
+	}
+
+	am.ResetTaskTimeoutCounters("10")
+	if n, ok := am.TryReserveTaskExtension("10", 0, true); !ok || n != 1 {
+		t.Fatalf("expected reset to allow fresh extension, got n=%d ok=%v", n, ok)
+	}
+
+	am.RecordDecision(AutonomyDecision{Kind: "timeout_recovery", TaskID: "10", Action: "auto_extend", Summary: "ext"})
+	am.RecordDecision(AutonomyDecision{Kind: "timeout_recovery", TaskID: "10", Action: "auto_revive", Summary: "rev"})
+	st := am.StatusPayload(nil)["stats"].(AutonomyStats)
+	if st.TotalTimeoutExtensions != 1 || st.TotalTimeoutRevives != 1 {
+		t.Fatalf("unexpected timeout stats: %+v", st)
+	}
+}
+
+func TestDeadlineCoordinatorPreTimeoutHookExtendsDeadline(t *testing.T) {
+	e := NewEngine(nil)
+	m := &Manager{tasks: map[string]*Task{}}
+	e.m = m
+	task := &Task{
+		ID:             "77",
+		Status:         "running",
+		TimeoutSeconds: 10,
+		DeadlineAt:     time.Now().Add(100 * time.Millisecond).Unix(),
+	}
+	m.tasks[task.ID] = task
+
+	var calls int
+	e.SetPreTimeoutHook(func(_ context.Context, _ *Task) (int64, bool) {
+		calls++
+		if calls == 1 {
+			return time.Now().Add(1500 * time.Millisecond).Unix(), true
+		}
+		return 0, false
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.deadlineCoordinator(ctx, task)
+	}()
+
+	time.Sleep(400 * time.Millisecond)
+	if e.isSettling(task.ID) {
+		t.Fatal("task entered settling before extended deadline")
+	}
+	<-done
+	if calls < 2 {
+		t.Fatalf("expected pre-timeout hook called at least twice, got %d", calls)
+	}
+}
+
+func TestFinalPlannerRoundWaitTimeoutDoesNotHangSettling(t *testing.T) {
+	e := NewEngine(nil)
+	task := &Task{ID: "88", Status: "running", TimeoutSeconds: 10}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if met := e.runFinalPlannerRound(ctx, task, false); met {
+		t.Fatal("expected met=false when planner unavailable and ctx expires")
+	}
+}
+
+func TestAutoRecoverHandlerTimeoutBudgetGuard(t *testing.T) {
+	s := &Server{
+		m:        &Manager{tasks: map[string]*Task{}},
+		engine:   NewEngine(nil),
+		autonomy: NewAutonomyManager(nil),
+	}
+	// Non-timeout terminal task returns 409.
+	doneTask := &Task{ID: "91", Status: "done"}
+	s.m.tasks[doneTask.ID] = doneTask
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/tasks/91/auto-recover", nil)
+	req.SetPathValue("id", "91")
+	s.autoRecoverTaskHandler(rec, req)
+	if rec.Code != 409 {
+		t.Fatalf("done task auto-recover = %d, want 409", rec.Code)
+	}
+
+	// Settling timeout task returns 409.
+	toTask := &Task{ID: "92", Status: "timeout"}
+	toTask.Store = &db.ExplorationStore{}
+	s.m.tasks[toTask.ID] = toTask
+	s.engine.settling.Store(toTask.ID, true)
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest("POST", "/api/tasks/92/auto-recover", nil)
+	req2.SetPathValue("id", "92")
+	s.autoRecoverTaskHandler(rec2, req2)
+	if rec2.Code != 409 {
+		t.Fatalf("settling timeout task auto-recover = %d, want 409 (%s)", rec2.Code, rec2.Body.String())
 	}
 }

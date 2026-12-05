@@ -30,12 +30,15 @@ type AutonomyConfig struct {
 	AutoPostFinding          bool  `json:"auto_post_finding"`
 	AutoOrchestrate          bool  `json:"auto_orchestrate"`
 	AutoRecoverPlanner       bool  `json:"auto_recover_planner"`
+	AutoHandleTimeout        bool  `json:"auto_handle_timeout"`
 	ProfileID                int64 `json:"profile_id"`
 	MaxAutoDeepenPerTask     int   `json:"max_auto_deepen_per_task"`
 	MaxAutoRetestPerTask     int   `json:"max_auto_retest_per_task"`
 	MaxAutoChildren          int   `json:"max_auto_children"`
 	MaxOrchestrationDepth    int   `json:"max_orchestration_depth"`
 	MaxAutoRecoveriesPerTask int   `json:"max_auto_recoveries_per_task"`
+	AutoExtendSeconds        int   `json:"auto_extend_seconds"`
+	MaxAutoExtensionsPerTask int   `json:"max_auto_extensions_per_task"`
 }
 
 func envBoolTrue(key string) bool {
@@ -55,12 +58,15 @@ func defaultAutonomyConfig() AutonomyConfig {
 		AutoPostFinding:          true,
 		AutoOrchestrate:          true,
 		AutoRecoverPlanner:       true,
+		AutoHandleTimeout:        true,
 		ProfileID:                0,
 		MaxAutoDeepenPerTask:     5,
 		MaxAutoRetestPerTask:     5,
 		MaxAutoChildren:          3,
 		MaxOrchestrationDepth:    2,
 		MaxAutoRecoveriesPerTask: 6,
+		AutoExtendSeconds:        1800,
+		MaxAutoExtensionsPerTask: 4,
 	}
 }
 
@@ -93,6 +99,18 @@ func (c *AutonomyConfig) clamp() {
 	} else if c.MaxAutoRecoveriesPerTask > 30 {
 		c.MaxAutoRecoveriesPerTask = 30
 	}
+	if c.AutoExtendSeconds <= 0 {
+		c.AutoExtendSeconds = 1800
+	} else if c.AutoExtendSeconds < 300 {
+		c.AutoExtendSeconds = 300
+	} else if c.AutoExtendSeconds > 7200 {
+		c.AutoExtendSeconds = 7200
+	}
+	if c.MaxAutoExtensionsPerTask < 0 {
+		c.MaxAutoExtensionsPerTask = 0
+	} else if c.MaxAutoExtensionsPerTask > 20 {
+		c.MaxAutoExtensionsPerTask = 20
+	}
 }
 
 // AutonomyDecision records one autonomous decision taken by the control plane
@@ -116,6 +134,8 @@ type AutonomyStats struct {
 	TotalRetests           int `json:"total_retests"`
 	TotalSpawnedTasks      int `json:"total_spawned_tasks"`
 	TotalPlannerRecoveries int `json:"total_planner_recoveries"`
+	TotalTimeoutExtensions int `json:"total_timeout_extensions"`
+	TotalTimeoutRevives    int `json:"total_timeout_revives"`
 }
 
 // AutonomyManager owns the configuration, per-task autonomy limits, adaptive
@@ -124,38 +144,44 @@ type AutonomyManager struct {
 	pg *db.DB
 	mu sync.Mutex
 
-	cfg               AutonomyConfig
-	decisions         []AutonomyDecision
-	stats             AutonomyStats
-	taskStrategy      map[string]string
-	taskDeepens       map[string]int
-	taskRetests       map[string]int
-	actedFindings     map[int64]bool
-	reviewRetried     map[int64]bool
-	orchestratedTasks map[int64]bool
-	recoveryInFlight  map[string]bool
-	recoveryLastAt    map[string]time.Time
-	recoveryAttempts  map[string]int
-	recoveryLastDone  map[string]int
-	sandboxPaused     map[string]bool
+	cfg                AutonomyConfig
+	decisions          []AutonomyDecision
+	stats              AutonomyStats
+	taskStrategy       map[string]string
+	taskDeepens        map[string]int
+	taskRetests        map[string]int
+	actedFindings      map[int64]bool
+	reviewRetried      map[int64]bool
+	orchestratedTasks  map[int64]bool
+	recoveryInFlight   map[string]bool
+	recoveryLastAt     map[string]time.Time
+	recoveryAttempts   map[string]int
+	recoveryLastDone   map[string]int
+	sandboxPaused      map[string]bool
+	taskExtensions     map[string]int
+	taskExtLastDone    map[string]int
+	taskTimeoutRevives map[string]int
 }
 
 // NewAutonomyManager builds an AutonomyManager backed by pg (nil-tolerant for tests).
 func NewAutonomyManager(pg *db.DB) *AutonomyManager {
 	am := &AutonomyManager{
-		pg:                pg,
-		cfg:               defaultAutonomyConfig(),
-		taskStrategy:      map[string]string{},
-		taskDeepens:       map[string]int{},
-		taskRetests:       map[string]int{},
-		actedFindings:     map[int64]bool{},
-		reviewRetried:     map[int64]bool{},
-		orchestratedTasks: map[int64]bool{},
-		recoveryInFlight:  map[string]bool{},
-		recoveryLastAt:    map[string]time.Time{},
-		recoveryAttempts:  map[string]int{},
-		recoveryLastDone:  map[string]int{},
-		sandboxPaused:     map[string]bool{},
+		pg:                 pg,
+		cfg:                defaultAutonomyConfig(),
+		taskStrategy:       map[string]string{},
+		taskDeepens:        map[string]int{},
+		taskRetests:        map[string]int{},
+		actedFindings:      map[int64]bool{},
+		reviewRetried:      map[int64]bool{},
+		orchestratedTasks:  map[int64]bool{},
+		recoveryInFlight:   map[string]bool{},
+		recoveryLastAt:     map[string]time.Time{},
+		recoveryAttempts:   map[string]int{},
+		recoveryLastDone:   map[string]int{},
+		sandboxPaused:      map[string]bool{},
+		taskExtensions:     map[string]int{},
+		taskExtLastDone:    map[string]int{},
+		taskTimeoutRevives: map[string]int{},
 	}
 	am.loadConfig()
 	return am
@@ -225,6 +251,8 @@ func (am *AutonomyManager) Active(layer string) bool {
 		return cfg.AutoOrchestrate
 	case "recover":
 		return cfg.AutoRecoverPlanner
+	case "timeout":
+		return cfg.AutoHandleTimeout
 	default:
 		return true
 	}
@@ -262,6 +290,13 @@ func (am *AutonomyManager) RecordDecision(d AutonomyDecision) {
 		}
 	case "planner_recovery":
 		am.stats.TotalPlannerRecoveries++
+	case "timeout_recovery":
+		switch d.Action {
+		case "auto_extend":
+			am.stats.TotalTimeoutExtensions++
+		case "auto_revive":
+			am.stats.TotalTimeoutRevives++
+		}
 	}
 	am.decisions = append(am.decisions, d)
 	if len(am.decisions) > autonomyDecisionCap {
@@ -437,6 +472,61 @@ func (am *AutonomyManager) ResetTaskRecoveries(taskID string) {
 	am.mu.Lock()
 	delete(am.recoveryAttempts, taskID)
 	delete(am.recoveryLastAt, taskID)
+	delete(am.taskExtensions, taskID)
+	delete(am.taskExtLastDone, taskID)
+	delete(am.taskTimeoutRevives, taskID)
+	am.mu.Unlock()
+}
+
+// TryReserveTaskExtension checks and increments the per-task autonomous timeout
+// extension counter. Refuses when cap <= 0 or when an idle task made no progress
+// since its previous extension.
+func (am *AutonomyManager) TryReserveTaskExtension(taskID string, doneCount int, hasActive bool) (int, bool) {
+	if am == nil || taskID == "" {
+		return 0, false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if am.cfg.MaxAutoExtensionsPerTask <= 0 {
+		return 0, false
+	}
+	if !hasActive {
+		if prev, ok := am.taskExtLastDone[taskID]; ok && doneCount <= prev {
+			return 0, false
+		}
+	}
+	if am.taskExtensions[taskID] >= am.cfg.MaxAutoExtensionsPerTask {
+		return 0, false
+	}
+	am.taskExtensions[taskID]++
+	am.taskExtLastDone[taskID] = doneCount
+	return am.taskExtensions[taskID], true
+}
+
+// TryReserveTimeoutRevive checks and increments the per-task autonomous timeout
+// revive counter, bounded by MaxAutoExtensionsPerTask.
+func (am *AutonomyManager) TryReserveTimeoutRevive(taskID string) (int, bool) {
+	if am == nil || taskID == "" {
+		return 0, false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if am.cfg.MaxAutoExtensionsPerTask <= 0 || am.taskTimeoutRevives[taskID] >= am.cfg.MaxAutoExtensionsPerTask {
+		return 0, false
+	}
+	am.taskTimeoutRevives[taskID]++
+	return am.taskTimeoutRevives[taskID], true
+}
+
+// ResetTaskTimeoutCounters clears autonomous timeout extension and revive counters for taskID.
+func (am *AutonomyManager) ResetTaskTimeoutCounters(taskID string) {
+	if am == nil || taskID == "" {
+		return
+	}
+	am.mu.Lock()
+	delete(am.taskExtensions, taskID)
+	delete(am.taskExtLastDone, taskID)
+	delete(am.taskTimeoutRevives, taskID)
 	am.mu.Unlock()
 }
 

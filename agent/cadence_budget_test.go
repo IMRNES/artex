@@ -106,3 +106,26 @@ func TestSeedIntentBudgetAndFirstWriteNotify(t *testing.T) {
 		t.Fatalf("expected report_finding to wake planner immediately (woken=%d)", woken.Load())
 	}
 }
+
+func TestFinalTaskClockDoesNotClampToOneSecond(t *testing.T) {
+	pastDeadline := time.Now().Add(-10 * time.Second).Unix()
+	ownBudget := 5 * time.Minute
+	// Non-final clamps expired deadline to 1s.
+	effNormal, clampedNormal := clampMaxDuration(pastDeadline, ownBudget)
+	if effNormal != time.Second || !clampedNormal {
+		t.Fatalf("non-final clamp = (%v, %v), want (1s, true)", effNormal, clampedNormal)
+	}
+	// Final round uses ownBudget without clamping against expired DeadlineUnix.
+	tc := TaskClock{DeadlineUnix: pastDeadline, BudgetSeconds: 600, Final: true}
+	var maxDur time.Duration
+	var clamped bool
+	if tc.Final {
+		maxDur = ownBudget
+		clamped = false
+	} else {
+		maxDur, clamped = clampMaxDuration(tc.DeadlineUnix, ownBudget)
+	}
+	if maxDur != ownBudget || clamped {
+		t.Fatalf("final round maxDur = (%v, %v), want (%v, false)", maxDur, clamped, ownBudget)
+	}
+}

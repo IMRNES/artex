@@ -19,9 +19,11 @@ import (
 //   ④ wait for running workers to drain (bounded by grace) → ⑤ one final planner round → ⑥ set the terminal state (guarded)
 
 const (
-	settleDrainGrace     = 90 * time.Second // upper bound for running workers to finish gracefully; beyond it, hard cancel
-	deadlinePollInterval = 2 * time.Second  // poll interval while the deadline is unstamped / the LLM is not ready
-	deadlineMaxSleep     = 30 * time.Second // longest single sleep (allows periodic terminal-state re-checks)
+	settleDrainGrace         = 90 * time.Second // upper bound for running workers to finish gracefully; beyond it, hard cancel
+	deadlinePollInterval     = 2 * time.Second  // poll interval while the deadline is unstamped / the LLM is not ready
+	deadlineMaxSleep         = 30 * time.Second // longest single sleep (allows periodic terminal-state re-checks)
+	finalPlannerWaitTimeout  = 30 * time.Second // upper bound waiting for planner availability during settle
+	finalPlannerRoundTimeout = 3 * time.Minute  // upper bound for the final planner verdict round itself
 )
 
 // ---------- settling state ----------
@@ -227,6 +229,12 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			e.deadline.Store(t.ID, live)
 			continue
 		}
+		if pre := e.getPreTimeoutHook(); pre != nil {
+			if newDL, extended := pre(ctx, t); extended && newDL > dl {
+				e.deadline.Store(t.ID, newDL)
+				continue
+			}
+		}
 		e.settleTask(ctx, t, false)
 		return
 	}
@@ -306,13 +314,26 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 			e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 		}
 	}
-	if e.m == nil {
+	if e.m == nil || e.m.pg == nil {
 		return
 	}
-	won, err := e.m.SetTaskStatusGuarded(t.ID, status, endReason)
+	var won bool
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		won, err = e.m.SetTaskStatusGuarded(t.ID, status, endReason)
+		if err == nil {
+			break
+		}
+		if attempt < 2 && sleepCtx(ctx, time.Second) {
+			break
+		}
+	}
 	switch {
 	case err != nil:
 		log.Printf("[deadline] task %s failed to settle the terminal state: %v", t.ID, err)
+		if !isTerminalStatus(e.m.TaskStatus(t.ID)) {
+			e.settling.Delete(t.ID)
+		}
 	case won:
 		log.Printf("[deadline] task %s settle complete, terminal state=%s", t.ID, status)
 	default:
@@ -328,7 +349,12 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool)
 		return false
 	}
 	planner, _ := e.snapshotFor(t)
+	waitDeadline := time.Now().Add(finalPlannerWaitTimeout)
 	for planner == nil {
+		if time.Now().After(waitDeadline) {
+			log.Printf("[deadline] task %s final planner wait timed out (%s), settling without final round", t.ID, finalPlannerWaitTimeout)
+			return false
+		}
 		if sleepCtx(ctx, deadlinePollInterval) {
 			return false
 		}
@@ -342,7 +368,9 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool)
 	}
 	// Independent ctx (not wired to execCancel, so a pause/hard cancel cannot interrupt this
 	// final round), with Final injecting the task-timeout words.
-	fctx := e.clockCtx(ctx, t, !budget)
+	roundCtx, cancel := context.WithTimeout(ctx, finalPlannerRoundTimeout)
+	defer cancel()
+	fctx := e.clockCtx(roundCtx, t, !budget)
 	label := "task timeout settle"
 	if budget {
 		fctx = e.budgetRoundCtx(fctx, t, true)

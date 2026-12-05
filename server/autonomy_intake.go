@@ -58,7 +58,7 @@ Output strictly ONE JSON object (no markdown fence, no extra prose) with these f
   "preset": "one of the listed preset IDs or empty string \"\" for generic multi-surface pentest",
   "noise_profile": "off|quiet|balanced|aggressive",
   "supervisor_strategy": "steady|validation|offensive|stealth|guarded",
-  "timeout_seconds": 3600,
+  "timeout_seconds": 0,
   "plan_heartbeat_seconds": 600,
   "seed_first_intent": true,
   "llm_rotate": true,
@@ -69,7 +69,7 @@ Output strictly ONE JSON object (no markdown fence, no extra prose) with these f
 Guidance:
 - Pick "web" preset for HTTP/HTTPS apps & APIs, "recon" for domain/IP/CIDR discovery, "app" for APK/IPA mobile apps, "miniprogram" for WeChat wxapkg, "incident-response" for forensics/triage, or a matching doc:<id> doctrine if relevant; otherwise "".
 - Use "balanced" noise_profile by default, "quiet" + "stealth" supervisor_strategy for production/stealth requests, and "aggressive" + "offensive" for labs/CTFs/authorized deep pentests.
-- timeout_seconds must be between 600 and 14400; plan_heartbeat_seconds >= 600.
+- Use timeout_seconds=0 (no arbitrary wall-clock cutoff; task ends when goals are met or budget is reached) unless a specific time box is requested (600..86400); plan_heartbeat_seconds >= 600.
 - Set seed_first_intent=true so workers start probing immediately while the planner decomposes goals.
 - Set llm_rotate=true when multiple LLM profiles are available.`
 
@@ -214,7 +214,7 @@ func fallbackAutoTaskPlan(rawInput string, usableProfiles []int64) AutoTaskPlan 
 		Preset:               preset,
 		NoiseProfile:         noise,
 		SupervisorStrategy:   strategy,
-		TimeoutSeconds:       3600,
+		TimeoutSeconds:       0,
 		PlanHeartbeatSeconds: 600,
 		SeedFirstIntent:      true,
 		LLMRotate:            rotate,
@@ -277,14 +277,12 @@ func normalizeAutoTaskPlan(plan *AutoTaskPlan, req AutoTaskRequest, usableProfil
 		}
 	}
 
-	if plan.TimeoutSeconds < 600 {
-		if plan.TimeoutSeconds <= 0 {
-			plan.TimeoutSeconds = 3600
-		} else {
-			plan.TimeoutSeconds = 600
-		}
-	} else if plan.TimeoutSeconds > 14400 {
-		plan.TimeoutSeconds = 14400
+	if plan.TimeoutSeconds < 0 {
+		plan.TimeoutSeconds = 0
+	} else if plan.TimeoutSeconds > 0 && plan.TimeoutSeconds < 600 {
+		plan.TimeoutSeconds = 600
+	} else if plan.TimeoutSeconds > 86400 {
+		plan.TimeoutSeconds = 86400
 	}
 	if plan.PlanHeartbeatSeconds < 600 {
 		plan.PlanHeartbeatSeconds = 600

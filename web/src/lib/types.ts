@@ -1120,12 +1120,15 @@ export interface AutonomyConfig {
   auto_post_finding: boolean;
   auto_orchestrate: boolean;
   auto_recover_planner: boolean;
+  auto_handle_timeout: boolean;
   profile_id: number;
   max_auto_deepen_per_task: number;
   max_auto_retest_per_task: number;
   max_auto_children: number;
   max_orchestration_depth: number;
   max_auto_recoveries_per_task: number;
+  auto_extend_seconds: number;
+  max_auto_extensions_per_task: number;
 }
 
 export interface AutonomyStats {
@@ -1136,6 +1139,8 @@ export interface AutonomyStats {
   total_retests: number;
   total_spawned_tasks: number;
   total_planner_recoveries: number;
+  total_timeout_extensions: number;
+  total_timeout_revives: number;
 }
 
 export interface AutonomyDecision {

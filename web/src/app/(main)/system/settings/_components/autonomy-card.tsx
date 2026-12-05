@@ -23,12 +23,15 @@ const DEFAULT_CONFIG: AutonomyConfig = {
   auto_post_finding: true,
   auto_orchestrate: true,
   auto_recover_planner: true,
+  auto_handle_timeout: true,
   profile_id: 0,
   max_auto_deepen_per_task: 5,
   max_auto_retest_per_task: 5,
   max_auto_children: 3,
   max_orchestration_depth: 2,
   max_auto_recoveries_per_task: 6,
+  auto_extend_seconds: 1800,
+  max_auto_extensions_per_task: 4,
 };
 
 export function AutonomyCard() {
@@ -74,7 +77,13 @@ export function AutonomyCard() {
   };
 
   const toggleLayer = (
-    key: "auto_setup" | "auto_approve" | "auto_post_finding" | "auto_orchestrate" | "auto_recover_planner",
+    key:
+      | "auto_setup"
+      | "auto_approve"
+      | "auto_post_finding"
+      | "auto_orchestrate"
+      | "auto_recover_planner"
+      | "auto_handle_timeout",
     value: boolean,
   ) => {
     const next = { ...cfg, [key]: value };
@@ -157,6 +166,14 @@ export function AutonomyCard() {
               onCheckedChange={(v) => toggleLayer("auto_recover_planner", v)}
             />
           </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">{t("Auto-extend & revive timed-out tasks")}</span>
+            <Switch
+              checked={cfg.auto_handle_timeout}
+              disabled={loading || saving}
+              onCheckedChange={(v) => toggleLayer("auto_handle_timeout", v)}
+            />
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
@@ -216,7 +233,7 @@ export function AutonomyCard() {
               onChange={(e) => setCfg({ ...cfg, max_orchestration_depth: Number(e.target.value) || 1 })}
             />
           </div>
-          <div className="col-span-2 grid gap-1.5">
+          <div className="grid gap-1.5">
             <Label htmlFor="auto-recoveries-cap" className="text-xs">
               {t("Max auto-recoveries / task")}
             </Label>
@@ -228,6 +245,38 @@ export function AutonomyCard() {
               className="h-8 font-mono text-xs"
               value={cfg.max_auto_recoveries_per_task}
               onChange={(e) => setCfg({ ...cfg, max_auto_recoveries_per_task: Number(e.target.value) || 1 })}
+            />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="auto-extend-minutes" className="text-xs">
+              {t("Auto-extend step (minutes)")}
+            </Label>
+            <Input
+              id="auto-extend-minutes"
+              type="number"
+              min={5}
+              max={120}
+              className="h-8 font-mono text-xs"
+              value={Math.round((cfg.auto_extend_seconds || 1800) / 60)}
+              onChange={(e) =>
+                setCfg({ ...cfg, auto_extend_seconds: Math.max(5, Math.min(120, Number(e.target.value) || 30)) * 60 })
+              }
+            />
+          </div>
+          <div className="col-span-2 grid gap-1.5">
+            <Label htmlFor="auto-extensions-cap" className="text-xs">
+              {t("Max auto-extensions / task")}
+            </Label>
+            <Input
+              id="auto-extensions-cap"
+              type="number"
+              min={0}
+              max={20}
+              className="h-8 font-mono text-xs"
+              value={cfg.max_auto_extensions_per_task}
+              onChange={(e) =>
+                setCfg({ ...cfg, max_auto_extensions_per_task: Math.max(0, Number(e.target.value) || 0) })
+              }
             />
           </div>
         </div>
@@ -288,9 +337,17 @@ export function AutonomyCard() {
               <div className="font-mono font-semibold">{stats.total_spawned_tasks}</div>
               <div className="text-muted-foreground">{t("Spawned tasks")}</div>
             </div>
-            <div className="col-span-3 border-t pt-2">
-              <div className="font-mono font-semibold">{stats.total_planner_recoveries}</div>
-              <div className="text-muted-foreground">{t("Planner recoveries")}</div>
+            <div className="col-span-3 grid grid-cols-2 gap-2 border-t pt-2">
+              <div>
+                <div className="font-mono font-semibold">{stats.total_planner_recoveries}</div>
+                <div className="text-muted-foreground">{t("Planner recoveries")}</div>
+              </div>
+              <div>
+                <div className="font-mono font-semibold">
+                  {(stats.total_timeout_extensions ?? 0) + (stats.total_timeout_revives ?? 0)}
+                </div>
+                <div className="text-muted-foreground">{t("Timeout fixes")}</div>
+              </div>
             </div>
           </div>
         ) : null}

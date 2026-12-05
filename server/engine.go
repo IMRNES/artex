@@ -178,6 +178,11 @@ type Engine struct {
 	// in a blocked/stalled/waiting/needs_attention state (used by Full-Auto recovery).
 	onPlanningBlockedMu sync.RWMutex
 	onPlanningBlocked   func(ctx context.Context, t *Task, progress db.PlanningProgress)
+
+	// onPreTimeout is invoked by deadlineCoordinator right before entering settleTask,
+	// allowing Full-Auto mode to extend active tasks instead of settling prematurely.
+	onPreTimeoutMu sync.RWMutex
+	onPreTimeout   func(ctx context.Context, t *Task) (int64, bool)
 }
 
 // SetPlanningBlockedHook installs an asynchronous callback fired when a planning
@@ -192,6 +197,21 @@ func (e *Engine) getPlanningBlockedHook() func(ctx context.Context, t *Task, pro
 	e.onPlanningBlockedMu.RLock()
 	fn := e.onPlanningBlocked
 	e.onPlanningBlockedMu.RUnlock()
+	return fn
+}
+
+// SetPreTimeoutHook installs a callback consulted by deadlineCoordinator before
+// settling a timed-out task. Returning (newDeadlineUnix, true) extends the task.
+func (e *Engine) SetPreTimeoutHook(fn func(ctx context.Context, t *Task) (int64, bool)) {
+	e.onPreTimeoutMu.Lock()
+	e.onPreTimeout = fn
+	e.onPreTimeoutMu.Unlock()
+}
+
+func (e *Engine) getPreTimeoutHook() func(ctx context.Context, t *Task) (int64, bool) {
+	e.onPreTimeoutMu.RLock()
+	fn := e.onPreTimeout
+	e.onPreTimeoutMu.RUnlock()
 	return fn
 }
 

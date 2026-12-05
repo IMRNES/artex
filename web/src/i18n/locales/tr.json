@@ -2874,5 +2874,10 @@
   "Auto-recover": "Otomatik kurtar",
   "Toggle Full-Auto Agent Mode (AI Guardrails)": "Tam Otomatik Ajan Modunu değiştir (YZ Korumaları)",
   "Full-Auto: ON": "Tam Otomatik: AÇIK",
-  "Full-Auto: OFF": "Tam Otomatik: KAPALI"
+  "Full-Auto: OFF": "Tam Otomatik: KAPALI",
+  "No limit": "Sınır yok",
+  "Auto-extend & revive timed-out tasks": "Zaman aşımına uğrayan görevleri otomatik uzat ve yeniden başlat",
+  "Auto-extend step (minutes)": "Otomatik uzatma adımı (dakika)",
+  "Max auto-extensions / task": "Görev başına maks. otomatik uzatma",
+  "Timeout fixes": "Zaman aşımı düzeltmeleri"
 }

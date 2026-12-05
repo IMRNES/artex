@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +50,7 @@ func (s *Server) wireAutonomyRecovery() {
 		return
 	}
 	s.engine.SetPlanningBlockedHook(s.handlePlanningBlocked)
+	s.engine.SetPreTimeoutHook(s.handleTaskPreTimeout)
 }
 
 func (s *Server) handlePlanningBlocked(_ context.Context, t *Task, progress db.PlanningProgress) {
@@ -105,6 +107,14 @@ func (s *Server) stepAutonomyRecovery(ctx context.Context) {
 			continue
 		}
 		lifecycle := t.lifecycleSnapshot()
+		if lifecycle.Status == "timeout" {
+			if s.autonomy.Active("timeout") && !s.engine.isSettling(t.ID) && !s.isTaskBudgetEnded(t.ID) && t.Store != nil {
+				if _, _, err := s.reviveTimedOutTask(ctx, t, false); err != nil {
+					log.Printf("[autonomy-recovery] task %s timeout revive failed: %v", t.ID, err)
+				}
+			}
+			continue
+		}
 		if isTerminalStatus(lifecycle.Status) {
 			continue
 		}
@@ -135,10 +145,15 @@ func (s *Server) stepAutonomyRecovery(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		if progress.State != "needs_attention" && progress.State != "stalled" && progress.State != "waiting" {
+		if progress.State != "needs_attention" && progress.State != "stalled" && progress.State != "waiting" && progress.State != "retrying" {
 			continue
 		}
-		if progress.State != "needs_attention" && progress.NextCheck != nil && now.Before(*progress.NextCheck) {
+		if progress.State == "retrying" {
+			overdue := progress.NextCheck != nil && now.After(progress.NextCheck.Add(30*time.Second))
+			if progress.Failures < 2 && !overdue {
+				continue
+			}
+		} else if progress.State != "needs_attention" && progress.NextCheck != nil && now.Before(*progress.NextCheck) {
 			continue
 		}
 		snap, err := t.Store.PlanningSnapshot(ctx)
@@ -452,6 +467,22 @@ func (s *Server) autoRecoverTaskHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	lifecycle := t.lifecycleSnapshot()
+	if lifecycle.Status == "timeout" {
+		action, summary, err := s.reviveTimedOutTask(r.Context(), t, true)
+		if err != nil {
+			if strings.Contains(err.Error(), "budget") || strings.Contains(err.Error(), "settling") {
+				writeErr(w, 409, err.Error())
+			} else {
+				writeErr(w, 500, err.Error())
+			}
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"action":  action,
+			"summary": summary,
+		})
+		return
+	}
 	if isTerminalStatus(lifecycle.Status) {
 		writeErr(w, 409, "task is already terminal")
 		return
@@ -473,4 +504,148 @@ func (s *Server) autoRecoverTaskHandler(w http.ResponseWriter, r *http.Request) 
 		"action":  action,
 		"summary": summary,
 	})
+}
+
+func (s *Server) isTaskBudgetEnded(taskID string) bool {
+	if s.engine != nil && (s.engine.budgetBlocksPlan(taskID) || s.engine.budgetHardExhausted(taskID)) {
+		return true
+	}
+	if s.m != nil && s.m.pg != nil {
+		if id, err := strconv.ParseInt(taskID, 10, 64); err == nil && id > 0 {
+			var endReason string
+			if err := s.m.pg.QueryRow(`SELECT COALESCE(end_reason,'') FROM tasks WHERE id=$1`, id).Scan(&endReason); err == nil && endReason == db.EndReasonBudget {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) handleTaskPreTimeout(ctx context.Context, t *Task) (int64, bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[autonomy-timeout] pre-timeout hook panic: %v\n%s", r, debug.Stack())
+		}
+	}()
+	if s.autonomy == nil || !s.autonomy.Active("timeout") || t == nil || t.Store == nil || s.m == nil || s.m.pg == nil || s.engine == nil {
+		return 0, false
+	}
+	if s.engine.IsDeleting(t.ID) || s.isTaskBudgetEnded(t.ID) {
+		return 0, false
+	}
+	snap, err := t.Store.PlanningSnapshot(ctx)
+	if err != nil || snap.OpenGoals == 0 {
+		return 0, false
+	}
+	count, ok := s.autonomy.TryReserveTaskExtension(t.ID, snap.Done, snap.Ready > 0 || snap.Running > 0)
+	if !ok {
+		return 0, false
+	}
+	extSec := s.autonomy.GetConfig().AutoExtendSeconds
+	if extSec <= 0 {
+		extSec = 1800
+	}
+	newTimeout, dlUnix, err := s.m.ExtendTaskTimeout(t.ID, extSec)
+	if err != nil || dlUnix <= 0 {
+		return 0, false
+	}
+	summary := fmt.Sprintf("Auto-extended task #%s by +%ds (total=%ds, ext=%d)", t.ID, extSec, newTimeout, count)
+	rationale := fmt.Sprintf("Task had %d open goal(s) with active/progressing work at deadline.", snap.OpenGoals)
+	s.autonomy.RecordDecision(AutonomyDecision{
+		Kind:      "timeout_recovery",
+		TaskID:    t.ID,
+		Action:    "auto_extend",
+		Summary:   summary,
+		Rationale: rationale,
+	})
+	s.engine.emitActivity(t, db.Activity{
+		Worker:  "autonomy",
+		Kind:    "text",
+		Summary: summary,
+		Detail:  rationale,
+	})
+	return dlUnix, true
+}
+
+func (s *Server) reviveTimedOutTask(ctx context.Context, t *Task, force bool) (action, summary string, err error) {
+	if t == nil || t.Store == nil || s.engine == nil {
+		return "", "", fmt.Errorf("task store or engine unavailable")
+	}
+	if s.engine.IsDeleting(t.ID) {
+		return "skipped", "task is being deleted", nil
+	}
+	if s.engine.isSettling(t.ID) {
+		if force {
+			return "", "", fmt.Errorf("task is currently settling")
+		}
+		return "skipped", "task is currently settling", nil
+	}
+	if s.isTaskBudgetEnded(t.ID) {
+		if force {
+			return "", "", fmt.Errorf("task ended due to run budget exhaustion and cannot be revived")
+		}
+		return "skipped", "task ended due to run budget exhaustion", nil
+	}
+	snap, err := t.Store.PlanningSnapshot(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if !force && snap.OpenGoals == 0 {
+		return "skipped", "no open goals remaining", nil
+	}
+	count := 1
+	if !force && s.autonomy != nil {
+		if !s.autonomy.TryStartRecovery(t.ID, autonomyRecoveryCooldown) {
+			return "skipped", "recovery already in flight or cooling down", nil
+		}
+		defer s.autonomy.FinishRecovery(t.ID)
+		var ok bool
+		count, ok = s.autonomy.TryReserveTimeoutRevive(t.ID)
+		if !ok {
+			return "skipped", "autonomous timeout revive limit reached", nil
+		}
+	}
+	if t.TimeoutSeconds > 0 && s.m != nil && s.m.pg != nil {
+		extSec := 1800
+		if s.autonomy != nil && s.autonomy.GetConfig().AutoExtendSeconds > 0 {
+			extSec = s.autonomy.GetConfig().AutoExtendSeconds
+		}
+		if t.TimeoutSeconds < extSec {
+			_, _, _ = s.m.ExtendTaskTimeout(t.ID, extSec-t.TimeoutSeconds)
+		}
+	}
+	if intents, err := t.Store.ListByKind(db.KindIntent, 100); err == nil {
+		for _, n := range intents {
+			if n.State == "paused" {
+				_ = t.Store.SetNodeState(n.ID, "open")
+			}
+		}
+	}
+	_ = t.Store.ResetPlanningProgress(ctx)
+	queued, err := s.admitTask(t, "resume")
+	if err != nil {
+		return "", "", err
+	}
+	stateWord := "running"
+	if queued {
+		stateWord = "queued"
+	}
+	summary = fmt.Sprintf("Auto-revived timed-out task #%s (%s, attempt=%d)", t.ID, stateWord, count)
+	rationale := fmt.Sprintf("Task had %d open goal(s) remaining after timeout.", snap.OpenGoals)
+	if s.autonomy != nil {
+		s.autonomy.RecordDecision(AutonomyDecision{
+			Kind:      "timeout_recovery",
+			TaskID:    t.ID,
+			Action:    "auto_revive",
+			Summary:   summary,
+			Rationale: rationale,
+		})
+	}
+	s.engine.emitActivity(t, db.Activity{
+		Worker:  "autonomy",
+		Kind:    "text",
+		Summary: summary,
+		Detail:  rationale,
+	})
+	return "auto_revive", summary, nil
 }

@@ -683,9 +683,16 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// The planner has no wall-clock budget of its own; when a deadline exists, clamp
 	// MaxDuration to the remainder so a running planning round enters wrap-up when the
 	// task hits its deadline (timeout → task-timeout prompt; turns → per-run prompt).
-	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, p.runTimeout)
+	var maxDur time.Duration
+	var clamped bool
+	if tc.Final {
+		maxDur = p.runTimeout
+		clamped = false
+	} else {
+		maxDur, clamped = clampMaxDuration(tc.DeadlineUnix, p.runTimeout)
+	}
 	settle := wrapupSettlement("planner", nil)
-	if tc.DeadlineUnix > 0 {
+	if tc.DeadlineUnix > 0 && !tc.Final {
 		settle = wrapupSettlementForTask("planner", nil, clamped)
 	}
 	observedProvider := &planningProvider{Provider: p.prov, budget: budgetRound.Meter}

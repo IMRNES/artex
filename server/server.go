@@ -5124,6 +5124,9 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if s.autonomy != nil {
+		s.autonomy.ResetTaskTimeoutCounters(id)
+	}
 	if s.engine != nil {
 		s.engine.ExtendTaskDeadline(s.ctx, t, dlUnix)
 		s.engine.emitActivity(t, db.Activity{

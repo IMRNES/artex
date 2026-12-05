@@ -3549,7 +3549,9 @@ function CreateTaskSheet({
                       {autoPlan.preset ? <Badge variant="outline">{autoPlan.preset}</Badge> : null}
                       <Badge variant="outline">{autoPlan.supervisor_strategy}</Badge>
                       <Badge variant="outline">{autoPlan.noise_profile}</Badge>
-                      <Badge variant="outline">{Math.round(autoPlan.timeout_seconds / 60)}m</Badge>
+                      <Badge variant="outline">
+                        {autoPlan.timeout_seconds > 0 ? `${Math.round(autoPlan.timeout_seconds / 60)}m` : t("No limit")}
+                      </Badge>
                       {autoPlan.llm_rotate ? <Badge variant="outline">{t("LLM rotation")}</Badge> : null}
                     </div>
                     <div className="font-medium text-foreground">{autoPlan.name}</div>

@@ -508,6 +508,12 @@ function TaskDetailInner() {
               )}
             </>
           )}
+          {task.status === "timeout" && (
+            <Button size="sm" variant="default" onClick={() => void autoRecoverTask()} disabled={autoRecovering}>
+              {autoRecovering ? <Spinner data-icon="inline-start" /> : <BotIcon data-icon="inline-start" />}
+              {t("Auto-recover")}
+            </Button>
+          )}
           {canArchive ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>

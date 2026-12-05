@@ -2874,5 +2874,10 @@
   "Auto-recover": "Récupération auto",
   "Toggle Full-Auto Agent Mode (AI Guardrails)": "Basculer le mode agent entièrement automatique (garde-fous IA)",
   "Full-Auto: ON": "Auto complet : ACTIVÉ",
-  "Full-Auto: OFF": "Auto complet : DÉSACTIVÉ"
+  "Full-Auto: OFF": "Auto complet : DÉSACTIVÉ",
+  "No limit": "Aucune limite",
+  "Auto-extend & revive timed-out tasks": "Prolonger et relancer automatiquement les tâches expirées",
+  "Auto-extend step (minutes)": "Palier de prolongation auto (minutes)",
+  "Max auto-extensions / task": "Prolongations auto max / tâche",
+  "Timeout fixes": "Correctifs timeout"
 }
