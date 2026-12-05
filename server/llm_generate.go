@@ -18,8 +18,10 @@ func (s *Server) llmGenProfileID(requested int64) int64 {
 	if requested > 0 {
 		return requested
 	}
-	if p, err := s.m.pg.ActiveProfile(); err == nil && p != nil {
-		return p.ID
+	if s.m != nil && s.m.pg != nil {
+		if p, err := s.m.pg.ActiveProfile(); err == nil && p != nil {
+			return p.ID
+		}
 	}
 	return 0
 }
@@ -33,10 +35,12 @@ func (s *Server) llmGenerate(ctx context.Context, profileID int64, system, user 
 	// Pool failover: when the default/named profile returns an empty response or errors, switch to the next one in pool order
 	// (observed: glm anthropic long-code generation occasionally returns an empty stream while qwen works — shared by webshell/mutation).
 	ids := []int64{pid}
-	if pool, perr := s.m.pg.PoolProfiles(); perr == nil {
-		for _, p := range pool {
-			if p.ID != pid {
-				ids = append(ids, p.ID)
+	if s.m != nil && s.m.pg != nil {
+		if pool, perr := s.m.pg.PoolProfiles(); perr == nil {
+			for _, p := range pool {
+				if p.ID != pid {
+					ids = append(ids, p.ID)
+				}
 			}
 		}
 	}

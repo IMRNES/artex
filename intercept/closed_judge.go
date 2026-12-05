@@ -119,6 +119,17 @@ func operatorPolicy(prompt string) *ReviewPolicy {
 	return &ReviewPolicy{Text: string([]rune(text)[:PolicyRuneLimit]) + PolicyTruncatedMarker, Truncated: true}
 }
 
+// EvaluateClosedGuardrail runs the closed-question judge on (tool, arguments) and
+// returns the code-computed Decision along with the serialized judge input.
+func EvaluateClosedGuardrail(ctx context.Context, cp Completer, profileID int64, policy, tool string, arguments json.RawMessage) (Decision, []byte) {
+	return judgeClosed(ctx, cp, profileID, policy, tool, arguments)
+}
+
+// DecideClosedAnswers maps complete closed-question answers to (action, reason).
+func DecideClosedAnswers(answers []db.JudgeAnswer) (action, reason string) {
+	return decideClosed(answers)
+}
+
 // judgeClosed runs the closed-question judge. Every failure is ask, never allow
 // and never the configured fail action: arguments above the cap, invalid
 // arguments, a judge that is not wired, a failed call, or a reply that is not

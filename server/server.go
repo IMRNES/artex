@@ -92,6 +92,8 @@ type Server struct {
 
 	// supervisor watches the activity stream and injects strategic hints.
 	supervisor *Supervisor
+	// autonomy controls Full-Auto Agent Mode across setup, approvals, post-finding, and orchestration.
+	autonomy *AutonomyManager
 
 	// Tavily API-key pool rotation state (tavilypool.go).
 	tavilyMu      sync.Mutex
@@ -410,6 +412,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// safe on a fresh install.
 	s.surveySvc = survey.NewService(m.pg, dataDir)
 	s.supervisor = NewSupervisor(m, s.engine)
+	s.autonomy = NewAutonomyManager(m.pg)
 	// Ported FORANG subsystems need their startup initialisation: agent hooks,
 	// the internal loopback token, and the background loops/seeders. Without this
 	// they are reachable over HTTP but inert. Must run after supervisor exists.
@@ -1334,6 +1337,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerGateRoutes(mux)
 	s.registerNoaRoutes(mux)
 	s.registerNotifyRoutes(mux)
+	s.registerAutonomyRoutes(mux)
 	s.registerPluginRoutes(mux)
 	s.registerPocRoutes(mux)
 	s.registerPocSubRoutes(mux)

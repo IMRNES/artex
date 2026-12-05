@@ -301,6 +301,10 @@ func (s *Server) reviewFinding(id int64) {
 	verdict, ok := parseReviewVerdict(text)
 	if !ok {
 		log.Printf("[reviewer] finding %d parse failed: no metric in the answer raw=%s", id, preview(text, 200))
+		if s.autonomy != nil && s.autonomy.Active("post_finding") && s.autonomy.ClaimReviewRetry(id) {
+			_ = s.RequeueFindingReview(id)
+			return
+		}
 		s.setFindingReviewFailed(id, "review output could not be parsed")
 		return
 	}
@@ -325,6 +329,9 @@ func (s *Server) reviewFinding(id int64) {
 		return
 	}
 	log.Printf("[reviewer] finding %d %s: %s → cvss %.1f dubious=%v", id, f.VulnClass, severity, score, verdict.Dubious)
+	if s.autonomy != nil && s.autonomy.Active("post_finding") {
+		go s.onFindingReviewed(id, rev, severity, score)
+	}
 	// High-severity notification: only push when the review confirms high/critical, avoiding noise from inflated self-assessments.
 	if !verdict.Dubious && (severity == "high" || severity == "critical") {
 		if f2, err := s.m.pg.GetFinding(id); err == nil && f2 != nil {

@@ -205,6 +205,11 @@ type Reviewer func(ctx context.Context, profileID int64, prompt string, input Re
 // here, in code; the server layer only carries the text.
 type Completer func(ctx context.Context, profileID int64, system, user string) (text string, usedProfileID int64, err error)
 
+// AutoAskResolver evaluates an "ask" decision autonomously (used by Full-Auto mode).
+// When handled is true, HandleAsk immediately logs and returns allowed without waiting
+// for human intervention.
+type AutoAskResolver func(ctx context.Context, dec Decision, toolName string, input []byte) (handled bool, allowed bool, reason string)
+
 // Interceptor loads intercept rules from the database and evaluates them on
 // tool calls. It is safe for concurrent use.
 type Interceptor struct {
@@ -214,8 +219,9 @@ type Interceptor struct {
 	enabledTools map[string]bool // nil means not loaded yet
 	loadFailed   bool            // the last load failed; its error has been logged
 	pending      *pendingManager
-	reviewer     Reviewer  // nil = freeform LLM fallback judge not wired
-	completer    Completer // nil = closed-question judge not wired
+	reviewer     Reviewer        // nil = freeform LLM fallback judge not wired
+	completer    Completer       // nil = closed-question judge not wired
+	autoAsk      AutoAskResolver // nil = standard human-in-the-loop ask wait
 	// upstreamProxy reports whether target traffic leaves through an upstream
 	// egress proxy (nil = no). Injected by the server layer.
 	upstreamProxy func() bool
@@ -265,6 +271,13 @@ func (i *Interceptor) SetReviewer(r Reviewer) {
 func (i *Interceptor) SetCompleter(c Completer) {
 	i.mu.Lock()
 	i.completer = c
+	i.mu.Unlock()
+}
+
+// SetAutoAskResolver installs an autonomous resolver for "ask" decisions. Passing nil restores human wait.
+func (i *Interceptor) SetAutoAskResolver(fn AutoAskResolver) {
+	i.mu.Lock()
+	i.autoAsk = fn
 	i.mu.Unlock()
 }
 
@@ -897,6 +910,35 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	ruleID := dec.RuleID
 	taskID, agentName := taskInfoFromCtx(ctx)
 	taskEmit := taskEmitFromCtx(ctx)
+
+	i.mu.RLock()
+	autoAsk := i.autoAsk
+	i.mu.RUnlock()
+	if autoAsk != nil {
+		if handled, allowed, reason := autoAsk(ctx, dec, toolName, input); handled {
+			actionStr, status := "deny", "denied"
+			if allowed {
+				actionStr, status = "allow", "allowed"
+			}
+			decided := dec
+			decided.Action = actionStr
+			decided.Message = JudgeReason(actionStr, "[autonomy-guardrail] "+reason)
+			i.Log(ctx, convID, decided, toolName, input, status)
+			act := db.Activity{
+				Kind:    "text",
+				Summary: fmt.Sprintf("autonomy guardrail %s %s: %s", status, toolName, reason),
+			}
+			if convID != 0 && i.db != nil {
+				_, _ = i.db.AppendConvActivity(convID, act)
+			} else if taskEmit != nil {
+				taskEmit(act)
+			}
+			return allowed
+		}
+	}
+	if i.db == nil {
+		return false
+	}
 
 	audit := auditFor(ctx, dec, input, "pending")
 	pendingID, err := i.db.CreateInterceptPending(ruleID, convID, taskID, agentName, toolName, input, dec.Message, audit)

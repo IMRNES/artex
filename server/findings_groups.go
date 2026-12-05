@@ -122,52 +122,64 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	taskID, intentID, state, queued, statusCode, err := s.deepenFindingInternal(id, description, "manually submitted vulnerability deep-exploitation intent")
+	if err != nil {
+		writeErr(w, statusCode, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"task_id":   taskID,
+		"intent_id": i64s(intentID),
+		"state":     state,
+		"queued":    queued,
+	})
+}
+
+func (s *Server) deepenFindingInternal(id int64, description, actorSummary string) (taskID string, intentID int64, state string, queued bool, statusCode int, err error) {
+	if s.m == nil || s.m.pg == nil {
+		return "", 0, "", false, 503, errors.New("database unavailable")
+	}
 	finding, err := s.m.pg.GetFinding(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
+		return "", 0, "", false, 500, err
 	}
 	if finding == nil {
-		writeErr(w, 404, "finding not found")
-		return
+		return "", 0, "", false, 404, errors.New("finding not found")
 	}
 	if finding.TaskID == nil || finding.NodeID == nil {
-		writeErr(w, 409, "finding origin task or node is no longer available")
-		return
+		return "", 0, "", false, 409, errors.New("finding origin task or node is no longer available")
 	}
 	t, ok := s.m.Task(i64s(*finding.TaskID))
 	if !ok || t == nil {
-		writeErr(w, 409, "finding origin task is no longer available")
-		return
+		return "", 0, "", false, 409, errors.New("finding origin task is no longer available")
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "task is being deleted")
-		return
+		return "", 0, "", false, 409, errors.New("task is being deleted")
 	}
 	defer s.engine.decInflight(t.ID)
 
+	if strings.TrimSpace(actorSummary) == "" {
+		actorSummary = "manually submitted vulnerability deep-exploitation intent"
+	}
 	audit := db.Activity{
 		Worker:  "system",
 		Kind:    "text",
-		Summary: "manually submitted vulnerability deep-exploitation intent",
+		Summary: actorSummary,
 		Detail:  description,
 	}
-	intentID, audit, err := t.Store.AddFindingFollowUpIntent(id, *finding.NodeID, description, audit)
+	intentID, audit, err = t.Store.AddFindingFollowUpIntent(id, *finding.NodeID, description, audit)
 	if errors.Is(err, db.ErrFindingOriginUnavailable) {
-		writeErr(w, 409, "finding origin task or node is no longer available")
-		return
+		return "", 0, "", false, 409, errors.New("finding origin task or node is no longer available")
 	}
 	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
+		return "", 0, "", false, 500, err
 	}
-	queued, err := s.admitTask(t, "resume")
+	queued, err = s.admitTask(t, "resume")
 	if err != nil {
 		if rollbackErr := t.Store.DiscardOpenIntent(intentID); rollbackErr != nil {
 			err = errors.Join(err, fmt.Errorf("discard follow-up intent %d: %w", intentID, rollbackErr))
 		}
-		writeErr(w, 500, err.Error())
-		return
+		return "", 0, "", false, 500, err
 	}
 	// The audit row committed atomically with the intent. Publish that exact row;
 	// emitActivity would insert a second copy and break DB/SSE correspondence.
@@ -177,16 +189,11 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 	// observed at response time instead of always claiming it is still open. The
 	// task-level queued flag remains separate because a queued task intentionally
 	// keeps its Worker intent open until it receives a concurrency slot.
-	state := "open"
+	state = "open"
 	if current, stateErr := t.Store.GetNode(intentID); stateErr == nil && current != nil {
 		state = current.State
 	}
-	writeJSON(w, 200, map[string]any{
-		"task_id":   t.ID,
-		"intent_id": i64s(intentID),
-		"state":     state,
-		"queued":    queued,
-	})
+	return t.ID, intentID, state, queued, 200, nil
 }
 
 // requeueFindingReview puts a finding back in the LLM review queue. The review

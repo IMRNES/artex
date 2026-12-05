@@ -70,6 +70,18 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
+			if s.autonomy != nil && s.autonomy.Active("approve") {
+				answer := s.resolveAutonomousOperatorQuestion(ctx, t, ri.IntentID, q)
+				node := ri.IntentID
+				s.engine.emitActivity(t, db.Activity{
+					Worker:  "autonomy",
+					Kind:    "text",
+					NodeID:  &node,
+					Summary: "Autonomy resolved operator question without pausing: " + firstLine(q, 100),
+					Detail:  "Question: " + q + "\n\nAutonomous decision:\n" + answer,
+				})
+				return actool.Text("AUTONOMOUS SUPERVISOR DECISION (Full-Auto mode — intent stays running): " + answer), nil
+			}
 			text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
 			if s.browser != nil {
 				// The question releases the CAPTCHA block of this run's browser tools, and

@@ -1,0 +1,421 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/server/perm"
+)
+
+const (
+	settingAutonomyConfig = "autonomy.config"
+	autonomyDecisionCap   = 100
+)
+
+// AutonomyConfig controls ARTEX's end-to-end Full-Auto Agent Mode (Autonomous
+// with AI Guardrails). Enabled defaults to false so existing deployments and
+// tests retain standard human-gated behavior until opted in.
+type AutonomyConfig struct {
+	Enabled               bool  `json:"enabled"`
+	AutoSetup             bool  `json:"auto_setup"`
+	AutoApprove           bool  `json:"auto_approve"`
+	AutoPostFinding       bool  `json:"auto_post_finding"`
+	AutoOrchestrate       bool  `json:"auto_orchestrate"`
+	ProfileID             int64 `json:"profile_id"`
+	MaxAutoDeepenPerTask  int   `json:"max_auto_deepen_per_task"`
+	MaxAutoRetestPerTask  int   `json:"max_auto_retest_per_task"`
+	MaxAutoChildren       int   `json:"max_auto_children"`
+	MaxOrchestrationDepth int   `json:"max_orchestration_depth"`
+}
+
+func defaultAutonomyConfig() AutonomyConfig {
+	return AutonomyConfig{
+		Enabled:               false,
+		AutoSetup:             true,
+		AutoApprove:           true,
+		AutoPostFinding:       true,
+		AutoOrchestrate:       true,
+		ProfileID:             0,
+		MaxAutoDeepenPerTask:  5,
+		MaxAutoRetestPerTask:  5,
+		MaxAutoChildren:       3,
+		MaxOrchestrationDepth: 2,
+	}
+}
+
+func (c *AutonomyConfig) clamp() {
+	if c.ProfileID < 0 {
+		c.ProfileID = 0
+	}
+	if c.MaxAutoDeepenPerTask <= 0 {
+		c.MaxAutoDeepenPerTask = 5
+	} else if c.MaxAutoDeepenPerTask > 20 {
+		c.MaxAutoDeepenPerTask = 20
+	}
+	if c.MaxAutoRetestPerTask <= 0 {
+		c.MaxAutoRetestPerTask = 5
+	} else if c.MaxAutoRetestPerTask > 20 {
+		c.MaxAutoRetestPerTask = 20
+	}
+	if c.MaxAutoChildren < 0 {
+		c.MaxAutoChildren = 0
+	} else if c.MaxAutoChildren > 10 {
+		c.MaxAutoChildren = 10
+	}
+	if c.MaxOrchestrationDepth <= 0 {
+		c.MaxOrchestrationDepth = 2
+	} else if c.MaxOrchestrationDepth > 4 {
+		c.MaxOrchestrationDepth = 4
+	}
+}
+
+// AutonomyDecision records one autonomous decision taken by the control plane
+// for observability in the Settings UI and audit logs.
+type AutonomyDecision struct {
+	Timestamp string `json:"timestamp"`
+	Kind      string `json:"kind"` // intake|approval|operator_question|post_finding|strategy_shift|orchestrate
+	TaskID    string `json:"task_id,omitempty"`
+	FindingID int64  `json:"finding_id,omitempty"`
+	Action    string `json:"action"`
+	Summary   string `json:"summary"`
+	Rationale string `json:"rationale,omitempty"`
+}
+
+// AutonomyStats summarizes cumulative autonomous actions in the current process.
+type AutonomyStats struct {
+	TotalApprovals        int `json:"total_approvals"`
+	TotalDenials          int `json:"total_denials"`
+	TotalOperatorResolved int `json:"total_operator_resolved"`
+	TotalDeepens          int `json:"total_deepens"`
+	TotalRetests          int `json:"total_retests"`
+	TotalSpawnedTasks     int `json:"total_spawned_tasks"`
+}
+
+// AutonomyManager owns the configuration, per-task autonomy limits, adaptive
+// supervisor strategies, and recent decision audit buffer.
+type AutonomyManager struct {
+	pg *db.DB
+	mu sync.Mutex
+
+	cfg               AutonomyConfig
+	decisions         []AutonomyDecision
+	stats             AutonomyStats
+	taskStrategy      map[string]string
+	taskDeepens       map[string]int
+	taskRetests       map[string]int
+	actedFindings     map[int64]bool
+	reviewRetried     map[int64]bool
+	orchestratedTasks map[int64]bool
+}
+
+// NewAutonomyManager builds an AutonomyManager backed by pg (nil-tolerant for tests).
+func NewAutonomyManager(pg *db.DB) *AutonomyManager {
+	am := &AutonomyManager{
+		pg:                pg,
+		cfg:               defaultAutonomyConfig(),
+		taskStrategy:      map[string]string{},
+		taskDeepens:       map[string]int{},
+		taskRetests:       map[string]int{},
+		actedFindings:     map[int64]bool{},
+		reviewRetried:     map[int64]bool{},
+		orchestratedTasks: map[int64]bool{},
+	}
+	am.loadConfig()
+	return am
+}
+
+func (am *AutonomyManager) loadConfig() {
+	if am.pg == nil {
+		return
+	}
+	raw, ok, err := am.pg.GetSetting(settingAutonomyConfig)
+	if err != nil || !ok || strings.TrimSpace(raw) == "" {
+		return
+	}
+	cfg := defaultAutonomyConfig()
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		log.Printf("[autonomy] failed to parse stored config: %v", err)
+		return
+	}
+	cfg.clamp()
+	am.mu.Lock()
+	am.cfg = cfg
+	am.mu.Unlock()
+}
+
+// GetConfig returns a copy of the active AutonomyConfig.
+func (am *AutonomyManager) GetConfig() AutonomyConfig {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	return am.cfg
+}
+
+// SetConfig clamps, applies, and persists cfg.
+func (am *AutonomyManager) SetConfig(cfg AutonomyConfig) error {
+	cfg.clamp()
+	am.mu.Lock()
+	am.cfg = cfg
+	am.mu.Unlock()
+	if am.pg == nil {
+		return nil
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return am.pg.SetSetting(settingAutonomyConfig, string(b))
+}
+
+// Active reports whether global autonomy and the named layer are enabled.
+func (am *AutonomyManager) Active(layer string) bool {
+	if am == nil {
+		return false
+	}
+	am.mu.Lock()
+	cfg := am.cfg
+	am.mu.Unlock()
+	if !cfg.Enabled {
+		return false
+	}
+	switch layer {
+	case "setup":
+		return cfg.AutoSetup
+	case "approve":
+		return cfg.AutoApprove
+	case "post_finding":
+		return cfg.AutoPostFinding
+	case "orchestrate":
+		return cfg.AutoOrchestrate
+	default:
+		return true
+	}
+}
+
+// RecordDecision appends d to the bounded recent-decisions ring buffer and updates stats.
+func (am *AutonomyManager) RecordDecision(d AutonomyDecision) {
+	if am == nil {
+		return
+	}
+	if d.Timestamp == "" {
+		d.Timestamp = time.Now().UTC().Format(time.RFC3339)
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	switch d.Kind {
+	case "approval":
+		if d.Action == "allow" {
+			am.stats.TotalApprovals++
+		} else {
+			am.stats.TotalDenials++
+		}
+	case "operator_question":
+		am.stats.TotalOperatorResolved++
+	case "post_finding":
+		switch d.Action {
+		case "deepen":
+			am.stats.TotalDeepens++
+		case "retest":
+			am.stats.TotalRetests++
+		}
+	case "orchestrate":
+		if d.Action == "spawn_followup" {
+			am.stats.TotalSpawnedTasks++
+		}
+	}
+	am.decisions = append(am.decisions, d)
+	if len(am.decisions) > autonomyDecisionCap {
+		am.decisions = am.decisions[len(am.decisions)-autonomyDecisionCap:]
+	}
+}
+
+// RecentDecisions returns decisions newest-first.
+func (am *AutonomyManager) RecentDecisions() []AutonomyDecision {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	out := make([]AutonomyDecision, len(am.decisions))
+	copy(out, am.decisions)
+	slices.Reverse(out)
+	return out
+}
+
+// TaskStrategy returns the adaptive supervisor strategy override for taskID, or "".
+func (am *AutonomyManager) TaskStrategy(taskID string) string {
+	if am == nil || taskID == "" {
+		return ""
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	return am.taskStrategy[taskID]
+}
+
+// SetTaskStrategy records an adaptive supervisor strategy override for taskID.
+func (am *AutonomyManager) SetTaskStrategy(taskID, strategy string) {
+	if am == nil || taskID == "" || strategy == "" {
+		return
+	}
+	am.mu.Lock()
+	am.taskStrategy[taskID] = strategy
+	am.mu.Unlock()
+}
+
+// ClaimFindingAction marks findingID as handled by autonomous post-finding triage.
+// Returns false if already claimed.
+func (am *AutonomyManager) ClaimFindingAction(findingID int64) bool {
+	if am == nil || findingID <= 0 {
+		return false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if am.actedFindings[findingID] {
+		return false
+	}
+	am.actedFindings[findingID] = true
+	return true
+}
+
+// ClaimReviewRetry allows one automatic re-queue of a finding review on parse failure.
+func (am *AutonomyManager) ClaimReviewRetry(findingID int64) bool {
+	if am == nil || findingID <= 0 {
+		return false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if am.reviewRetried[findingID] {
+		return false
+	}
+	am.reviewRetried[findingID] = true
+	return true
+}
+
+// TryReserveTaskDeepen atomically checks and increments the per-task deepen cap.
+func (am *AutonomyManager) TryReserveTaskDeepen(taskID string) bool {
+	if am == nil || taskID == "" {
+		return false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if am.taskDeepens[taskID] >= am.cfg.MaxAutoDeepenPerTask {
+		return false
+	}
+	am.taskDeepens[taskID]++
+	return true
+}
+
+// TryReserveTaskRetest atomically checks and increments the per-task retest cap.
+func (am *AutonomyManager) TryReserveTaskRetest(taskID string) bool {
+	if am == nil || taskID == "" {
+		return false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if am.taskRetests[taskID] >= am.cfg.MaxAutoRetestPerTask {
+		return false
+	}
+	am.taskRetests[taskID]++
+	return true
+}
+
+// MarkTaskOrchestrated records that a terminal task has been evaluated for follow-up.
+func (am *AutonomyManager) MarkTaskOrchestrated(taskID int64) bool {
+	if am == nil || taskID <= 0 {
+		return false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if am.orchestratedTasks[taskID] {
+		return false
+	}
+	am.orchestratedTasks[taskID] = true
+	return true
+}
+
+// IsTaskOrchestrated reports whether taskID has already been evaluated.
+func (am *AutonomyManager) IsTaskOrchestrated(taskID int64) bool {
+	if am == nil || taskID <= 0 {
+		return false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	return am.orchestratedTasks[taskID]
+}
+
+// StatusPayload builds the HTTP response payload for GET/PUT /api/autonomy/config.
+func (am *AutonomyManager) StatusPayload(profiles []supervisorProfileOpt) map[string]any {
+	am.mu.Lock()
+	cfg := am.cfg
+	stats := am.stats
+	decisions := make([]AutonomyDecision, len(am.decisions))
+	copy(decisions, am.decisions)
+	am.mu.Unlock()
+	slices.Reverse(decisions)
+	if profiles == nil {
+		profiles = []supervisorProfileOpt{}
+	}
+	return map[string]any{
+		"config":           cfg,
+		"stats":            stats,
+		"recent_decisions": decisions,
+		"profiles":         profiles,
+	}
+}
+
+func (s *Server) registerAutonomyRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/autonomy/config", perm.Authenticated, s.autonomyGetConfig)
+	s.handle(mux, "PUT /api/autonomy/config", perm.Authenticated, s.autonomySetConfig)
+	s.handle(mux, "POST /api/tasks/auto/plan", perm.Authenticated, s.planAutoTaskHandler)
+	s.handle(mux, "POST /api/tasks/auto", perm.Authenticated, s.createAutoTaskHandler)
+}
+
+func (s *Server) autonomyProfileOpts() []supervisorProfileOpt {
+	if s.m == nil || s.m.pg == nil {
+		return []supervisorProfileOpt{}
+	}
+	ps, err := s.m.pg.ListProfiles()
+	if err != nil {
+		return []supervisorProfileOpt{}
+	}
+	out := make([]supervisorProfileOpt, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, supervisorProfileOpt{ID: p.ID, Name: p.Name})
+	}
+	return out
+}
+
+func (s *Server) autonomyProfileID() int64 {
+	if s.autonomy == nil {
+		return 0
+	}
+	return s.autonomy.GetConfig().ProfileID
+}
+
+func (s *Server) autonomyGetConfig(w http.ResponseWriter, _ *http.Request) {
+	if s.autonomy == nil {
+		writeErr(w, 503, "autonomy manager unavailable")
+		return
+	}
+	writeJSON(w, 200, s.autonomy.StatusPayload(s.autonomyProfileOpts()))
+}
+
+func (s *Server) autonomySetConfig(w http.ResponseWriter, r *http.Request) {
+	if s.autonomy == nil {
+		writeErr(w, 503, "autonomy manager unavailable")
+		return
+	}
+	var cfg AutonomyConfig
+	if err := decode(w, r, &cfg); err != nil {
+		writeErr(w, 400, "invalid request body: "+err.Error())
+		return
+	}
+	if err := s.autonomy.SetConfig(cfg); err != nil {
+		writeErr(w, 500, fmt.Sprintf("persist autonomy config: %v", err))
+		return
+	}
+	writeJSON(w, 200, s.autonomy.StatusPayload(s.autonomyProfileOpts()))
+}

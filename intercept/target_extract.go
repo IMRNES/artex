@@ -38,6 +38,7 @@ var noTargetTools = toolSet(
 	"list_task_worker_traces", "search_task_worker_traces", "get_task_node_detail",
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
+	"deepen_finding", "start_finding_retest",
 	"save_threat_model", "get_threat_model", "create_note", "list_notes",
 	"record_task_coverage", "list_task_coverage",
 	"save_guide", "list_guides", "get_guide",

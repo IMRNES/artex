@@ -1113,6 +1113,67 @@ export interface Settings {
 export type NoiseProfileName = "off" | "quiet" | "balanced" | "aggressive";
 
 // GET /api/settings/noise: the current profile and its per-host counters (current minute, no reset).
+export interface AutonomyConfig {
+  enabled: boolean;
+  auto_setup: boolean;
+  auto_approve: boolean;
+  auto_post_finding: boolean;
+  auto_orchestrate: boolean;
+  profile_id: number;
+  max_auto_deepen_per_task: number;
+  max_auto_retest_per_task: number;
+  max_auto_children: number;
+  max_orchestration_depth: number;
+}
+
+export interface AutonomyStats {
+  total_approvals: number;
+  total_denials: number;
+  total_operator_resolved: number;
+  total_deepens: number;
+  total_retests: number;
+  total_spawned_tasks: number;
+}
+
+export interface AutonomyDecision {
+  timestamp: string;
+  kind: string;
+  task_id?: string;
+  finding_id?: number;
+  action: string;
+  summary: string;
+  rationale?: string;
+}
+
+export interface AutonomyStatus {
+  config: AutonomyConfig;
+  stats: AutonomyStats;
+  recent_decisions: AutonomyDecision[];
+  profiles: { id: number; name: string }[];
+}
+
+export interface AutoTaskPlan {
+  name: string;
+  description: string;
+  goal: string;
+  preset: string;
+  noise_profile: string;
+  supervisor_strategy: string;
+  timeout_seconds: number;
+  plan_heartbeat_seconds: number;
+  seed_first_intent: boolean;
+  llm_rotate: boolean;
+  coverage_enabled: boolean;
+  llm_profile_ids?: number[];
+  rationale: string;
+  used_llm: boolean;
+}
+
+export interface AutoTaskCreateResult {
+  task: Task;
+  plan: AutoTaskPlan;
+}
+
 export interface NoiseStatus {
   profile: NoiseProfileName;
   hosts: {

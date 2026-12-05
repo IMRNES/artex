@@ -1044,6 +1044,19 @@ export const api = {
   settings: () => get<Settings>(`/settings`),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),
+  autonomyStatus: () => get<import("@/lib/types").AutonomyStatus>(`/autonomy/config`),
+  setAutonomyConfig: (cfg: import("@/lib/types").AutonomyConfig) =>
+    put<import("@/lib/types").AutonomyStatus>(`/autonomy/config`, cfg),
+  planAutoTask: (input: { input: string; name?: string; company_ids?: number[]; source_task_ids?: string[] }) =>
+    post<{ plan: import("@/lib/types").AutoTaskPlan }>(`/tasks/auto/plan`, input),
+  createAutoTask: (input: {
+    input: string;
+    name?: string;
+    category_id?: number;
+    company_ids?: number[];
+    source_task_ids?: string[];
+    credentials?: TaskCredentialInput[];
+  }) => post<import("@/lib/types").AutoTaskCreateResult>(`/tasks/auto`, input),
   // Run a real "test" search with the given (or saved) config to verify it works.
   testWebSearch: (patch: {
     web_search_backend?: string;

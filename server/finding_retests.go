@@ -79,51 +79,62 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "retest notes are limited to 4000 characters")
 		return
 	}
-	f, err := pg.GetFinding(id)
+	retest, created, statusCode, err := s.startFindingRetestInternal(r.Context(), id, req.Notes)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, statusCode, err.Error())
 		return
 	}
+	code := http.StatusOK
+	if created {
+		code = http.StatusAccepted
+	}
+	writeJSON(w, code, map[string]any{"retest": retest, "created": created})
+}
+
+func (s *Server) startFindingRetestInternal(ctx context.Context, id int64, notes string) (*db.FindingRetest, bool, int, error) {
+	if s.m == nil || s.m.pg == nil {
+		return nil, false, 503, errors.New("database unavailable")
+	}
+	pg := s.m.pg
+	notes = strings.TrimSpace(notes)
+	if utf8.RuneCountInString(notes) > 4000 {
+		return nil, false, 400, errors.New("retest notes are limited to 4000 characters")
+	}
+	f, err := pg.GetFinding(id)
+	if err != nil {
+		return nil, false, 500, err
+	}
 	if f == nil {
-		writeErr(w, 404, "finding not found")
-		return
+		return nil, false, 404, errors.New("finding not found")
 	}
 	a, err := pg.GetAgentByKey(db.FindingRetestAgentKey)
 	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
+		return nil, false, 500, err
 	}
 	if a == nil || !a.Enabled {
-		writeErr(w, 409, "the vulnerability retest agent does not exist or is not enabled; configure retester under Agent management")
-		return
+		return nil, false, 409, errors.New("the vulnerability retest agent does not exist or is not enabled; configure retester under Agent management")
 	}
 	for _, key := range []string{"get_finding_retest_context", "record_finding_retest_result"} {
 		t, err := pg.GetTool(key)
 		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
+			return nil, false, 500, err
 		}
 		if t == nil || !t.Enabled || !slices.Contains(t.Agents, a.Key) {
-			writeErr(w, 409, "enable and bind the tool for the retest agent: "+key)
-			return
+			return nil, false, 409, errors.New("enable and bind the tool for the retest agent: " + key)
 		}
 	}
 	if s.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
-		writeErr(w, 503, s.chatUnavailableReason())
-		return
+		return nil, false, 503, errors.New(s.chatUnavailableReason())
 	}
 	if s.ctx.Err() != nil {
-		writeErr(w, 503, "server is shutting down")
-		return
+		return nil, false, 503, errors.New("server is shutting down")
 	}
-	retest, conv, created, err := pg.CreateFindingRetest(r.Context(), id, req.Notes)
+	retest, conv, created, err := pg.CreateFindingRetest(ctx, id, notes)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeErr(w, 404, "finding not found")
-		return
+		return nil, false, 404, errors.New("finding not found")
 	}
 	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
+		return nil, false, 500, err
 	}
 	if created {
 		busyKey := s.convBusyKey(conv.ID)
@@ -132,11 +143,7 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		s.chatMu.Unlock()
 		s.runConversation(conv, retest.InitialMessage(), busyKey)
 	}
-	code := http.StatusOK
-	if created {
-		code = http.StatusAccepted
-	}
-	writeJSON(w, code, map[string]any{"retest": retest, "created": created})
+	return retest, created, 200, nil
 }
 
 // Both tools derive the finding from server-owned conversation context. Tool

@@ -92,6 +92,8 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolGetGuide(),
 		s.toolUpdateNote(),
 		s.toolCompleteNote(),
+		s.toolDeepenFinding(),
+		s.toolStartFindingRetest(),
 	}
 }
 
@@ -314,6 +316,8 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"timeout_seconds":        map[string]any{"type": "integer", "description": "optional: task-level timeout (seconds). When it fires, a graceful wrap-up runs and the task enters the timeout terminal state; empty or 0 = no time limit"},
 			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "optional: planner heartbeat interval (seconds). When this much time has passed since the last planning round ended/the task started with no trigger in between → run one planning round (deadlock backstop + wakes the planner to supervise in-flight workers). Empty or 0 = default 600 (10min);"},
 			"seed_first_intent":      map[string]any{"type": "boolean", "description": "optional: pass true to issue one seed intent at creation (content = description + goal) so a worker starts immediately without waiting for the first planner round (Auto should pass true when dispatching a user target/objective); default false (the standard plan-then-execute flow)."},
+			"preset":                 strParam("optional: methodology preset id (web/recon/miniprogram/app/incident-response or doc:<id>)"),
+			"auto_plan":              map[string]any{"type": "boolean", "description": "optional: pass true to let the AI intake planner auto-configure preset, expanded goal, timeout, supervisor strategy, and LLM rotation from description+goal."},
 		}, "description", "goal"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -326,6 +330,8 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				TimeoutSeconds       int             `json:"timeout_seconds"`
 				PlanHeartbeatSeconds int             `json:"plan_heartbeat_seconds"`
 				SeedFirstIntent      bool            `json:"seed_first_intent"`
+				Preset               string          `json:"preset"`
+				AutoPlan             bool            `json:"auto_plan"`
 			}
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.Description) == "" {
@@ -403,6 +409,37 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					}
 				}
 			}
+			var autoStrategy string
+			var autoRotate *bool
+			if a.AutoPlan || (s.autonomy != nil && s.autonomy.Active("setup")) {
+				if plan, perr := s.PlanAutoTask(ctx, AutoTaskRequest{
+					Input:         strings.TrimSpace(a.Description + " " + a.Goal),
+					CompanyIDs:    companyIDs,
+					SourceTaskIDs: a.SourceTaskIDs,
+				}); perr == nil {
+					if a.Preset == "" {
+						a.Preset = plan.Preset
+					}
+					if a.TimeoutSeconds == 0 {
+						a.TimeoutSeconds = plan.TimeoutSeconds
+					}
+					if a.PlanHeartbeatSeconds == 0 {
+						a.PlanHeartbeatSeconds = plan.PlanHeartbeatSeconds
+					}
+					if len(llmIDs) == 0 && len(plan.LLMProfileIDs) > 0 {
+						llmIDs = plan.LLMProfileIDs
+						r := plan.LLMRotate
+						autoRotate = &r
+					}
+					if !a.SeedFirstIntent && plan.SeedFirstIntent {
+						a.SeedFirstIntent = true
+					}
+					if len(a.Goal) < 80 {
+						a.Goal = plan.Goal
+					}
+					autoStrategy = plan.SupervisorStrategy
+				}
+			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
 				SourceTaskIDs:        sourceIDs,
 				CompanyIDs:           companyIDs,
@@ -413,9 +450,14 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
 				InterceptRules:       blockRules,
 				TargetGate:           gate,
+				LLMRotate:            autoRotate,
+				Preset:               a.Preset,
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if autoStrategy != "" && s.autonomy != nil {
+				s.autonomy.SetTaskStrategy(t.ID, autoStrategy)
 			}
 			if a.ParentRef != "" {
 				t.ParentRef = a.ParentRef
@@ -428,6 +470,60 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			// seed_first_intent defaults to false (the standard plan-then-execute flow); simple tasks may enable it to issue one work test directly.
 			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent)
 			return actool.Text(fmt.Sprintf("task created: %s", t.ID)), nil
+		})
+}
+
+func (s *Server) toolDeepenFinding() actool.CoreTool {
+	return wrTool("deepen_finding", "Queue a high-priority deep-exploitation or verification worker intent on the finding's origin task.",
+		objSchema(map[string]any{
+			"finding_id":  map[string]any{"type": "integer", "description": "the standalone finding ID (from list_task_findings)"},
+			"description": strParam("concrete instructions for the worker to deepen exploitation or verify impact"),
+		}, "finding_id", "description"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				FindingID   int64  `json:"finding_id"`
+				Description string `json:"description"`
+			}
+			_ = json.Unmarshal(in, &a)
+			if a.FindingID <= 0 || strings.TrimSpace(a.Description) == "" {
+				return actool.Errorf("finding_id and description are required"), nil
+			}
+			taskID, intentID, state, queued, _, err := s.deepenFindingInternal(a.FindingID, strings.TrimSpace(a.Description), "orchestrator submitted vulnerability deep-exploitation intent")
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return jsonResult(map[string]any{
+				"task_id":   taskID,
+				"intent_id": intentID,
+				"state":     state,
+				"queued":    queued,
+			})
+		})
+}
+
+func (s *Server) toolStartFindingRetest() actool.CoreTool {
+	return wrTool("start_finding_retest", "Trigger an independent retest session for a finding using the dedicated retester agent.",
+		objSchema(map[string]any{
+			"finding_id": map[string]any{"type": "integer", "description": "the standalone finding ID"},
+			"notes":      strParam("optional notes or verification instructions for the retester"),
+		}, "finding_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				FindingID int64  `json:"finding_id"`
+				Notes     string `json:"notes"`
+			}
+			_ = json.Unmarshal(in, &a)
+			if a.FindingID <= 0 {
+				return actool.Errorf("finding_id is required"), nil
+			}
+			retest, created, _, err := s.startFindingRetestInternal(ctx, a.FindingID, a.Notes)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return jsonResult(map[string]any{
+				"retest":  retest,
+				"created": created,
+			})
 		})
 }
 
@@ -647,6 +743,7 @@ func (s *Server) seedOrchestrationTools() {
 	}
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()
+	s.seedAutoAutonomyTools()
 	s.seedAutoGoalConstraintBindings()
 	s.seedPlannerDefaultBindings()
 	s.seedPlannerListAssetsBinding()
@@ -870,7 +967,7 @@ func (s *Server) reseedMainAgentPrompt() {
 // reseedAutoPrompt refreshes the Auto agent prompt to the hardened orchestration
 // default on existing DBs (once per flag; old versions remain in prompt history).
 func (s *Server) reseedAutoPrompt() {
-	const flag = "auto_prompt_orchestrator_v1"
+	const flag = "auto_prompt_orchestrator_v2"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -1193,6 +1290,22 @@ func (s *Server) seedWorkerReadbackRebind() {
 	}); err != nil {
 		log.Printf("[worker] failed to re-bind look-back/detail tools: %v", err)
 		return // on error the flag is not set; retried on next startup
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+func (s *Server) seedAutoAutonomyTools() {
+	const flag = "auto_autonomy_tools_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for _, t := range []actool.CoreTool{s.toolSpawnTask(), s.toolDeepenFinding(), s.toolStartFindingRetest()} {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.pg.RefreshToolDefaults(t.Name(), t.Description(), schema)
+	}
+	if err := s.m.pg.AddAgentToToolBinding("auto", []string{"deepen_finding", "start_finding_retest"}); err != nil {
+		log.Printf("[auto] autonomy tools binding failed: %v", err)
+		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")
 }

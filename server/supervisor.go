@@ -187,9 +187,15 @@ func (sv *Supervisor) Observe(t *Task, r db.Activity) {
 	}
 	sv.mu.Lock()
 	cfg := sv.cfg
-	if !cfg.Enabled {
+	autoOrchestrate := sv.srv != nil && sv.srv.autonomy != nil && sv.srv.autonomy.Active("orchestrate")
+	if !cfg.Enabled && !autoOrchestrate {
 		sv.mu.Unlock()
 		return
+	}
+	if autoOrchestrate && sv.srv != nil && sv.srv.autonomy != nil {
+		if override := sv.srv.autonomy.TaskStrategy(t.ID); override != "" {
+			cfg.Strategy = override
+		}
 	}
 	// A dedicated strategy for cleanup tasks: the default guarded hard-blocks deleting test
 	// data as destructive (305 was corrected into read-only in practice). The cleanup strategy
@@ -270,12 +276,13 @@ func supervisorDigestSummary(s string) string {
 // ---------- Analysis ----------
 
 type supervisorEpisode struct {
-	Phase      string   `json:"phase"`
-	Assessment string   `json:"assessment"`
-	Avoid      []string `json:"avoid"`
-	Next       []string `json:"next"`
-	Excluded   []string `json:"excluded"`
-	Tested     []string `json:"tested"`
+	Phase               string   `json:"phase"`
+	Assessment          string   `json:"assessment"`
+	RecommendedStrategy string   `json:"recommended_strategy,omitempty"`
+	Avoid               []string `json:"avoid"`
+	Next                []string `json:"next"`
+	Excluded            []string `json:"excluded"`
+	Tested              []string `json:"tested"`
 }
 
 const supervisorSystemPrompt = `You are the supervising observer of an authorised penetration test. You execute no tools and give the operator no instructions; from the call log and result summaries alone you judge what this agent has just been doing, whether it is making progress, and which strategy it should switch to next.
@@ -294,6 +301,7 @@ const supervisorSystemPrompt = `You are the supervising observer of an authorise
    - tested: conclusions newly confirmed as tested and effective this round
 4. The excluded/tested entries in the rolling state are established facts: if the main agent is redoing something already excluded, call it out by name under avoid
 5. When progress is healthy and the direction is right: give avoid/next/excluded/tested as empty arrays and keep assessment to one line as usual
+6. Optionally set recommended_strategy to one of steady|validation|offensive|stealth|guarded ONLY when the current phase or observed behavior clearly calls for switching strategy (e.g. "validation" when many unconfirmed findings need PoC checks, "offensive" when a promising foothold/RCE path opened, "stealth" when repeated 429/WAF blocks occur); otherwise omit it or leave ""
 
 [DISCIPLINE]
 - Judge only from the digest; do not invent what the truncated parts might say
@@ -303,7 +311,7 @@ const supervisorSystemPrompt = `You are the supervising observer of an authorise
 
 [OUTPUT]
 Output exactly one JSON object (no markdown code fence, no extra text):
-{"phase":"...","assessment":"one-line judgement","avoid":["..."],"next":["..."],"excluded":["..."],"tested":["..."]}`
+{"phase":"...","assessment":"one-line judgement","recommended_strategy":"","avoid":["..."],"next":["..."],"excluded":["..."],"tested":["..."]}`
 
 func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervisorTask, cfg SupervisorConfig) {
 	defer func() {
@@ -358,6 +366,24 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 		e.excluded = mergeCap(e.excluded, ep.Excluded, 20)
 	}
 	sv.mu.Unlock()
+
+	if ep.RecommendedStrategy != "" && ep.RecommendedStrategy != cfg.Strategy &&
+		sv.srv.autonomy != nil && sv.srv.autonomy.Active("orchestrate") {
+		sv.srv.autonomy.SetTaskStrategy(taskID, ep.RecommendedStrategy)
+		sv.srv.autonomy.RecordDecision(AutonomyDecision{
+			Kind:      "strategy_shift",
+			TaskID:    taskID,
+			Action:    ep.RecommendedStrategy,
+			Summary:   fmt.Sprintf("Supervisor shifted task #%s strategy: %s -> %s", taskID, cfg.Strategy, ep.RecommendedStrategy),
+			Rationale: ep.Assessment,
+		})
+		sv.eng.emitActivity(t, db.Activity{
+			Worker:  "autonomy",
+			Kind:    "text",
+			Summary: fmt.Sprintf("Adaptive supervisor switched strategy from %s to %s", cfg.Strategy, ep.RecommendedStrategy),
+			Detail:  ep.Assessment,
+		})
+	}
 
 	if len(ep.Avoid) == 0 && len(ep.Next) == 0 {
 		log.Printf("[supervisor] task %s: %s (no intervention suggested)", taskID, ep.Assessment)
@@ -468,6 +494,10 @@ func parseSupervisorEpisode(text string) (supervisorEpisode, error) {
 	case "recon", "enum", "vuln_mapping", "exploitation", "post", "report":
 	default:
 		ep.Phase = ""
+	}
+	ep.RecommendedStrategy = strings.ToLower(strings.TrimSpace(ep.RecommendedStrategy))
+	if _, ok := supervisorStrategies[ep.RecommendedStrategy]; !ok || ep.RecommendedStrategy == "cleanup" {
+		ep.RecommendedStrategy = ""
 	}
 	return ep, nil
 }
