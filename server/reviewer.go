@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -91,6 +92,115 @@ Output a single JSON object with fields av, ac, pr, ui, s, c, i, a (each taking 
 
 // flexBool is a lenient boolean: the model often returns write/dubious as the string "true" (same pitfall in the sentinel).
 type flexBool bool
+
+// reviewVerdict is the reviewer's answer: eight CVSS base metrics, the four
+// capability answers, dubious and a short reason.
+type reviewVerdict struct {
+	Av, Ac, Pr, Ui, S, C, I, A string
+	Read                       string   // none/partial/total
+	Write, Down, Cross         flexBool // the prompt requires all three to be true/false
+	Dubious                    flexBool
+	Reason                     string
+}
+
+// reviewVerdictFields maps each verdict field onto the lower-case names the
+// model uses when it ignores the "strict JSON" instruction and answers with
+// `key: value` lines instead. upper says the metric is an upper-case letter
+// (av/ac/pr/ui/s/c/i/a) so the token read off a line is up-cased; word says it is
+// a lower-case word (read). Production answers carry the whole sentence on the
+// same line ("read: partial. unauthenticated access to catalog data ... only"),
+// so only the leading token of the value is taken.
+var reviewVerdictFields = []struct {
+	name string
+	set  func(*reviewVerdict, string)
+}{
+	{"av", func(v *reviewVerdict, s string) { v.Av = strings.ToUpper(s) }},
+	{"ac", func(v *reviewVerdict, s string) { v.Ac = strings.ToUpper(s) }},
+	{"pr", func(v *reviewVerdict, s string) { v.Pr = strings.ToUpper(s) }},
+	{"ui", func(v *reviewVerdict, s string) { v.Ui = strings.ToUpper(s) }},
+	{"s", func(v *reviewVerdict, s string) { v.S = strings.ToUpper(s) }},
+	{"c", func(v *reviewVerdict, s string) { v.C = strings.ToUpper(s) }},
+	{"i", func(v *reviewVerdict, s string) { v.I = strings.ToUpper(s) }},
+	{"a", func(v *reviewVerdict, s string) { v.A = strings.ToUpper(s) }},
+	{"read", func(v *reviewVerdict, s string) { v.Read = strings.ToLower(s) }},
+	{"write", func(v *reviewVerdict, s string) { _ = v.Write.UnmarshalJSON([]byte(`"` + s + `"`)) }},
+	{"down", func(v *reviewVerdict, s string) { _ = v.Down.UnmarshalJSON([]byte(`"` + s + `"`)) }},
+	{"cross", func(v *reviewVerdict, s string) { _ = v.Cross.UnmarshalJSON([]byte(`"` + s + `"`)) }},
+	{"dubious", func(v *reviewVerdict, s string) { _ = v.Dubious.UnmarshalJSON([]byte(`"` + s + `"`)) }},
+}
+
+// firstToken returns the leading word of a line value: the part before the first
+// space or sentence punctuation, lower-cased. "partial." becomes "partial".
+func firstToken(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if i := strings.IndexAny(s, " 	.,;:"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.Trim(s, "`\"'")
+}
+
+// reviewMetricPattern finds one `key: value` pair anywhere in the answer, which
+// covers the two shapes the model actually produces: one metric per line, and
+// every metric crammed onto a single line with tight spacing
+// ("read:partial   write:false   down:false ... av:N   ac:L ...").
+var reviewMetricPattern = regexp.MustCompile(`(?i)(?:^|[\s,;|(\[-])(av|ac|pr|ui|s|c|i|a|read|write|down|cross|dubious)\s*:\s*([^\s,;|\])]+)`)
+
+// reviewReasonPattern finds the free-text reason: the rest of its line, since the
+// value is a sentence and not a token.
+var reviewReasonPattern = regexp.MustCompile(`(?im)^[\s\-*·•]*(?:reason|rationale)\s*:\s*(.+)$`)
+
+// parseReviewVerdict decodes the reviewer's answer. It takes the JSON object when
+// the model produced one (the instruction) and otherwise reads the `key: value`
+// pairs the model falls back to: 16 of 247 production findings came back in that
+// shape, and a strict json.Unmarshal alone marked every one of them failed with
+// no metric ever recorded. The first occurrence of a key wins, so a metric is not
+// overwritten by prose that mentions it again. ok is false only when no metric at
+// all was found, which leaves the record to the caller's failed state.
+func parseReviewVerdict(text string) (v reviewVerdict, ok bool) {
+	js := strings.TrimSpace(text)
+	if i := strings.Index(js, "{"); i >= 0 {
+		if j := strings.LastIndex(js, "}"); j > i {
+			js = js[i : j+1]
+		}
+	}
+	// A JSON object that carries no metric is not an answer, so it falls through
+	// to the pattern scan instead of passing as an all-empty verdict.
+	if err := json.Unmarshal([]byte(js), &v); err == nil && v.hasMetrics() {
+		return v, true
+	}
+	v = reviewVerdict{}
+	seen := make(map[string]bool, len(reviewVerdictFields))
+	for _, m := range reviewMetricPattern.FindAllStringSubmatch(text, -1) {
+		key := strings.ToLower(m[1])
+		if seen[key] {
+			continue
+		}
+		// A value read out of prose can carry the sentence's punctuation
+		// ("partial." / "false,"), which is not part of the metric.
+		value := strings.Trim(m[2], "`\"'*.,;")
+		for _, f := range reviewVerdictFields {
+			if f.name != key {
+				continue
+			}
+			f.set(&v, value)
+			seen[key] = true
+			ok = true
+			break
+		}
+	}
+	if m := reviewReasonPattern.FindStringSubmatch(text); m != nil {
+		v.Reason = strings.TrimSpace(m[1])
+	}
+	return v, ok
+}
+
+// hasMetrics reports whether the verdict carries at least one of the eight base
+// metrics. read/write/down/cross/dubious alone are not a verdict: without the
+// metrics there is no score to compute.
+func (v reviewVerdict) hasMetrics() bool {
+	return v.Av != "" || v.Ac != "" || v.Pr != "" || v.Ui != "" ||
+		v.S != "" || v.C != "" || v.I != "" || v.A != ""
+}
 
 // UnmarshalJSON accepts true/false as well as "true"/"false".
 func (b *flexBool) UnmarshalJSON(data []byte) error {
@@ -188,21 +298,9 @@ func (s *Server) reviewFinding(id int64) {
 		_ = s.RequeueFindingReview(id)
 		return
 	}
-	var verdict struct {
-		Av, Ac, Pr, Ui, S, C, I, A string
-		Read                       string   // none/partial/total
-		Write, Down, Cross         flexBool // the prompt requires all three to be true/false
-		Dubious                    flexBool
-		Reason                     string
-	}
-	js := strings.TrimSpace(text)
-	if i := strings.Index(js, "{"); i >= 0 {
-		if j := strings.LastIndex(js, "}"); j > i {
-			js = js[i : j+1]
-		}
-	}
-	if err := json.Unmarshal([]byte(js), &verdict); err != nil {
-		log.Printf("[reviewer] finding %d parse failed: %v raw=%s", id, err, preview(text, 200))
+	verdict, ok := parseReviewVerdict(text)
+	if !ok {
+		log.Printf("[reviewer] finding %d parse failed: no metric in the answer raw=%s", id, preview(text, 200))
 		s.setFindingReviewFailed(id, "review output could not be parsed")
 		return
 	}
