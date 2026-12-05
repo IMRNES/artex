@@ -531,20 +531,38 @@ func (d DocumentSummary) Chars() int {
 
 // Documents lists documents. limit <= 0 asks for 100.
 func (c *Client) Documents(ctx context.Context, limit int) ([]DocumentSummary, error) {
+	page, err := c.DocumentsPage(ctx, limit, 0)
+	return page.Items, err
+}
+
+// DocumentPage is one page of the document list plus the bank's total, which is
+// what a prune needs: without the total it cannot tell "the bank holds 40
+// documents" from "the bank holds 40 000 and this is page one".
+type DocumentPage struct {
+	Items []DocumentSummary `json:"items"`
+	Total int               `json:"total"`
+}
+
+// DocumentsPage lists one page of documents. limit <= 0 asks for 100; offset
+// pages through the bank oldest-first is NOT guaranteed, so a caller that
+// deletes while paging must re-list rather than advance the offset past rows it
+// just removed.
+func (c *Client) DocumentsPage(ctx context.Context, limit, offset int) (DocumentPage, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	raw, _, err := c.do(ctx, http.MethodGet, c.bankPath(fmt.Sprintf("/documents?limit=%d", limit)), nil, "")
+	if offset < 0 {
+		offset = 0
+	}
+	raw, _, err := c.do(ctx, http.MethodGet, c.bankPath(fmt.Sprintf("/documents?limit=%d&offset=%d", limit, offset)), nil, "")
 	if err != nil {
-		return nil, err
+		return DocumentPage{}, err
 	}
-	var out struct {
-		Items []DocumentSummary `json:"items"`
-	}
+	var out DocumentPage
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode document list: %w", err)
+		return DocumentPage{}, fmt.Errorf("decode document list: %w", err)
 	}
-	return out.Items, nil
+	return out, nil
 }
 
 // Document fetches one document summary by id.

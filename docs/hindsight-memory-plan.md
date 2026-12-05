@@ -912,6 +912,7 @@ Dua hal yang berbeda dari rencana awal, keduanya karena diuji langsung:
 | --- | --- | --- |
 | `append` memburuk kuadratik | 2,5 s → 12 s per append | satu dokumen per objek, `replace` |
 | `append` merusak JSON | array + teks → `Extra data` | hanya append array; idealnya tidak sama sekali |
+| bank tumbuh tanpa batas | tidak ada retensi di bank; ARTEX tidak menghapus dokumen saat task dihapus | `artex-memory-check -prune` (lihat bawah) |
 | kredensial bocor ke bank | AWS secret key lolos redaksi | redaksi di Go sebelum ZIP; bank hanya di tailnet |
 | impor tanpa `facts` = dokumen hantu | `memory_unit_count: 0`, tak pernah muncul di recall | gate fase 0 butir "fakta masuk" |
 | embedding mati → impor gagal | embedding lewat 100.114.80.3:8100 | retry + antrean; opsi provider `onnx` lokal |
@@ -941,6 +942,28 @@ daripada nilainya.
 Rollback: satu flag (`off`) mematikan pembaca, penulis berhenti mengirim, dan
 `DELETE /v1/default/banks/artex` menghapus seluruh bank. Tidak ada state ARTEX
 yang bergantung pada bank — graf eksplorasi tetap sumber kebenaran.
+
+### Retensi
+
+Bank tidak punya retensi sendiri, dan ARTEX tidak menghapus dokumen saat sebuah
+task dihapus: yang ikut terhapus adalah graf eksplorasinya, bukan memorinya. Jadi
+tanpa perawatan bank tumbuh monotonik, dan setiap recall membayarnya di latensi
+rerank. Perawatan ada di alat yang sama dengan gate fase 0:
+
+```
+# lihat dulu, tanpa menghapus
+artex-memory-check -bank artex -prune -dry-run
+
+# jaga maksimum 5000 dokumen dan buang yang lebih tua dari 90 hari
+artex-memory-check -bank artex -prune -max-docs 5000 -max-age 2160h
+```
+
+Dua aturan, keduanya konservatif: dokumen yang lebih tua dari `-max-age` dihapus
+tanpa melihat jumlah, dan selama bank memegang lebih dari `-max-docs` dokumen
+tertua yang pergi. Penghapusan per dokumen, jadi aman diulang setelah run yang
+terputus, dan daftar selalu dibaca ulang (bukan offset yang dinaikkan) karena
+menghapus menggeser halaman di bawah pemanggil. Timestamp yang tidak bisa dibaca
+tidak dianggap bukti umur: dokumennya dipertahankan.
 
 ---
 

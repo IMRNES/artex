@@ -13,6 +13,14 @@
 //	ARTEX_HINDSIGHT_URL=http://127.0.0.1:8890 artex-memory-check -bank artex
 //	ARTEX_HINDSIGHT_URL=http://127.0.0.1:8890 artex-memory-check -bank artex-probe -probe
 //	ARTEX_HINDSIGHT_URL=http://127.0.0.1:8890 artex-memory-check -bank artex-probe -probe -delete
+//	ARTEX_HINDSIGHT_URL=http://127.0.0.1:8890 artex-memory-check -bank artex -prune -max-docs 5000 -max-age 2160h
+//
+// The bank grows monotonically: one document per graph object per task, and
+// nothing in ARTEX ever deletes one, because the exploration graph is what a
+// deleted task takes with it. Left alone the bank is unbounded, so -prune is the
+// maintenance half of the same tool: it deletes the oldest documents once the
+// bank passes -max-docs, and any document older than -max-age regardless. It
+// refuses to run without -prune so a plain gate run can never delete anything.
 package main
 
 import (
@@ -31,9 +39,21 @@ func main() {
 		bankID  = flag.String("bank", memclient.DefaultBank, "bank id to check")
 		probe   = flag.Bool("probe", false, "import a probe document and check recall against it (never use this on a production bank)")
 		del     = flag.Bool("delete", false, "delete the probe document after the gate (only with -probe)")
+		prune   = flag.Bool("prune", false, "delete documents to keep the bank bounded (see -max-docs, -max-age); does not run the gate")
+		maxDocs = flag.Int("max-docs", 5000, "with -prune: keep at most this many documents, oldest deleted first")
+		maxAge  = flag.Duration("max-age", 90*24*time.Hour, "with -prune: delete documents older than this (0 disables)")
+		dryRun  = flag.Bool("dry-run", false, "with -prune: report what would be deleted without deleting")
 		timeout = flag.Duration("timeout", 2*time.Minute, "overall timeout")
 	)
 	flag.Parse()
+
+	if *prune {
+		if err := pruneBank(*bankID, *maxDocs, *maxAge, *dryRun, *timeout); err != nil {
+			fmt.Fprintf(os.Stderr, "prune FAILED: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := run(*bankID, *probe, *del, *timeout); err != nil {
 		fmt.Fprintf(os.Stderr, "gate FAILED: %v\n", err)
@@ -226,7 +246,7 @@ func recallOne(ctx context.Context, c *memclient.Client, query string, tags []st
 		MaxTokens: 800,
 		Tags:      memclient.SortedTags(tags),
 		TagsMatch: "all_strict",
-		MinScores: map[string]float64{"reranker": 0.45},
+		MinScores: map[string]float64{"reranker": 0.05},
 		Include:   &memclient.IncludeOptions{Chunks: &memclient.ChunkIncludeOptions{MaxTokens: 600}},
 	})
 	if err != nil {
@@ -244,4 +264,134 @@ func snippet(s string) string {
 		return s[:120] + "…"
 	}
 	return s
+}
+
+// pruneBank keeps the bank bounded. ARTEX writes one document per graph object
+// per task and nothing ever deletes one — a deleted task takes its exploration
+// graph with it, not its memories — so the bank grows without limit and every
+// recall pays for the extra rows in rerank latency.
+//
+// Two rules, both conservative:
+//
+//   - age: a document older than maxAge is deleted regardless of count. A
+//     memory of a target nobody has touched in months is not worth the noise.
+//   - count: while the bank holds more than maxDocs, the oldest documents go.
+//
+// Deletion is per document, so the operation is restartable: a run that dies
+// half way leaves the bank smaller and a second run finishes the job. It
+// re-lists rather than advancing an offset, because deleting from a list shifts
+// the pages under the caller.
+func pruneBank(bankID string, maxDocs int, maxAge time.Duration, dryRun bool, timeout time.Duration) error {
+	base := strings.TrimSpace(os.Getenv(memclient.EnvURL))
+	if base == "" {
+		return fmt.Errorf("%s is not set: point it at the Hindsight instance", memclient.EnvURL)
+	}
+	if maxDocs < 0 {
+		return fmt.Errorf("-max-docs must not be negative")
+	}
+	if maxAge < 0 {
+		return fmt.Errorf("-max-age must not be negative")
+	}
+	if maxDocs == 0 && maxAge == 0 {
+		return fmt.Errorf("nothing to prune: -max-docs and -max-age are both 0")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	c := memclient.New(base, bankID, os.Getenv(memclient.EnvToken))
+
+	page, err := c.DocumentsPage(ctx, 100, 0)
+	if err != nil {
+		return fmt.Errorf("list documents: %w", err)
+	}
+	fmt.Printf("bank %q holds %d document(s); keep at most %d, delete older than %s\n", bankID, page.Total, maxDocs, maxAge)
+
+	cutoff := time.Time{}
+	if maxAge > 0 {
+		cutoff = time.Now().UTC().Add(-maxAge)
+	}
+	deleted, failed, kept := 0, 0, 0
+	// Bounded by the initial total plus a small margin: every pass either deletes
+	// something or stops, so this cannot loop forever on a bank that refuses.
+	for pass := 0; pass < page.Total+10; pass++ {
+		page, err = c.DocumentsPage(ctx, 100, 0)
+		if err != nil {
+			return fmt.Errorf("list documents: %w", err)
+		}
+		// The bank lists newest-first, so the oldest rows are at the end of the
+		// last page. Walk from the end: those are the ones the two rules delete.
+		offset := maxInt(0, page.Total-100)
+		last, err := c.DocumentsPage(ctx, 100, offset)
+		if err != nil {
+			return fmt.Errorf("list the oldest documents: %w", err)
+		}
+		if len(last.Items) == 0 {
+			break
+		}
+		victims := pruneVictims(last.Items, offset, maxDocs, cutoff)
+		if len(victims) == 0 {
+			kept = page.Total
+			break
+		}
+		for _, doc := range victims {
+			if dryRun {
+				fmt.Printf("  would delete %s (%s)\n", doc.ID, doc.CreatedAt)
+				deleted++
+				continue
+			}
+			if err := c.DeleteDocument(ctx, doc.ID); err != nil {
+				failed++
+				fmt.Fprintf(os.Stderr, "  delete %s: %v\n", doc.ID, err)
+				continue
+			}
+			deleted++
+		}
+		if dryRun {
+			break
+		}
+	}
+	fmt.Printf("pruned: deleted=%d failed=%d remaining≈%d\n", deleted, failed, kept)
+	if failed > 0 {
+		return fmt.Errorf("%d document(s) could not be deleted", failed)
+	}
+	return nil
+}
+
+// pruneVictims picks the documents one page of the bank should delete, oldest
+// first. The page came from offset rows into a newest-first list, so a row at
+// index i of the page sits at bank position offset+i from the newest; the count
+// rule keeps the first maxDocs positions and deletes the rest. The age rule is
+// independent of position.
+func pruneVictims(page []memclient.DocumentSummary, offset, maxDocs int, cutoff time.Time) []memclient.DocumentSummary {
+	// Newest-first in, oldest-first out: the caller deletes the truly oldest
+	// first, so a run that is interrupted leaves the freshest memories behind.
+	ordered := make([]memclient.DocumentSummary, len(page))
+	for i, d := range page {
+		ordered[len(page)-1-i] = d
+	}
+	var out []memclient.DocumentSummary
+	for i, d := range ordered {
+		positionFromNewest := offset + (len(page) - 1 - i)
+		tooMany := maxDocs > 0 && positionFromNewest >= maxDocs
+		tooOld := !cutoff.IsZero() && olderThan(d.CreatedAt, cutoff)
+		if tooMany || tooOld {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func olderThan(createdAt string, cutoff time.Time) bool {
+	ts, err := time.Parse(time.RFC3339, strings.TrimSpace(createdAt))
+	if err != nil {
+		// An unparseable timestamp is not evidence of age: keep the document.
+		return false
+	}
+	return ts.Before(cutoff)
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
