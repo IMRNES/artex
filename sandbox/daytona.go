@@ -541,6 +541,29 @@ func (b *DaytonaBackend) waitStarted(ctx context.Context, id string) (string, er
 	}
 }
 
+// daytonaExecEnv removes panel-local egress settings from the env sent to the
+// sandbox. Daytona enforces egress with its own network/domain allow-lists: there
+// is no recording MITM and no panel-host CA inside the sandbox, and the panel's
+// loopback proxy is not reachable from there. Leaving those variables set makes
+// curl fail with exit 77 (unable to read the CA certificate file) before the
+// agent can even record the read-only baseline the stateful guard requires.
+func daytonaExecEnv(env map[string]string) map[string]string {
+	if len(env) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(env))
+	for k, v := range env {
+		switch strings.ToUpper(k) {
+		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+			"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE",
+			"GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY":
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
 // execCommand runs the wrapped argv and splits the merged output into stdout and
 // stderr.
 //
@@ -576,8 +599,8 @@ func (b *DaytonaBackend) execCommand(ctx context.Context, dt *daytonaTask, req E
 	if req.Workdir != "" {
 		body["cwd"] = daytonaRemoteWorkdir(b.cfg.RemoteWorkspace, req.Workdir)
 	}
-	if len(req.Env) > 0 {
-		body["envs"] = req.Env
+	if envs := daytonaExecEnv(req.Env); len(envs) > 0 {
+		body["envs"] = envs
 	}
 	raw, err := b.toolbox(ctx, dt, http.MethodPost, "/process/execute", body)
 	if err != nil {

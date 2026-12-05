@@ -400,6 +400,47 @@ func TestDaytonaExecSplitsStreamsAndCreatesSandboxOnce(t *testing.T) {
 	}
 }
 
+func TestDaytonaExecDropsPanelProxyAndCAEnv(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+
+	var envs map[string]any
+	f.execFunc = func(_ *fakeSandbox, body map[string]any) (int, string) {
+		envs, _ = body["envs"].(map[string]any)
+		return 0, "ok\n"
+	}
+	_, err := b.Exec(context.Background(), "task-4", ExecRequest{
+		Argv:      []string{"bash", "-c", "curl -sS https://sandbox-login.example/"},
+		TimeoutMS: 5000,
+		// Proxy variables are already refused by ValidateExecRequest; the CA
+		// variables are the ones that actually leak through FilterPanelEnv.
+		Env: map[string]string{
+			"NODE_USE_ENV_PROXY":  "1",
+			"SSL_CERT_FILE":       "/opt/artex/data/traffic/_ca/mitmproxy-ca.pem",
+			"CURL_CA_BUNDLE":      "/opt/artex/data/traffic/_ca/mitmproxy-ca.pem",
+			"REQUESTS_CA_BUNDLE":  "/opt/artex/data/traffic/_ca/mitmproxy-ca.pem",
+			"GIT_SSL_CAINFO":      "/opt/artex/data/traffic/_ca/mitmproxy-ca.pem",
+			"NODE_EXTRA_CA_CERTS": "/opt/artex/data/traffic/_ca/mitmproxy-ca.pem",
+			"KEEP_ME":             "yes",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envs == nil {
+		t.Fatal("no envs reached the sandbox")
+	}
+	for _, k := range []string{"NODE_USE_ENV_PROXY", "SSL_CERT_FILE", "CURL_CA_BUNDLE",
+		"REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"} {
+		if _, ok := envs[k]; ok {
+			t.Errorf("panel-local env %q leaked into the Daytona sandbox", k)
+		}
+	}
+	if envs["KEEP_ME"] != "yes" {
+		t.Errorf("unrelated env was dropped: %v", envs)
+	}
+}
+
 func TestDaytonaExecPullsWorkspaceBack(t *testing.T) {
 	f, srv := newFakeDaytona(t)
 	b := newTestDaytona(t, f, srv)
