@@ -5,6 +5,16 @@ import * as React from "react";
 import { EyeIcon, GitCompareIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  type AgentEditorForm,
+  agentEditorReducer,
+  initialAgentEditorState,
+} from "@/components/_state/agent-editor.reducer";
+import {
+  agentTriggersTabReducer,
+  createAgentTriggersTabState,
+  type TriggerForm,
+} from "@/components/_state/agent-triggers-tab.reducer";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,27 +37,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import type {
-  Agent,
-  AgentDetail,
-  AgentTrigger,
-  MCPServer,
-  PromptVar,
-  PromptVersion,
-  Settings,
-  SkillItem,
-  Tool,
-} from "@/lib/types";
+import type { Agent, AgentTrigger, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 // Renders a translated string, turning <b>…</b> spans into bold elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
-  let offset = 0;
-  return s.split(/<b>(.*?)<\/b>/).map((part, i) => {
-    const start = offset;
-    offset += part.length;
-    return i % 2 === 1 ? <b key={`${start}-${part}`}>{part}</b> : part;
-  });
+  return s.split(/<b>(.*?)<\/b>/).map((part, i) => (i % 2 === 1 ? <b key={i}>{part}</b> : part));
 }
 
 // Traffic tools are host tools gated by the global traffic capture switch: bindable, but
@@ -58,55 +53,49 @@ const TRAFFIC_TOOL_KEYS = new Set(["traffic_search", "traffic_get"]);
 // drawer (and reused full-page for deep links). Tabs: Config & Prompt / MCP / Skill /
 // Tools. Config + prompt save as before; visibility + tool bindings toggle live.
 export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
-  const [detail, setDetail] = React.useState<AgentDetail | null>(null);
-  const [versions, setVersions] = React.useState<PromptVersion[]>([]);
-  const [variables, setVariables] = React.useState<PromptVar[]>([]);
-  const [mcp, setMcp] = React.useState<MCPServer[]>([]);
-  const [skills, setSkills] = React.useState<SkillItem[]>([]);
-  const [tools, setTools] = React.useState<Tool[]>([]);
-  const [loaded, setLoaded] = React.useState(false);
-  const [viewVer, setViewVer] = React.useState<PromptVersion | null>(null);
-  const [diffVer, setDiffVer] = React.useState<PromptVersion | null>(null);
-
-  const [prompt, setPrompt] = React.useState("");
-  const [mcpVisible, setMcpVisible] = React.useState<number[]>([]);
-  const [skillVisible, setSkillVisible] = React.useState<string[]>([]);
-  const [preview, setPreview] = React.useState("");
-  const [maxTurns, setMaxTurns] = React.useState("0");
-  const [runSecs, setRunSecs] = React.useState("600");
-  // "" = follow (unbound); otherwise a profile id string
-  const [llmProfileId, setLlmProfileId] = React.useState("");
-  const [llmProfiles, setLlmProfiles] = React.useState<NonNullable<AgentDetail["llm_profiles"]>>([]);
-  const [webSearch, setWebSearch] = React.useState(false);
-  const [interactiveShell, setInteractiveShell] = React.useState(false);
-  const [wrapup, setWrapup] = React.useState("");
-  const [wrapupDefault, setWrapupDefault] = React.useState("");
-  const [wrapupTurns, setWrapupTurns] = React.useState("0");
-  const [wrapupTurnsDefault, setWrapupTurnsDefault] = React.useState(5);
-  // task-level timeout wrap-up prompt (worker/planner only)
-  const [ttSupported, setTtSupported] = React.useState(false);
-  const [ttWrapup, setTtWrapup] = React.useState("");
-  const [ttWrapupDefault, setTtWrapupDefault] = React.useState("");
-  const [ttTurns, setTtTurns] = React.useState("0");
-  const [ttTurnsDefault, setTtTurnsDefault] = React.useState(5);
-  const [settings, setSettings] = React.useState<Settings | null>(null);
+  const [state, dispatch] = React.useReducer(agentEditorReducer, initialAgentEditorState);
+  const { detail, loaded, versions, variables, llmProfiles } = state.agent;
+  const {
+    wrapup: wrapupDefault,
+    wrapupTurns: wrapupTurnsDefault,
+    ttSupported,
+    ttWrapup: ttWrapupDefault,
+    ttTurns: ttTurnsDefault,
+  } = state.defaults;
+  const {
+    prompt,
+    maxTurns,
+    runSecs,
+    llmProfileId,
+    webSearch,
+    interactiveShell,
+    wrapup,
+    wrapupTurns,
+    ttWrapup,
+    ttTurns,
+  } = state.form;
+  const { mcp: mcpVisible, skill: skillVisible } = state.visibility;
+  const { mcp, skills, tools, settings } = state.catalog;
+  const { viewing: viewVer, diffing: diffVer } = state.versionDialogs;
+  const { preview } = state;
+  const setForm = (patch: Partial<AgentEditorForm>) => dispatch({ type: "formFieldChanged", patch });
 
   React.useEffect(() => {
     api
       .mcpServers()
-      .then(setMcp)
+      .then((v) => dispatch({ type: "catalogLoaded", patch: { mcp: v } }))
       .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
     api
       .skills()
-      .then(setSkills)
+      .then((v) => dispatch({ type: "catalogLoaded", patch: { skills: v } }))
       .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
     api
       .tools()
-      .then(setTools)
+      .then((v) => dispatch({ type: "catalogLoaded", patch: { tools: v } }))
       .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
     api
       .settings()
-      .then(setSettings)
+      .then((v) => dispatch({ type: "catalogLoaded", patch: { settings: v } }))
       .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
   }, []);
   // global gates: traffic tools need traffic capture, web search needs the master switch.
@@ -116,31 +105,9 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const reload = React.useCallback(() => {
     api
       .getAgent(agentKey)
-      .then((d) => {
-        setDetail(d);
-        setPrompt(d.prompt ?? "");
-        setVariables(d.variables ?? []);
-        setVersions(d.versions ?? []);
-        setMcpVisible(d.visibility?.mcp ?? []);
-        setSkillVisible(d.visibility?.skill ?? []);
-        setMaxTurns(String(d.agent?.max_turns ?? 0));
-        setRunSecs(String(d.agent?.run_seconds ?? 600));
-        setLlmProfileId(d.agent?.llm_profile_id != null ? String(d.agent.llm_profile_id) : "");
-        setLlmProfiles(d.llm_profiles ?? []);
-        setWebSearch(!!d.agent?.web_search);
-        setInteractiveShell(!!d.agent?.interactive_shell);
-        setWrapup(d.wrapup_prompt ?? "");
-        setWrapupDefault(d.wrapup_default ?? "");
-        setWrapupTurns(String(d.wrapup_max_turns ?? 0));
-        setWrapupTurnsDefault(d.wrapup_max_turns_default ?? 5);
-        setTtSupported(!!d.task_timeout_wrapup_supported);
-        setTtWrapup(d.task_timeout_wrapup_prompt ?? "");
-        setTtWrapupDefault(d.task_timeout_wrapup_default ?? "");
-        setTtTurns(String(d.task_timeout_wrapup_max_turns ?? 0));
-        setTtTurnsDefault(d.task_timeout_wrapup_max_turns_default ?? 5);
-      })
-      .catch(() => setDetail(null))
-      .finally(() => setLoaded(true));
+      .then((d) => dispatch({ type: "agentLoaded", detail: d }))
+      .catch(() => dispatch({ type: "agentLoadFailed" }))
+      .finally(() => dispatch({ type: "agentLoadFinished" }));
   }, [agentKey]);
   React.useEffect(() => {
     reload();
@@ -149,9 +116,12 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   async function doPreview() {
     try {
       const r = await api.previewAgentPrompt(agentKey, prompt);
-      setPreview(r.error ? t("Render error: {error}", { error: r.error }) : r.rendered);
+      dispatch({
+        type: "previewRendered",
+        text: r.error ? t("Render error: {error}", { error: r.error }) : r.rendered,
+      });
     } catch (e) {
-      setPreview(t("Preview failed: {error}", { error: (e as Error).message }));
+      dispatch({ type: "previewRendered", text: t("Preview failed: {error}", { error: (e as Error).message }) });
     }
   }
   async function savePrompt() {
@@ -239,15 +209,13 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   async function applyVis(nextMcp: number[], nextSkill: string[], okMsg: string) {
     const prevMcp = mcpVisible;
     const prevSkill = skillVisible;
-    setMcpVisible(nextMcp);
-    setSkillVisible(nextSkill);
+    dispatch({ type: "visibilityChanged", patch: { mcp: nextMcp, skill: nextSkill } });
     try {
       await api.setAgentVisibility(agentKey, nextMcp, nextSkill);
       toast.success(okMsg);
       onSaved?.(); // refresh the list so the card's MCP/Skill counts stay in sync
     } catch (e) {
-      setMcpVisible(prevMcp);
-      setSkillVisible(prevSkill);
+      dispatch({ type: "visibilityChanged", patch: { mcp: prevMcp, skill: prevSkill } });
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
   }
@@ -272,7 +240,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     const on = tool.agents.includes(agentKey);
     const nextAgents = on ? tool.agents.filter((k) => k !== agentKey) : [...tool.agents, agentKey];
     // optimistic update
-    setTools((ts) => ts.map((x) => (x.key === tool.key ? { ...x, agents: nextAgents } : x)));
+    dispatch({ type: "toolAgentsChanged", key: tool.key, agents: nextAgents });
     try {
       await api.saveTool(tool.key, {
         description: tool.description,
@@ -287,14 +255,14 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       reload();
       api
         .tools()
-        .then(setTools)
+        .then((v) => dispatch({ type: "catalogLoaded", patch: { tools: v } }))
         .catch((error) => console.error("Failed to reload tools after saving bindings:", error));
     }
   }
 
   if (loaded && !detail) {
     return (
-      <div className="p-6 text-center text-muted-foreground text-sm">
+      <div className="text-muted-foreground p-6 text-center text-sm">
         {t("Agent not found: {key}", { key: agentKey })}
       </div>
     );
@@ -308,6 +276,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   // interactive shell (persistent PTY session tool family) is likewise open to all agents except goals; no global gate.
   const showInteractiveShell = agentKey !== "goals";
   // Every agent (including goals/mainagent) runs on some LLM, so the "default model" binding is open to all agents.
+  const showLLM = true;
   // triggers (P3) only attach to custom agents.
   const isCustom = !!detail && !detail.agent?.builtin;
 
@@ -325,108 +294,118 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       {/* config + prompt */}
       <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <div className="grid gap-4">
-          <div className="grid gap-3 rounded-md border p-3">
-            <div className="grid gap-1.5">
-              <Label htmlFor="llm-profile" className="text-xs">
-                {t("Default model (LLM profile)")}
-              </Label>
-              <div className="flex flex-wrap items-center gap-3">
-                <Select
-                  value={llmProfileId || "__follow__"}
-                  onValueChange={(v) => setLlmProfileId(v === "__follow__" ? "" : v)}
-                >
-                  <SelectTrigger id="llm-profile" className="h-8 w-72">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__follow__">{t("Follow task / globally active profile")}</SelectItem>
-                    {llmProfiles.map((p) => (
-                      <SelectItem key={p.id} value={String(p.id)}>
-                        {p.is_default
-                          ? t("{name} ({model}) · default", { name: p.name, model: p.model })
-                          : `${p.name} (${p.model})`}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <span className="max-w-md text-muted-foreground text-xs">
-                  {t(
-                    'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
-                  )}
-                </span>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-end gap-3">
-              {showConfig && (
-                <>
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="max-turns" className="text-xs">
-                      {t("Max loop turns (0 = unlimited)")}
-                    </Label>
-                    <Input
-                      id="max-turns"
-                      type="number"
-                      min={0}
-                      className="h-8 w-32"
-                      value={maxTurns}
-                      onChange={(e) => setMaxTurns(e.target.value)}
-                    />
+          {(showLLM || showConfig || showWebSearch || showInteractiveShell) && (
+            <div className="grid gap-3 rounded-md border p-3">
+              {showLLM && (
+                <div className="grid gap-1.5">
+                  <Label htmlFor="llm-profile" className="text-xs">
+                    {t("Default model (LLM profile)")}
+                  </Label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Select
+                      value={llmProfileId || "__follow__"}
+                      onValueChange={(v) => setForm({ llmProfileId: v === "__follow__" ? "" : v })}
+                    >
+                      <SelectTrigger id="llm-profile" className="h-8 w-72">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__follow__">{t("Follow task / globally active profile")}</SelectItem>
+                        {llmProfiles.map((p) => (
+                          <SelectItem key={p.id} value={String(p.id)}>
+                            {p.is_default
+                              ? t("{name} ({model}) · default", { name: p.name, model: p.model })
+                              : `${p.name} (${p.model})`}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <span className="text-muted-foreground max-w-md text-xs">
+                      {t(
+                        'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
+                      )}
+                    </span>
                   </div>
-                  <div className="grid gap-1.5">
-                    <Label htmlFor="run-seconds" className="text-xs">
-                      {t("Run duration (seconds, 0 = unlimited)")}
-                    </Label>
-                    <Input
-                      id="run-seconds"
-                      type="number"
-                      min={0}
-                      className="h-8 w-32"
-                      value={runSecs}
-                      onChange={(e) => setRunSecs(e.target.value)}
-                    />
-                  </div>
-                </>
+                </div>
               )}
-              <Button size="sm" variant="outline" onClick={saveConfig}>
-                <SaveIcon /> {t("Save config")}
-              </Button>
+              <div className="flex flex-wrap items-end gap-3">
+                {showConfig && (
+                  <>
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="max-turns" className="text-xs">
+                        {t("Max loop turns (0 = unlimited)")}
+                      </Label>
+                      <Input
+                        id="max-turns"
+                        type="number"
+                        min={0}
+                        className="h-8 w-32"
+                        value={maxTurns}
+                        onChange={(e) => setForm({ maxTurns: e.target.value })}
+                      />
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="run-seconds" className="text-xs">
+                        {t("Run duration (seconds, 0 = unlimited)")}
+                      </Label>
+                      <Input
+                        id="run-seconds"
+                        type="number"
+                        min={0}
+                        className="h-8 w-32"
+                        value={runSecs}
+                        onChange={(e) => setForm({ runSecs: e.target.value })}
+                      />
+                    </div>
+                  </>
+                )}
+                <Button size="sm" variant="outline" onClick={saveConfig}>
+                  <SaveIcon /> {t("Save config")}
+                </Button>
+              </div>
+              {showWebSearch && (
+                <div className="flex items-center gap-3 border-t pt-3">
+                  <Switch
+                    id="web-search"
+                    checked={webSearch}
+                    disabled={!webSearchGlobalOn}
+                    onCheckedChange={(v) => setForm({ webSearch: v })}
+                  />
+                  <div className="grid gap-0.5">
+                    <Label htmlFor="web-search" className="text-sm">
+                      {t("Web search")}
+                    </Label>
+                    <span className="text-muted-foreground text-xs">
+                      {webSearchGlobalOn
+                        ? t(
+                            "Once enabled for this Agent (click Save above to apply), web_search can search the internet",
+                          )
+                        : t("Enable web search in System settings and configure a backend before enabling it here")}
+                    </span>
+                  </div>
+                </div>
+              )}
+              {showInteractiveShell && (
+                <div className="flex items-center gap-3 border-t pt-3">
+                  <Switch
+                    id="interactive-shell"
+                    checked={interactiveShell}
+                    onCheckedChange={(v) => setForm({ interactiveShell: v })}
+                  />
+                  <div className="grid gap-0.5">
+                    <Label htmlFor="interactive-shell" className="text-sm">
+                      {t("Interactive shell")}
+                    </Label>
+                    <span className="text-muted-foreground text-xs">
+                      {t(
+                        "Once enabled for this Agent (click Save above to apply), persistent PTY session tools (shell_open/send/read/close/list) can drive interactive programs such as msfconsole/ssh/REPL",
+                      )}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
-            {showWebSearch && (
-              <div className="flex items-center gap-3 border-t pt-3">
-                <Switch
-                  id="web-search"
-                  checked={webSearch}
-                  disabled={!webSearchGlobalOn}
-                  onCheckedChange={setWebSearch}
-                />
-                <div className="grid gap-0.5">
-                  <Label htmlFor="web-search" className="text-sm">
-                    {t("Web search")}
-                  </Label>
-                  <span className="text-muted-foreground text-xs">
-                    {webSearchGlobalOn
-                      ? t("Once enabled for this Agent (click Save above to apply), web_search can search the internet")
-                      : t("Enable web search in System settings and configure a backend before enabling it here")}
-                  </span>
-                </div>
-              </div>
-            )}
-            {showInteractiveShell && (
-              <div className="flex items-center gap-3 border-t pt-3">
-                <Switch id="interactive-shell" checked={interactiveShell} onCheckedChange={setInteractiveShell} />
-                <div className="grid gap-0.5">
-                  <Label htmlFor="interactive-shell" className="text-sm">
-                    {t("Interactive shell")}
-                  </Label>
-                  <span className="text-muted-foreground text-xs">
-                    {t(
-                      "Once enabled for this Agent (click Save above to apply), persistent PTY session tools (shell_open/send/read/close/list) can drive interactive programs such as msfconsole/ssh/REPL",
-                    )}
-                  </span>
-                </div>
-              </div>
-            )}
-          </div>
+          )}
 
           <div className="grid gap-2">
             <Label className="text-muted-foreground text-xs">
@@ -438,8 +417,8 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   <TooltipTrigger asChild>
                     <button
                       type="button"
-                      onClick={() => setPrompt((p) => `${p}{{.${v.name}}}`)}
-                      className="inline-flex items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 font-mono text-xs hover:bg-muted"
+                      onClick={() => dispatch({ type: "variableInserted", name: v.name })}
+                      className="hover:bg-muted inline-flex items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 font-mono text-xs"
                     >
                       {`{{.${v.name}}}`}
                       <Badge variant="secondary" className="px-1 py-0 text-[10px]">
@@ -449,7 +428,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   </TooltipTrigger>
                   <TooltipContent className="max-w-xs">
                     <p className="font-medium">{v.description}</p>
-                    <p className="mt-1 text-muted-foreground">{t("Example: {example}", { example: v.example })}</p>
+                    <p className="text-muted-foreground mt-1">{t("Example: {example}", { example: v.example })}</p>
                   </TooltipContent>
                 </Tooltip>
               ))}
@@ -462,7 +441,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             rows={16}
             value={prompt}
             placeholder={t("Leave empty to use the built-in default prompt")}
-            onChange={(e) => setPrompt(e.target.value)}
+            onChange={(e) => setForm({ prompt: e.target.value })}
           />
 
           <div className="flex flex-wrap gap-2">
@@ -501,15 +480,15 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   key={ver.version}
                   className="flex items-center gap-2 rounded-md px-1 py-0.5 text-xs hover:bg-muted/50"
                 >
-                  <span className="shrink-0 font-mono">v{ver.version}</span>
+                  <span className="font-mono shrink-0">v{ver.version}</span>
                   {i === 0 && (
-                    <Badge variant="secondary" className="shrink-0 px-1.5 py-0">
+                    <Badge variant="secondary" className="px-1.5 py-0 shrink-0">
                       {t("Current")}
                     </Badge>
                   )}
-                  <span className="flex-1 truncate text-muted-foreground">{ver.note}</span>
+                  <span className="text-muted-foreground truncate flex-1">{ver.note}</span>
                   {ver.ts && (
-                    <span className="shrink-0 text-muted-foreground/60 tabular-nums">
+                    <span className="text-muted-foreground/60 shrink-0 tabular-nums">
                       {new Date(ver.ts).toLocaleDateString(intlLocale, {
                         month: "2-digit",
                         day: "2-digit",
@@ -522,7 +501,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     variant="ghost"
                     size="icon-sm"
                     className="size-6 shrink-0"
-                    onClick={() => setViewVer(ver)}
+                    onClick={() => dispatch({ type: "versionDialogsChanged", patch: { viewing: ver } })}
                     aria-label={t("View version")}
                     title={t("View version")}
                   >
@@ -533,7 +512,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                       variant="ghost"
                       size="icon-sm"
                       className="size-6 shrink-0"
-                      onClick={() => setDiffVer(ver)}
+                      onClick={() => dispatch({ type: "versionDialogsChanged", patch: { diffing: ver } })}
                       aria-label={t("Compare with current")}
                       title={t("Compare with current")}
                     >
@@ -554,7 +533,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
           <Dialog
             open={!!viewVer}
             onOpenChange={(o) => {
-              if (!o) setViewVer(null);
+              if (!o) dispatch({ type: "versionDialogsChanged", patch: { viewing: null } });
             }}
           >
             <DialogContent className="sm:max-w-2xl">
@@ -576,19 +555,16 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   )}
                 </DialogDescription>
               </DialogHeader>
-              <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 font-mono text-xs">
+              <pre className="bg-muted max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-xs">
                 {viewVer?.template_text || t("(empty)")}
               </pre>
-              <div className="flex justify-end gap-2">
+              <div className="flex gap-2 justify-end">
                 {viewVer && viewVer.version !== versions[0]?.version && (
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() => {
-                      if (viewVer) {
-                        setDiffVer(viewVer);
-                        setViewVer(null);
-                      }
+                      if (viewVer) dispatch({ type: "viewedVersionCompared" });
                     }}
                   >
                     <GitCompareIcon className="mr-1 size-3.5" /> {t("Compare with current")}
@@ -598,8 +574,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   size="sm"
                   onClick={() => {
                     if (viewVer) {
-                      setPrompt(viewVer.template_text);
-                      setViewVer(null);
+                      dispatch({ type: "viewedVersionLoaded" });
                       toast.success(
                         t('Loaded v{version} into the editor; click "Save as new version" to confirm', {
                           version: viewVer.version,
@@ -618,7 +593,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
           <Dialog
             open={!!diffVer}
             onOpenChange={(o) => {
-              if (!o) setDiffVer(null);
+              if (!o) dispatch({ type: "versionDialogsChanged", patch: { diffing: null } });
             }}
           >
             <DialogContent className="sm:max-w-3xl">
@@ -673,7 +648,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             rows={10}
             value={wrapup}
             placeholder={wrapupDefault || t("Leave empty to use the built-in default wrap-up prompt")}
-            onChange={(e) => setWrapup(e.target.value)}
+            onChange={(e) => setForm({ wrapup: e.target.value })}
           />
           <div className="grid gap-1.5">
             <Label htmlFor="wrapup-turns" className="text-xs">
@@ -687,7 +662,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               min={0}
               className="h-8 w-32"
               value={wrapupTurns}
-              onChange={(e) => setWrapupTurns(e.target.value)}
+              onChange={(e) => setForm({ wrapupTurns: e.target.value })}
             />
           </div>
           <div className="flex gap-2">
@@ -705,7 +680,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 <Label className="text-muted-foreground text-xs">
                   {t("Built-in default (read-only, for reference)")}
                 </Label>
-                <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-2 text-muted-foreground text-xs">
+                <pre className="text-muted-foreground max-h-40 overflow-y-auto rounded-md border bg-muted/30 p-2 text-xs whitespace-pre-wrap">
                   {wrapupDefault}
                 </pre>
               </div>
@@ -741,7 +716,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 placeholder={
                   ttWrapupDefault || t("Leave empty to use the built-in default task timeout wrap-up prompt")
                 }
-                onChange={(e) => setTtWrapup(e.target.value)}
+                onChange={(e) => setForm({ ttWrapup: e.target.value })}
               />
               <div className="grid gap-1.5">
                 <Label htmlFor="tt-turns" className="text-xs">
@@ -753,7 +728,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   min={0}
                   className="h-8 w-32"
                   value={ttTurns}
-                  onChange={(e) => setTtTurns(e.target.value)}
+                  onChange={(e) => setForm({ ttTurns: e.target.value })}
                 />
               </div>
               <div className="flex gap-2">
@@ -769,7 +744,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   <Label className="text-muted-foreground text-xs">
                     {t("Built-in default (read-only, for reference)")}
                   </Label>
-                  <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-2 text-muted-foreground text-xs">
+                  <pre className="text-muted-foreground max-h-40 overflow-y-auto rounded-md border bg-muted/30 p-2 text-xs whitespace-pre-wrap">
                     {ttWrapupDefault}
                   </pre>
                 </div>
@@ -781,7 +756,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
       {/* MCP visibility */}
       <TabsContent value="mcp" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="mb-3 text-muted-foreground text-xs">{t("Check the MCP servers visible to this Agent.")}</p>
+        <p className="text-muted-foreground mb-3 text-xs">{t("Check the MCP servers visible to this Agent.")}</p>
         <div className="grid gap-2">
           {mcp.map((m) => (
             <div key={m.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
@@ -791,7 +766,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 onCheckedChange={() => toggleMcp(m.id)}
               />
               {m.name}
-              <span className="ml-auto text-muted-foreground text-xs">{m.transport}</span>
+              <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
             </div>
           ))}
           {mcp.length === 0 && <span className="text-muted-foreground text-xs">{t("(no MCP servers)")}</span>}
@@ -800,7 +775,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
       {/* Skill visibility */}
       <TabsContent value="skill" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="mb-3 text-muted-foreground text-xs">{t("Check the Skills visible to this Agent.")}</p>
+        <p className="text-muted-foreground mb-3 text-xs">{t("Check the Skills visible to this Agent.")}</p>
         <div className="grid gap-2">
           {skills.map((s) => (
             <div key={s.name} className="flex items-center gap-2 rounded-md border p-2 text-sm">
@@ -810,7 +785,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 onCheckedChange={() => toggleSkill(s.name)}
               />
               <span className="font-mono text-xs">{s.name}</span>
-              {s.description && <span className="ml-auto truncate text-muted-foreground text-xs">{s.description}</span>}
+              {s.description && <span className="text-muted-foreground ml-auto truncate text-xs">{s.description}</span>}
             </div>
           ))}
           {skills.length === 0 && <span className="text-muted-foreground text-xs">{t("(no Skills)")}</span>}
@@ -819,7 +794,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
 
       {/* Tools bindings */}
       <TabsContent value="tools" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-        <p className="mb-3 text-muted-foreground text-xs">{t("Check the built-in tools bound to this Agent.")}</p>
+        <p className="text-muted-foreground mb-3 text-xs">{t("Check the built-in tools bound to this Agent.")}</p>
         <div className="grid gap-2">
           {tools.map((tool) => {
             const isTraffic = TRAFFIC_TOOL_KEYS.has(tool.key);
@@ -842,15 +817,15 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                   </Badge>
                 )}
                 {!tool.enabled && (
-                  <Badge variant="outline" className="px-1 py-0 text-[9px] text-destructive">
+                  <Badge variant="outline" className="text-destructive px-1 py-0 text-[9px]">
                     {t("Disabled")}
                   </Badge>
                 )}
                 {gated ? (
-                  <span className="ml-auto text-muted-foreground text-xs">{t("Requires traffic capture")}</span>
+                  <span className="text-muted-foreground ml-auto text-xs">{t("Requires traffic capture")}</span>
                 ) : (
                   tool.description && (
-                    <span className="ml-auto line-clamp-1 max-w-[55%] text-muted-foreground text-xs">
+                    <span className="text-muted-foreground ml-auto line-clamp-1 max-w-[55%] text-xs">
                       {tool.description}
                     </span>
                   )
@@ -906,32 +881,22 @@ function computeDiff(oldText: string, newText: string): DiffLine[] {
 
 function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
   const lines = React.useMemo(() => computeDiff(oldText, newText), [oldText, newText]);
-  let lineNum = 0;
   return (
     <pre className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-2 font-mono text-xs leading-5">
-      {lines.map((l) => {
-        lineNum += 1;
-        let prefix = " ";
-        if (l.type === "del") {
-          prefix = "-";
-        } else if (l.type === "add") {
-          prefix = "+";
-        }
-        return (
-          <div
-            key={`diff-${lineNum}-${l.type}`}
-            className={cn(
-              "whitespace-pre-wrap px-1",
-              l.type === "del" && "bg-red-500/15 text-red-700 dark:text-red-400",
-              l.type === "add" && "bg-green-500/15 text-green-700 dark:text-green-400",
-              l.type === "same" && "text-muted-foreground",
-            )}
-          >
-            <span className="mr-1 select-none opacity-50">{prefix}</span>
-            {l.text}
-          </div>
-        );
-      })}
+      {lines.map((l, idx) => (
+        <div
+          key={idx}
+          className={cn(
+            "whitespace-pre-wrap px-1",
+            l.type === "del" && "bg-red-500/15 text-red-700 dark:text-red-400",
+            l.type === "add" && "bg-green-500/15 text-green-700 dark:text-green-400",
+            l.type === "same" && "text-muted-foreground",
+          )}
+        >
+          <span className="select-none mr-1 opacity-50">{l.type === "del" ? "-" : l.type === "add" ? "+" : " "}</span>
+          {l.text}
+        </div>
+      ))}
     </pre>
   );
 }
@@ -940,16 +905,38 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
 // Each trigger fires (schedule/finding found/goal met/task timeout/tool call, multi-select) → a new conversation runs
 // in parallel with the base user message + auto context appended by the backend.
 function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent }) {
-  const [triggers, setTriggers] = React.useState<AgentTrigger[]>([]);
-  const [tools, setTools] = React.useState<Tool[]>([]);
+  const [state, dispatch] = React.useReducer(agentTriggersTabReducer, agent, createAgentTriggersTabState);
+  const { triggers, tools } = state;
   // post-trigger handling policy (per agent); initial value comes from agent detail, saved on change.
-  const [runMode, setRunMode] = React.useState<"serial" | "parallel">(agent?.trigger_run_mode ?? "serial");
-  const [mergeMode, setMergeMode] = React.useState<"by_task" | "all" | "none">(agent?.trigger_merge_mode ?? "all");
-  const [maxParallel, setMaxParallel] = React.useState(String(agent?.trigger_max_parallel ?? 5));
+  const { runMode, mergeMode, maxParallel } = state.behavior;
+  const { editingId, form } = state.editor;
+  const {
+    onInterval,
+    intervalSec,
+    onFinding,
+    onGoalMet,
+    onTaskTimeout,
+    onToolCall,
+    onTaskCreate,
+    intervalMsg,
+    findingMsg,
+    goalMsg,
+    taskTimeoutMsg,
+    toolCallMsg,
+    taskCreateMsg,
+    toolNames,
+  } = form;
+  const saving = state.requests.save.pending;
+  const setForm = (patch: Partial<TriggerForm>) => dispatch({ type: "formFieldChanged", patch });
   React.useEffect(() => {
-    setRunMode(agent?.trigger_run_mode ?? "serial");
-    setMergeMode(agent?.trigger_merge_mode ?? "all");
-    setMaxParallel(String(agent?.trigger_max_parallel ?? 5));
+    dispatch({
+      type: "behaviorSynced",
+      policy: {
+        trigger_run_mode: agent?.trigger_run_mode,
+        trigger_merge_mode: agent?.trigger_merge_mode,
+        trigger_max_parallel: agent?.trigger_max_parallel,
+      },
+    });
   }, [agent?.trigger_run_mode, agent?.trigger_merge_mode, agent?.trigger_max_parallel]);
 
   async function saveBehavior(patch: {
@@ -963,29 +950,12 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       toast.error(t("Failed to save policy: {error}", { error: (e as Error).message }));
     }
   }
-  const [onInterval, setOnInterval] = React.useState(false);
-  const [intervalSec, setIntervalSec] = React.useState("60");
-  const [onFinding, setOnFinding] = React.useState(false);
-  const [onGoalMet, setOnGoalMet] = React.useState(false);
-  const [onTaskTimeout, setOnTaskTimeout] = React.useState(false);
-  const [onToolCall, setOnToolCall] = React.useState(false);
-  const [onTaskCreate, setOnTaskCreate] = React.useState(false);
-  const [intervalMsg, setIntervalMsg] = React.useState("");
-  const [findingMsg, setFindingMsg] = React.useState("");
-  const [goalMsg, setGoalMsg] = React.useState("");
-  const [taskTimeoutMsg, setTaskTimeoutMsg] = React.useState("");
-  const [toolCallMsg, setToolCallMsg] = React.useState("");
-  const [taskCreateMsg, setTaskCreateMsg] = React.useState("");
-  const [toolNames, setToolNames] = React.useState<string[]>([]);
-  const [saving, setSaving] = React.useState(false);
-  // null = create mode; non-null = editing the trigger with that id.
-  const [editingId, setEditingId] = React.useState<number | null>(null);
 
   const reload = React.useCallback(() => {
     api
       .agentTriggers(agentKey)
-      .then(setTriggers)
-      .catch(() => setTriggers([]));
+      .then((v) => dispatch({ type: "triggersLoaded", triggers: v }))
+      .catch(() => dispatch({ type: "triggersLoaded", triggers: [] }));
   }, [agentKey]);
   React.useEffect(() => {
     reload();
@@ -993,50 +963,22 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
   React.useEffect(() => {
     api
       .tools()
-      .then(setTools)
-      .catch(() => setTools([]));
+      .then((v) => dispatch({ type: "toolsLoaded", tools: v }))
+      .catch(() => dispatch({ type: "toolsLoaded", tools: [] }));
   }, []);
 
   function toggleTool(key: string) {
-    setToolNames((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+    dispatch({ type: "toolNameToggled", key });
   }
 
   // resetForm clears the form and returns to "create" mode.
   function resetForm() {
-    setEditingId(null);
-    setOnInterval(false);
-    setIntervalSec("60");
-    setOnFinding(false);
-    setOnGoalMet(false);
-    setOnTaskTimeout(false);
-    setOnToolCall(false);
-    setOnTaskCreate(false);
-    setIntervalMsg("");
-    setFindingMsg("");
-    setGoalMsg("");
-    setTaskTimeoutMsg("");
-    setToolCallMsg("");
-    setTaskCreateMsg("");
-    setToolNames([]);
+    dispatch({ type: "formReset" });
   }
 
   // startEdit fills the form with an existing trigger and enters "edit" mode.
   function startEdit(trg: AgentTrigger) {
-    setEditingId(trg.id);
-    setOnInterval(trg.interval_sec > 0);
-    setIntervalSec(trg.interval_sec > 0 ? String(trg.interval_sec) : "60");
-    setOnFinding(trg.on_finding);
-    setOnGoalMet(trg.on_goal_met);
-    setOnTaskTimeout(trg.on_task_timeout);
-    setOnToolCall(trg.on_tool_call);
-    setOnTaskCreate(trg.on_task_create);
-    setIntervalMsg(trg.interval_message);
-    setFindingMsg(trg.finding_message);
-    setGoalMsg(trg.goal_message);
-    setTaskTimeoutMsg(trg.task_timeout_message);
-    setToolCallMsg(trg.tool_call_message);
-    setTaskCreateMsg(trg.task_create_message);
-    setToolNames(trg.tool_names);
+    dispatch({ type: "editStarted", trigger: trg });
   }
 
   // submit creates or saves changes based on editingId; editing keeps the trigger's enabled state.
@@ -1065,7 +1007,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       task_create_message: taskCreateMsg.trim(),
       tool_names: onToolCall ? toolNames : [],
     };
-    setSaving(true);
+    dispatch({ type: "request/started", key: "save" });
     try {
       if (editingId != null) {
         const cur = triggers.find((x) => x.id === editingId);
@@ -1081,7 +1023,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       const error = (e as Error).message;
       toast.error(editingId != null ? t("Save failed: {error}", { error }) : t("Add failed: {error}", { error }));
     } finally {
-      setSaving(false);
+      dispatch({ type: "request/finished", key: "save" });
     }
   }
   async function toggleEnabled(trg: AgentTrigger) {
@@ -1150,7 +1092,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               value={runMode}
               onValueChange={(v) => {
                 const rm = v as "serial" | "parallel";
-                setRunMode(rm);
+                dispatch({ type: "behaviorChanged", patch: { runMode: rm } });
                 void saveBehavior({ trigger_run_mode: rm });
               }}
             >
@@ -1171,7 +1113,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               disabled={runMode === "parallel"}
               onValueChange={(v) => {
                 const mm = v as "by_task" | "all" | "none";
-                setMergeMode(mm);
+                dispatch({ type: "behaviorChanged", patch: { mergeMode: mm } });
                 void saveBehavior({ trigger_merge_mode: mm });
               }}
             >
@@ -1197,10 +1139,10 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 min={0}
                 className="h-8 w-28"
                 value={maxParallel}
-                onChange={(e) => setMaxParallel(e.target.value)}
+                onChange={(e) => dispatch({ type: "behaviorChanged", patch: { maxParallel: e.target.value } })}
                 onBlur={() => {
                   const n = Math.max(0, Math.floor(Number(maxParallel) || 0));
-                  setMaxParallel(String(n));
+                  dispatch({ type: "behaviorChanged", patch: { maxParallel: String(n) } });
                   void saveBehavior({ trigger_max_parallel: n });
                 }}
               />
@@ -1208,24 +1150,19 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
           )}
         </div>
         <p className="text-muted-foreground text-xs">
-          {(() => {
-            if (runMode === "parallel") {
-              return t(
+          {runMode === "parallel"
+            ? t(
                 "Parallel: each trigger immediately starts its own concurrent session, no merging; triggers beyond the max concurrency queue for a free slot.",
-              );
-            }
-            if (mergeMode === "by_task") {
-              return t(
-                "Serial · merge by task: one run at a time per agent; queued events for the same task merge into one conversation.",
-              );
-            }
-            if (mergeMode === "all") {
-              return t(
-                "Serial · merge all: one run at a time per agent; when dequeuing, all currently queued triggers merge into one conversation.",
-              );
-            }
-            return t("Serial · no merge: one run at a time per agent; each trigger gets its own conversation.");
-          })()}
+              )
+            : mergeMode === "by_task"
+              ? t(
+                  "Serial · merge by task: one run at a time per agent; queued events for the same task merge into one conversation.",
+                )
+              : mergeMode === "all"
+                ? t(
+                    "Serial · merge all: one run at a time per agent; when dequeuing, all currently queued triggers merge into one conversation.",
+                  )
+                : t("Serial · no merge: one run at a time per agent; each trigger gets its own conversation.")}
         </p>
       </div>
 
@@ -1243,7 +1180,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Scheduled trigger")}
               checked={onInterval}
-              onCheckedChange={(v) => setOnInterval(!!v)}
+              onCheckedChange={(v) => setForm({ onInterval: !!v })}
             />
             {t("Scheduled trigger")}
           </div>
@@ -1259,7 +1196,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                   min={1}
                   className="h-8 w-24"
                   value={intervalSec}
-                  onChange={(e) => setIntervalSec(e.target.value)}
+                  onChange={(e) => setForm({ intervalSec: e.target.value })}
                 />
                 <span className="text-muted-foreground text-xs">{t("seconds")}</span>
               </div>
@@ -1268,7 +1205,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 rows={2}
                 value={intervalMsg}
                 placeholder={t("Message sent to the agent when the schedule fires, e.g. inspect all tasks")}
-                onChange={(e) => setIntervalMsg(e.target.value)}
+                onChange={(e) => setForm({ intervalMsg: e.target.value })}
               />
             </div>
           )}
@@ -1280,7 +1217,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Trigger on finding")}
               checked={onFinding}
-              onCheckedChange={(v) => setOnFinding(!!v)}
+              onCheckedChange={(v) => setForm({ onFinding: !!v })}
             />
             {t("Trigger on finding")}
           </div>
@@ -1292,7 +1229,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               placeholder={t(
                 "Message sent to the agent when a finding is found (the system attaches task and finding details)",
               )}
-              onChange={(e) => setFindingMsg(e.target.value)}
+              onChange={(e) => setForm({ findingMsg: e.target.value })}
             />
           )}
         </div>
@@ -1303,7 +1240,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Trigger on goal met")}
               checked={onGoalMet}
-              onCheckedChange={(v) => setOnGoalMet(!!v)}
+              onCheckedChange={(v) => setForm({ onGoalMet: !!v })}
             />
             {t("Trigger on goal met")}
           </div>
@@ -1315,7 +1252,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               placeholder={t(
                 "Message sent to the agent when a goal is met (the system attaches the task and the met goal)",
               )}
-              onChange={(e) => setGoalMsg(e.target.value)}
+              onChange={(e) => setForm({ goalMsg: e.target.value })}
             />
           )}
         </div>
@@ -1326,7 +1263,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Trigger on task timeout")}
               checked={onTaskTimeout}
-              onCheckedChange={(v) => setOnTaskTimeout(!!v)}
+              onCheckedChange={(v) => setForm({ onTaskTimeout: !!v })}
             />
             {t("Trigger on task timeout")}
           </div>
@@ -1336,7 +1273,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               rows={2}
               value={taskTimeoutMsg}
               placeholder={t("Message sent to the agent on task timeout (the system attaches the task id and goals)")}
-              onChange={(e) => setTaskTimeoutMsg(e.target.value)}
+              onChange={(e) => setForm({ taskTimeoutMsg: e.target.value })}
             />
           )}
         </div>
@@ -1347,7 +1284,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Trigger on tool call")}
               checked={onToolCall}
-              onCheckedChange={(v) => setOnToolCall(!!v)}
+              onCheckedChange={(v) => setForm({ onToolCall: !!v })}
             />
             {t("Trigger on tool call")}
           </div>
@@ -1377,7 +1314,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                       <span className="min-w-0">
                         <span className="font-medium">{tool.key}</span>
                         {tool.description && (
-                          <span className="line-clamp-1 text-muted-foreground"> {tool.description}</span>
+                          <span className="text-muted-foreground line-clamp-1"> {tool.description}</span>
                         )}
                       </span>
                     </div>
@@ -1391,7 +1328,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 placeholder={t(
                   "Message sent to the agent when a tool is called (the system attaches task info, tool input and output)",
                 )}
-                onChange={(e) => setToolCallMsg(e.target.value)}
+                onChange={(e) => setForm({ toolCallMsg: e.target.value })}
               />
             </div>
           )}
@@ -1403,7 +1340,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Checkbox
               aria-label={t("Trigger on task created")}
               checked={onTaskCreate}
-              onCheckedChange={(v) => setOnTaskCreate(!!v)}
+              onCheckedChange={(v) => setForm({ onTaskCreate: !!v })}
             />
             {t("Trigger on task created")}
           </div>
@@ -1415,7 +1352,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               placeholder={t(
                 "Message sent to the agent when a task is created (the system attaches the task id and goals)",
               )}
-              onChange={(e) => setTaskCreateMsg(e.target.value)}
+              onChange={(e) => setForm({ taskCreateMsg: e.target.value })}
             />
           )}
         </div>
@@ -1449,12 +1386,12 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium">{condLabel(trg)}</span>
                 {!trg.enabled && (
-                  <Badge variant="outline" className="px-1 py-0 text-[9px] text-destructive">
+                  <Badge variant="outline" className="text-destructive px-1 py-0 text-[9px]">
                     {t("Disabled")}
                   </Badge>
                 )}
               </div>
-              <div className="grid gap-0.5 text-muted-foreground text-xs">
+              <div className="text-muted-foreground grid gap-0.5 text-xs">
                 {trg.interval_sec > 0 && trg.interval_message && (
                   <div className="line-clamp-1">{t("Schedule: {message}", { message: trg.interval_message })}</div>
                 )}
