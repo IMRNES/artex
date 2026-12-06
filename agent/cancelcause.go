@@ -68,7 +68,7 @@ var (
 
 	// Process-level and per-run hard backstop.
 	AbortShutdown = cause("shutdown", "The backend process is shutting down",
-		"The backend process received SIGINT or SIGTERM and is restarting, updating, or shutting down. All running agents are cancelled; after restart, leftover running intents are reset to open and executed again")
+		"The backend process received SIGINT or SIGTERM and is restarting, updating, or shutting down. All running agents are cancelled; running intents are reset to open so they restart cleanly from scratch")
 	AbortRunHardTimeout = cause("run_hard_timeout", "The per-run hard timeout backstop fired",
 		"A single run exceeded the soft wall-clock budget plus the extra grace, meaning a model request or a tool did not return for a long time, so normal turn-boundary wrap-up could not run. Focus on the last unreturned tool call before the interruption")
 )

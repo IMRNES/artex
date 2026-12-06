@@ -142,8 +142,9 @@ type Engine struct {
 	// Per-work control lets the planner kill a worker and lets the UI pause/cancel
 	// one intent without pausing the whole task. The done channel closes only after
 	// runWorkerStep has stopped writing and committed its final state.
-	workMu sync.Mutex
-	work   map[int64]*workExecution
+	workMu  sync.Mutex
+	work    map[int64]*workExecution
+	claimMu sync.Mutex
 
 	// steerBox queues planner course-corrections for a running work (keyed by intent
 	// id). The worker's PreToolUse hook drains it before its next tool call and hands
@@ -370,10 +371,11 @@ func runTaskRoutine(rt *taskRuntime, fn func(context.Context)) {
 // Wait blocks until the task goroutines registered at the moment of the call,
 // and every admitted task operation, have finished, or until ctx ends. It
 // refuses new registrations and new beginTaskOperation calls first. Goroutines
-// that were already running are cancelled with AbortShutdown. That cancel does
-// not write a terminal task status, and an in-flight intent claim stays running
-// so the next start can reset it to open. Detached chat runs are not in a task
-// WaitGroup; they are counted in inflight and Wait stays until they return.
+// that were already running are cancelled with AbortShutdown, which resets
+// in-flight worker intents to open (and clears their interrupted sessions) so
+// the next process restarts them cleanly from scratch. Detached chat runs are
+// not in a task WaitGroup; they are counted in inflight and Wait stays until
+// they return.
 func (e *Engine) Wait(ctx context.Context) error {
 	if e == nil {
 		return nil
@@ -1350,12 +1352,19 @@ func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
-		n, err := t.Store.ResetRunningIntents()
+		e.claimMu.Lock()
+		ids, err := t.Store.ReclaimRunningIntents()
+		if err == nil {
+			for _, id := range ids {
+				e.resetWorkerSessionForRestart(t, id)
+			}
+		}
+		e.claimMu.Unlock()
 		e.decInflight(t.ID)
 		if err != nil {
 			log.Printf("[engine] task %s expired-claim sweep failed: %v", t.ID, err)
-		} else if n > 0 {
-			log.Printf("[engine] task %s returned %d expired intent claims to open", t.ID, n)
+		} else if len(ids) > 0 {
+			log.Printf("[engine] task %s returned %d expired intent claims to open (fresh sessions)", t.ID, len(ids))
 		}
 	}
 }
@@ -1677,11 +1686,19 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		e.touch(t.ID)
 		return true
 	}
-	// Process shutdown cancels the task context. Leave the claim running: AbortShutdown
-	// says restart resets leftover running intents to open. Settling done or blocked
-	// here would make that reset miss the intent, so the task would resume without it.
+	// Process shutdown cancels the task context. Settle the claim back to open
+	// immediately (fenced on token) and clear its interrupted LLM session so the
+	// new process claims it right away and restarts cleanly from scratch instead
+	// of waiting for IntentClaimTTL or resuming a half-written transcript.
 	if ectx.Err() != nil && errors.Is(context.Cause(ectx), agent.AbortShutdown) {
-		log.Printf("[worker %s] task %s intent #%d shutdown: leaving the claim running", name, t.ID, intent.ID)
+		if serr := t.Store.SettleIntentClaim(intent.ID, token, "open"); serr != nil {
+			log.Printf("[worker %s] task %s intent #%d shutdown rollback failed: %v", name, t.ID, intent.ID, serr)
+		} else if !hasChatMessage {
+			e.resetWorkerSessionForRestart(t, intent.ID)
+			log.Printf("[worker %s] task %s intent #%d shutdown: reset to open for clean restart from scratch", name, t.ID, intent.ID)
+		} else {
+			log.Printf("[worker %s] task %s intent #%d shutdown: reset chat intent to open", name, t.ID, intent.ID)
+		}
 		return true
 	}
 	// killed by the planner: mark stopped (don't write back results, don't auto-reclaim).
@@ -1863,7 +1880,18 @@ func taskMemoryScope(m *Manager, t *Task) ([]int64, string) {
 	return companies, strings.ToLower(strings.TrimSpace(host))
 }
 
+func (e *Engine) resetWorkerSessionForRestart(t *Task, intentID int64) {
+	if e == nil || e.m == nil || t == nil || e.m.dir == "" || t.ExpID <= 0 || intentID <= 0 {
+		return
+	}
+	if err := agent.ResetWorkerSession(e.m.dir, t.ExpID, intentID); err != nil {
+		log.Printf("[engine] task %s intent #%d reset worker session: %v", t.ID, intentID, err)
+	}
+}
+
 func (e *Engine) claimNext(t *Task, name string) (*db.Node, string) {
+	e.claimMu.Lock()
+	defer e.claimMu.Unlock()
 	fr, _ := t.Store.ReadyFrontier(20)
 	for _, in := range fr {
 		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {

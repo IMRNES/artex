@@ -380,31 +380,47 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 }
 
 // SetIntentState updates an intent node's state.
-// ResetRunningIntents returns any intent left in 'running' back to 'open' so it
-// is re-claimed. Called on startup: a 'running' intent with no live worker (a
-// backend restart or crashed worker goroutine left it stuck) would otherwise spin
-// forever in the UI. Workers resume from their transcript, so reopening is safe.
+// ReclaimRunningIntents returns any intent left in 'running' back to 'open'
+// and returns the reclaimed intent IDs so the caller can clear their
+// interrupted LLM session transcripts and restart them cleanly from scratch.
 //
 // Only an expired claim is taken over: last_heartbeat_at older than
 // IntentClaimTTL, or NULL (a legacy row claimed before the lease columns
 // existed, whose claimer never heartbeats). A live claim — including one held by
 // another instance on the same database — is left alone. The expiry check and
 // the takeover are one atomic UPDATE on the database clock, and clearing
-// unclaim_token fences the previous claimer out. The engine also calls this
-// periodically, so a claim that was still live at startup is taken over once it
-// expires.
-func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL
+// unclaim_token fences the previous claimer out.
+func (s *ExplorationStore) ReclaimRunningIntents() ([]int64, error) {
+	rows, err := s.db.Query(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL
 WHERE exploration_id=$1 AND kind='intent' AND state='running'
-  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - $2 * INTERVAL '1 second')`, s.expID, IntentClaimTTL.Seconds())
+  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - $2 * INTERVAL '1 second')
+RETURNING id`, s.expID, IntentClaimTTL.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// ResetRunningIntents returns any intent left in 'running' back to 'open' so it
+// is re-claimed, returning the number of reclaimed intents.
+func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
+	ids, err := s.ReclaimRunningIntents()
 	if err != nil {
 		return 0, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
+	return int64(len(ids)), nil
 }
 
 // ReopenIntent flips ONE not-successfully-finished intent (blocked/exhausted/stopped)

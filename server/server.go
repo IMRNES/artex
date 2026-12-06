@@ -429,11 +429,17 @@ func (s *Server) restoreTaskRuntimes() {
 	for _, t := range m.LoadExisting() {
 		lifecycle := t.lifecycleSnapshot()
 		// clear stale 'running' intents from a prior crash/restart (no live worker
-		// owns them) so they re-claim instead of spinning forever in the UI.
-		if n, err := t.Store.ResetRunningIntents(); err != nil {
+		// owns them) and reset their interrupted LLM transcripts so they restart
+		// cleanly from scratch instead of resuming a half-written session.
+		if ids, err := t.Store.ReclaimRunningIntents(); err != nil {
 			log.Printf("[engine] task %s reset leftover running intents: %v", t.ID, err)
-		} else if n > 0 {
-			log.Printf("[engine] task %s reset %d leftover running intents to open", t.ID, n)
+		} else if len(ids) > 0 {
+			for _, id := range ids {
+				if rerr := agent.ResetWorkerSession(m.dir, t.ExpID, id); rerr != nil {
+					log.Printf("[engine] task %s intent #%d reset worker session: %v", t.ID, id, rerr)
+				}
+			}
+			log.Printf("[engine] task %s reset %d leftover running intents to open (fresh sessions)", t.ID, len(ids))
 		}
 		if n, err := t.Store.FlushActivityOutbox(); err != nil {
 			log.Printf("[activity] task %s outbox: %v", t.ID, err)

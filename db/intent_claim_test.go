@@ -396,3 +396,29 @@ WHERE conrelid='exploration_nodes'::regclass AND contype='c'
 		}
 	}
 }
+
+func TestReclaimRunningIntentsReturnsReclaimedIDs(t *testing.T) {
+	d, a, b := openClaimInstances(t)
+	freshID := addClaimIntent(t, a)
+	expiredID := addClaimIntent(t, a)
+	freshTok := claimIntentToken(t, a, freshID, "work#1")
+	_ = claimIntentToken(t, a, expiredID, "work#2")
+
+	ageClaimHeartbeat(t, d, expiredID, IntentClaimTTL+time.Second)
+	ids, err := b.ReclaimRunningIntents()
+	if err != nil {
+		t.Fatalf("ReclaimRunningIntents: %v", err)
+	}
+	if len(ids) != 1 || ids[0] != expiredID {
+		t.Fatalf("ReclaimRunningIntents = %v, want [%d]", ids, expiredID)
+	}
+
+	expiredRow := readClaimRow(t, d, expiredID)
+	if expiredRow.state != "open" || expiredRow.token.Valid {
+		t.Fatalf("expired row = %+v, want open with no token", expiredRow)
+	}
+	freshRow := readClaimRow(t, d, freshID)
+	if freshRow.state != "running" || freshRow.token.String != freshTok {
+		t.Fatalf("fresh row = %+v, want running with token %q", freshRow, freshTok)
+	}
+}

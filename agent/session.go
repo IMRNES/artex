@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Autumn-27/norma/agentcore"
@@ -50,4 +53,75 @@ func resumeSession(s *agentcore.Session, id string) error {
 		return fmt.Errorf("restore Norma session %q: %w", id, err)
 	}
 	return nil
+}
+
+// ResetWorkerSession removes the persisted LLM session artifacts (Norma main
+// transcript, sub-agent sidechain directory, and noa compression archive) for
+// one worker intent so its next run starts cleanly from scratch.
+//
+// Missing paths are ignored; symlinks on the parent or target path are refused
+// without following or removing them.
+func ResetWorkerSession(dataDir string, expID, intentID int64) error {
+	if strings.TrimSpace(dataDir) == "" || expID <= 0 || intentID <= 0 {
+		return nil
+	}
+	sessionID := WorkerSessionID(expID, intentID)
+	targets := []struct {
+		parent string
+		path   string
+		isDir  bool
+	}{
+		{
+			parent: filepath.Join(dataDir, "transcripts"),
+			path:   filepath.Join(dataDir, "transcripts", sessionID+".jsonl"),
+			isDir:  false,
+		},
+		{
+			parent: filepath.Join(dataDir, "transcripts"),
+			path:   filepath.Join(dataDir, "transcripts", sessionID),
+			isDir:  true,
+		},
+		{
+			parent: filepath.Join(dataDir, "noa"),
+			path:   filepath.Join(dataDir, "noa", sessionID),
+			isDir:  true,
+		},
+	}
+
+	var errs []error
+	for _, t := range targets {
+		if fi, err := os.Lstat(t.parent); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("lstat %s: %w", t.parent, err))
+			continue
+		} else if fi.Mode()&os.ModeSymlink != 0 {
+			errs = append(errs, fmt.Errorf("refusing to reset worker session through symlinked parent %s", t.parent))
+			continue
+		}
+
+		fi, err := os.Lstat(t.path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("lstat %s: %w", t.path, err))
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			errs = append(errs, fmt.Errorf("refusing to remove symlinked worker session path %s", t.path))
+			continue
+		}
+		if t.isDir && fi.IsDir() {
+			if err := os.RemoveAll(t.path); err != nil {
+				errs = append(errs, fmt.Errorf("remove %s: %w", t.path, err))
+			}
+		} else {
+			if err := os.Remove(t.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("remove %s: %w", t.path, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
