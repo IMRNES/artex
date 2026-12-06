@@ -103,10 +103,28 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 // model knows it by: absolute paths inside it are accepted and outputs use it.
 type workRoot struct {
 	*os.Root
-	dir string
+	dir        string
+	sandboxDir string
 	// captured is set by capture: the result text still has to go through
 	// actool.Capture once the call has left the file tool identity.
 	captured bool
+}
+
+func sandboxDirForHostDir(absDir string) string {
+	slash := filepath.ToSlash(filepath.Clean(absDir))
+	idx := strings.LastIndex(slash, "/tasks/")
+	if idx < 0 {
+		return ""
+	}
+	after := slash[idx+len("/tasks/"):]
+	taskID, sub, hasSub := strings.Cut(after, "/")
+	if taskID == "" || taskID == "." || taskID == ".." {
+		return ""
+	}
+	if !hasSub || sub == "" {
+		return "/workspace"
+	}
+	return path.Clean("/workspace/" + sub)
 }
 
 // capture returns s unbounded and marks the call for actool.Capture in Call.
@@ -166,7 +184,7 @@ func openWorkRoot(base, dir string) (*workRoot, error) {
 		}
 		r = next
 	}
-	return &workRoot{Root: r, dir: absDir}, nil
+	return &workRoot{Root: r, dir: absDir, sandboxDir: sandboxDirForHostDir(absDir)}, nil
 }
 
 // rel maps a model-supplied path to a path relative to the root. Empty means the
@@ -180,6 +198,19 @@ func (w *workRoot) rel(p string) (string, error) {
 		return ".", nil
 	}
 	if filepath.IsAbs(p) {
+		if w.sandboxDir != "" {
+			cp := path.Clean(filepath.ToSlash(p))
+			if cp == w.sandboxDir {
+				return ".", nil
+			}
+			if sub, ok := strings.CutPrefix(cp, w.sandboxDir+"/"); ok {
+				sub = filepath.Clean(filepath.FromSlash(sub))
+				if filepath.IsLocal(sub) {
+					return sub, nil
+				}
+				return "", errOutsideWorkDir
+			}
+		}
 		r, err := filepath.Rel(w.dir, filepath.Clean(p))
 		if err != nil {
 			return "", errOutsideWorkDir

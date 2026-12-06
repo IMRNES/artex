@@ -158,7 +158,7 @@ func openScanOutput(root, path string) (*os.File, error) {
 		return nil, fmt.Errorf("working directory: %w", err)
 	}
 	defer r.Close()
-	return openScanOutputFromWorkRoot(&workRoot{Root: r, dir: absRoot}, path)
+	return openScanOutputFromWorkRoot(&workRoot{Root: r, dir: absRoot, sandboxDir: sandboxDirForHostDir(absRoot)}, path)
 }
 
 func openScanOutputInBase(base, dir, path string) (f *os.File, err error) {

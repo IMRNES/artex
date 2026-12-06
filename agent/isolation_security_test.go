@@ -280,6 +280,46 @@ func TestSandboxReconFallbackScriptsExecuteWithoutBinaries(t *testing.T) {
 	}
 }
 
+func TestWorkRootMapsSandboxWorkspacePathSafely(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "tasks", "31", "i25856")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scanFile := filepath.Join(dir, "scan.xml")
+	if err := os.WriteFile(scanFile, []byte("<nmaprun/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := openWorkRoot(base, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	if got, err := w.rel("/workspace/i25856/scan.xml"); err != nil || got != "scan.xml" {
+		t.Fatalf("w.rel(/workspace/i25856/scan.xml) = (%q, %v), want (scan.xml, nil)", got, err)
+	}
+	if got, err := w.rel("/workspace/i25856"); err != nil || got != "." {
+		t.Fatalf("w.rel(/workspace/i25856) = (%q, %v), want (., nil)", got, err)
+	}
+	f, err := openScanOutputInBase(base, dir, "/workspace/i25856/scan.xml")
+	if err != nil {
+		t.Fatalf("openScanOutputInBase(/workspace/i25856/scan.xml) failed: %v", err)
+	}
+	_ = f.Close()
+
+	for _, bad := range []string{
+		"/workspace/i25857/secret.txt",
+		"/workspace/i25856/../../etc/passwd",
+		"/etc/passwd",
+	} {
+		if got, err := w.rel(bad); err == nil {
+			t.Fatalf("w.rel(%q) = %q, want error", bad, got)
+		}
+	}
+}
+
 func TestLegacyPanelToolsBlockedWhenSandboxRequired(t *testing.T) {
 	base := t.TempDir()
 	ws := filepath.Join(base, "ws")
