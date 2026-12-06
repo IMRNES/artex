@@ -242,11 +242,14 @@ RUN set -eux; \
     python -m venv /opt/semgrep; \
     /opt/semgrep/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-semgrep.lock; \
     /opt/semgrep/bin/semgrep --version | grep -qx "$SEMGREP_VERSION"; \
-    mkdir -p /opt/semgrep-rules; \
-    git clone --depth 1 --filter=blob:none --sparse \
-      https://github.com/semgrep/semgrep-rules.git /tmp/semgrep-rules; \
+    mkdir -p /opt/semgrep-rules /tmp/semgrep-rules; \
     cd /tmp/semgrep-rules; \
+    git init; \
+    git remote add origin https://github.com/semgrep/semgrep-rules.git; \
+    git sparse-checkout init --cone; \
     git sparse-checkout set $SEMGREP_RULES_LANGS; \
+    git fetch --depth 1 --filter=blob:none origin "$SEMGREP_RULES_COMMIT"; \
+    git checkout --detach FETCH_HEAD; \
     test "$(git rev-parse HEAD)" = "$SEMGREP_RULES_COMMIT" || \
       { echo "semgrep-rules is $(git rev-parse HEAD), expected $SEMGREP_RULES_COMMIT"; exit 1; }; \
     cp -a /tmp/semgrep-rules/. /opt/semgrep-rules/; \
