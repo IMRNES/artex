@@ -827,3 +827,70 @@ func TestRunnerHealthReportsDaytonaBackend(t *testing.T) {
 		t.Fatalf("unexpected health response: %+v", h)
 	}
 }
+
+func TestDaytonaConfigFromEnvReadsEgressProxy(t *testing.T) {
+	t.Setenv("ARTEX_DAYTONA_EGRESS_PROXY", "http://192.168.96.10:8888")
+	cfg, err := DaytonaConfigFromEnv()
+	if err != nil {
+		t.Fatalf("DaytonaConfigFromEnv: %v", err)
+	}
+	if cfg.EgressProxy != "http://192.168.96.10:8888" {
+		t.Fatalf("EgressProxy = %q, want http://192.168.96.10:8888", cfg.EgressProxy)
+	}
+
+	if _, err := NewDaytonaBackend(DaytonaConfig{
+		APIKey:      "k",
+		Snapshot:    "snap",
+		EgressProxy: "ftp://bad:21",
+	}); err == nil {
+		t.Fatal("expected error for unsupported EgressProxy scheme")
+	}
+}
+
+func TestDaytonaExecEnvWithProxyInjectsProxyAndStripsPanelCA(t *testing.T) {
+	env := daytonaExecEnvWithProxy(map[string]string{
+		"HTTP_PROXY":    "http://127.0.0.1:8788",
+		"SSL_CERT_FILE": "/opt/artex/data/ca.pem",
+		"CUSTOM_VAR":    "keep",
+	}, "http://192.168.96.10:8888")
+	if env["CUSTOM_VAR"] != "keep" {
+		t.Fatalf("CUSTOM_VAR = %q, want keep", env["CUSTOM_VAR"])
+	}
+	if _, ok := env["SSL_CERT_FILE"]; ok {
+		t.Fatal("SSL_CERT_FILE should be stripped")
+	}
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		if env[k] != "http://192.168.96.10:8888" {
+			t.Fatalf("%s = %q, want http://192.168.96.10:8888", k, env[k])
+		}
+	}
+	if env["NO_PROXY"] != "localhost,127.0.0.1" {
+		t.Fatalf("NO_PROXY = %q, want localhost,127.0.0.1", env["NO_PROXY"])
+	}
+}
+
+func TestDaytonaCreateSandboxIncludesEgressProxyCIDRInAllowList(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	b.cfg.EgressProxy = "http://192.168.96.10:8888"
+	if _, err := b.Exec(context.Background(), "task-proxy", ExecRequest{
+		Argv:         []string{"true"},
+		TimeoutMS:    5000,
+		ScopeDomains: []string{"polaterbang.com"},
+	}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sandboxes) == 0 {
+		t.Fatal("no sandbox created")
+	}
+	var got string
+	for _, sb := range f.sandboxes {
+		got = sb.allow
+		break
+	}
+	if !strings.Contains(got, "192.168.96.10/32") {
+		t.Fatalf("networkAllowList = %q, want 192.168.96.10/32", got)
+	}
+}

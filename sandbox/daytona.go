@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -68,6 +69,10 @@ type DaytonaConfig struct {
 	// AllowOpenEmptyScope opts out of deny-by-default networkBlockAll when a
 	// task has no approved scope domains or CIDRs.
 	AllowOpenEmptyScope bool
+
+	// EgressProxy optionally routes Daytona sandbox outbound HTTP/HTTPS/SOCKS
+	// traffic through a reachable proxy (e.g. http://192.168.96.10:8888).
+	EgressProxy string
 }
 
 // daytonaBackend implements Backend over the Daytona REST API.
@@ -117,6 +122,7 @@ func DaytonaConfigFromEnv() (DaytonaConfig, error) {
 		WorkspaceRoot:   get(EnvWorkspaceRoot),
 		RemoteWorkspace: get("ARTEX_DAYTONA_REMOTE_WORKSPACE"),
 		SyncTimeout:     parseDaytonaDuration(get("ARTEX_DAYTONA_SYNC_TIMEOUT")),
+		EgressProxy:     get("ARTEX_DAYTONA_EGRESS_PROXY"),
 	}
 	if cfg.WorkspaceRoot == "" {
 		cfg.WorkspaceRoot = get(EnvWorkspaceRoot)
@@ -173,6 +179,12 @@ func NewDaytonaBackend(cfg DaytonaConfig) (*DaytonaBackend, error) {
 	}
 	if strings.TrimSpace(cfg.Snapshot) == "" {
 		return nil, errors.New("daytona backend: snapshot is required (build it from Dockerfile.worker)")
+	}
+	if cfg.EgressProxy != "" {
+		u, err := url.Parse(cfg.EgressProxy)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
+			return nil, fmt.Errorf("daytona backend: invalid EgressProxy %q (want http/https/socks5 URL with host)", cfg.EgressProxy)
+		}
 	}
 	if cfg.APIURL == "" {
 		cfg.APIURL = "https://app.daytona.io/api"
@@ -425,7 +437,8 @@ func (b *DaytonaBackend) Delete(ctx context.Context, taskID string) error {
 // scope changed. A scope change means the sandbox's network allow-list is stale,
 // and Daytona cannot update it in place, so the sandbox is replaced.
 func (b *DaytonaBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*daytonaTask, error) {
-	hash := daytonaScopeHash(scopeDomains, scopeCIDRs)
+	effectiveCIDRs := daytonaScopeCIDRsWithProxy(scopeDomains, scopeCIDRs, b.cfg.EgressProxy)
+	hash := daytonaScopeHash(scopeDomains, effectiveCIDRs)
 	unlock, _ := b.lockTask(taskID)
 	defer unlock()
 
@@ -444,7 +457,7 @@ func (b *DaytonaBackend) ensureTask(ctx context.Context, taskID string, scopeDom
 		b.mu.Unlock()
 	}
 
-	created, err := b.createSandbox(ctx, taskID, hash, scopeDomains, scopeCIDRs)
+	created, err := b.createSandbox(ctx, taskID, hash, scopeDomains, effectiveCIDRs)
 	if err != nil {
 		return nil, err
 	}
@@ -566,10 +579,11 @@ func (b *DaytonaBackend) waitStarted(ctx context.Context, id string) (string, er
 // curl fail with exit 77 (unable to read the CA certificate file) before the
 // agent can even record the read-only baseline the stateful guard requires.
 func daytonaExecEnv(env map[string]string) map[string]string {
-	if len(env) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(env))
+	return daytonaExecEnvWithProxy(env, "")
+}
+
+func daytonaExecEnvWithProxy(env map[string]string, egressProxy string) map[string]string {
+	out := make(map[string]string, len(env)+8)
 	for k, v := range env {
 		switch strings.ToUpper(k) {
 		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
@@ -579,6 +593,43 @@ func daytonaExecEnv(env map[string]string) map[string]string {
 		}
 		out[k] = v
 	}
+	if egressProxy != "" {
+		out["HTTP_PROXY"] = egressProxy
+		out["HTTPS_PROXY"] = egressProxy
+		out["http_proxy"] = egressProxy
+		out["https_proxy"] = egressProxy
+		out["ALL_PROXY"] = egressProxy
+		out["all_proxy"] = egressProxy
+		out["NO_PROXY"] = "localhost,127.0.0.1"
+		out["no_proxy"] = "localhost,127.0.0.1"
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func daytonaScopeCIDRsWithProxy(scopeDomains, scopeCIDRs []string, egressProxy string) []string {
+	if egressProxy == "" || (len(scopeDomains) == 0 && len(scopeCIDRs) == 0) {
+		return scopeCIDRs
+	}
+	u, err := url.Parse(egressProxy)
+	if err != nil {
+		return scopeCIDRs
+	}
+	ip := net.ParseIP(u.Hostname())
+	if ip == nil || ip.To4() == nil {
+		return scopeCIDRs
+	}
+	cidr := ip.To4().String() + "/32"
+	for _, existing := range scopeCIDRs {
+		if existing == cidr {
+			return scopeCIDRs
+		}
+	}
+	out := make([]string, 0, len(scopeCIDRs)+1)
+	out = append(out, scopeCIDRs...)
+	out = append(out, cidr)
 	return out
 }
 
@@ -617,7 +668,7 @@ func (b *DaytonaBackend) execCommand(ctx context.Context, dt *daytonaTask, req E
 	if req.Workdir != "" {
 		body["cwd"] = daytonaRemoteWorkdir(b.cfg.RemoteWorkspace, req.Workdir)
 	}
-	if envs := daytonaExecEnv(req.Env); len(envs) > 0 {
+	if envs := daytonaExecEnvWithProxy(req.Env, b.cfg.EgressProxy); len(envs) > 0 {
 		body["envs"] = envs
 	}
 	raw, err := b.toolbox(ctx, dt, http.MethodPost, "/process/execute", body)
