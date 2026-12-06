@@ -87,3 +87,40 @@ func TestSystemVPNRotateForwardsPatternAndBlocksNonLoopbackURL(t *testing.T) {
 		t.Fatalf("expected 503 for non-loopback watchdog URL, got %d", rec2.Code)
 	}
 }
+
+func TestSupervisorConfigIncludesActiveTasksAndRuntimeSummary(t *testing.T) {
+	sv := NewSupervisor(&Manager{}, nil)
+	sv.cfg = SupervisorConfig{
+		Enabled:     true,
+		IntervalSec: 90,
+		MinActions:  5,
+		MaxEvents:   30,
+		Strategy:    "offensive",
+	}
+	sv.tasks["42"] = &supervisorTask{
+		phase:    "recon",
+		tested:   []string{"dns"},
+		excluded: []string{"axfr"},
+	}
+	sv.order = []string{"42"}
+
+	s := &Server{m: &Manager{}, supervisor: sv}
+	rec := httptest.NewRecorder()
+	s.supervisorGetConfig(rec, httptest.NewRequest(http.MethodGet, "/api/supervisor/config", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("supervisorGetConfig status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"task_id":"42"`) || !strings.Contains(rec.Body.String(), `"phase":"recon"`) {
+		t.Fatalf("expected active_tasks in supervisor config: %s", rec.Body.String())
+	}
+
+	t.Setenv("ARTEX_VPN_WATCHDOG_URL", "off")
+	recRT := httptest.NewRecorder()
+	s.systemRuntime(recRT, httptest.NewRequest(http.MethodGet, "/api/system/runtime", nil))
+	if recRT.Code != http.StatusOK {
+		t.Fatalf("systemRuntime status=%d body=%s", recRT.Code, recRT.Body.String())
+	}
+	if !strings.Contains(recRT.Body.String(), `"tracked_tasks":1`) || !strings.Contains(recRT.Body.String(), `"strategy":"offensive"`) {
+		t.Fatalf("expected supervisor summary in runtime: %s", recRT.Body.String())
+	}
+}

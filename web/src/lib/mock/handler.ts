@@ -2353,6 +2353,54 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         target_failures: {},
         rotations: [],
       },
+      supervisor: {
+        enabled: true,
+        strategy: "steady",
+        interval_sec: 120,
+        min_actions: 8,
+        tracked_tasks: 1,
+      },
+    };
+  }
+  if (path === "/supervisor/config" && m === "GET") {
+    return {
+      enabled: true,
+      profile_id: 0,
+      interval_sec: 120,
+      min_actions: 8,
+      max_events: 40,
+      strategy: "steady",
+      profiles: [{ id: 1, name: "Default LLM" }],
+      strategies: {
+        steady: "Steady delivery: confirm the authorisation boundary and environmental impact first.",
+        validation: "Vulnerability validation: run reproducible checks around vulnerabilities already found.",
+        offensive: "Red-team advance: focus on next hop, privilege escalation, and exploitable paths.",
+        stealth: "Low noise: avoid high-frequency brute force and obvious scanning.",
+        guarded: "Avoid dangerous endpoints and irreversible actions.",
+      },
+      active_tasks: [
+        {
+          task_id: "32",
+          phase: "recon",
+          running: false,
+          since_last: 3,
+          last_run_unix: Math.floor(Date.now() / 1000) - 60,
+          tested_count: 2,
+          excluded_count: 1,
+          tested: ["dns_lookup", "tls_inspect"],
+          excluded: ["axfr"],
+        },
+      ],
+    };
+  }
+  if (path === "/supervisor/config" && m === "PUT") {
+    return {
+      enabled: true,
+      profile_id: 0,
+      interval_sec: 120,
+      min_actions: 8,
+      max_events: 40,
+      strategy: "steady",
     };
   }
   if (path === "/system/vpn/rotate") {

@@ -84,6 +84,22 @@ func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	supervisorInfo := map[string]any{
+		"enabled":       false,
+		"strategy":      "steady",
+		"interval_sec":  120,
+		"min_actions":   8,
+		"tracked_tasks": 0,
+	}
+	if s.supervisor != nil {
+		scfg := s.supervisor.GetConfig()
+		supervisorInfo["enabled"] = scfg.Enabled
+		supervisorInfo["strategy"] = scfg.Strategy
+		supervisorInfo["interval_sec"] = scfg.IntervalSec
+		supervisorInfo["min_actions"] = scfg.MinActions
+		supervisorInfo["tracked_tasks"] = len(s.supervisor.TaskStatuses())
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"isolation": s.isolation,
 		"sandbox":   sandboxInfo,
@@ -97,6 +113,7 @@ func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
 			"camoufox_synced":  true,
 		},
 		"vpn_watchdog": vpnInfo,
+		"supervisor":   supervisorInfo,
 	})
 }
 

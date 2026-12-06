@@ -60,6 +60,38 @@ export interface TaskCategory {
   updated_at: string;
 }
 
+export interface SupervisorConfig {
+  enabled: boolean;
+  profile_id: number;
+  interval_sec: number;
+  min_actions: number;
+  max_events: number;
+  strategy: string;
+}
+
+export interface SupervisorProfileOption {
+  id: number;
+  name: string;
+}
+
+export interface SupervisorTaskStatus {
+  task_id: string;
+  phase: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix: number;
+  tested_count: number;
+  excluded_count: number;
+  tested?: string[];
+  excluded?: string[];
+}
+
+export interface SupervisorConfigResponse extends SupervisorConfig {
+  profiles: SupervisorProfileOption[];
+  strategies: Record<string, string>;
+  active_tasks: SupervisorTaskStatus[];
+}
+
 export interface TaskTemplate {
   id: number;
   name: string;
@@ -69,6 +101,38 @@ export interface TaskTemplate {
   intercept_rules?: AssetInterceptRuleInput[]; // preset task-level interception/allow rules
   created_at: string;
   updated_at: string;
+}
+
+export interface SupervisorConfig {
+  enabled: boolean;
+  profile_id: number;
+  interval_sec: number;
+  min_actions: number;
+  max_events: number;
+  strategy: string;
+}
+
+export interface SupervisorProfileOption {
+  id: number;
+  name: string;
+}
+
+export interface SupervisorTaskStatus {
+  task_id: string;
+  phase: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix: number;
+  tested_count: number;
+  excluded_count: number;
+  tested?: string[];
+  excluded?: string[];
+}
+
+export interface SupervisorConfigResponse extends SupervisorConfig {
+  profiles: SupervisorProfileOption[];
+  strategies: Record<string, string>;
+  active_tasks: SupervisorTaskStatus[];
 }
 
 export interface DeleteTaskOptions {
@@ -142,6 +206,38 @@ export interface TaskArchive {
   requested_at: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface SupervisorConfig {
+  enabled: boolean;
+  profile_id: number;
+  interval_sec: number;
+  min_actions: number;
+  max_events: number;
+  strategy: string;
+}
+
+export interface SupervisorProfileOption {
+  id: number;
+  name: string;
+}
+
+export interface SupervisorTaskStatus {
+  task_id: string;
+  phase: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix: number;
+  tested_count: number;
+  excluded_count: number;
+  tested?: string[];
+  excluded?: string[];
+}
+
+export interface SupervisorConfigResponse extends SupervisorConfig {
+  profiles: SupervisorProfileOption[];
+  strategies: Record<string, string>;
+  active_tasks: SupervisorTaskStatus[];
 }
 
 export interface TaskArchivePage {
@@ -799,6 +895,38 @@ export interface Conversation {
   pinned_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface SupervisorConfig {
+  enabled: boolean;
+  profile_id: number;
+  interval_sec: number;
+  min_actions: number;
+  max_events: number;
+  strategy: string;
+}
+
+export interface SupervisorProfileOption {
+  id: number;
+  name: string;
+}
+
+export interface SupervisorTaskStatus {
+  task_id: string;
+  phase: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix: number;
+  tested_count: number;
+  excluded_count: number;
+  tested?: string[];
+  excluded?: string[];
+}
+
+export interface SupervisorConfigResponse extends SupervisorConfig {
+  profiles: SupervisorProfileOption[];
+  strategies: Record<string, string>;
+  active_tasks: SupervisorTaskStatus[];
 }
 
 // ---- Backend logs (/logs page) ----
@@ -1589,6 +1717,38 @@ export interface InterceptRule {
   updated_at: string;
 }
 
+export interface SupervisorConfig {
+  enabled: boolean;
+  profile_id: number;
+  interval_sec: number;
+  min_actions: number;
+  max_events: number;
+  strategy: string;
+}
+
+export interface SupervisorProfileOption {
+  id: number;
+  name: string;
+}
+
+export interface SupervisorTaskStatus {
+  task_id: string;
+  phase: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix: number;
+  tested_count: number;
+  excluded_count: number;
+  tested?: string[];
+  excluded?: string[];
+}
+
+export interface SupervisorConfigResponse extends SupervisorConfig {
+  profiles: SupervisorProfileOption[];
+  strategies: Record<string, string>;
+  active_tasks: SupervisorTaskStatus[];
+}
+
 // ---- Asset Intercept Rules (asset interception: global blocklist) ----
 export type AssetInterceptKind =
   | "exact_domain"
@@ -1630,6 +1790,38 @@ export type TaskCredential = TaskCredentialInput & {
   updated_at: string;
 };
 
+export interface SupervisorConfig {
+  enabled: boolean;
+  profile_id: number;
+  interval_sec: number;
+  min_actions: number;
+  max_events: number;
+  strategy: string;
+}
+
+export interface SupervisorProfileOption {
+  id: number;
+  name: string;
+}
+
+export interface SupervisorTaskStatus {
+  task_id: string;
+  phase: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix: number;
+  tested_count: number;
+  excluded_count: number;
+  tested?: string[];
+  excluded?: string[];
+}
+
+export interface SupervisorConfigResponse extends SupervisorConfig {
+  profiles: SupervisorProfileOption[];
+  strategies: Record<string, string>;
+  active_tasks: SupervisorTaskStatus[];
+}
+
 export interface AssetInterceptRule {
   id: number;
   enabled: boolean;
@@ -1640,6 +1832,38 @@ export interface AssetInterceptRule {
   builtin: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface SupervisorConfig {
+  enabled: boolean;
+  profile_id: number;
+  interval_sec: number;
+  min_actions: number;
+  max_events: number;
+  strategy: string;
+}
+
+export interface SupervisorProfileOption {
+  id: number;
+  name: string;
+}
+
+export interface SupervisorTaskStatus {
+  task_id: string;
+  phase: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix: number;
+  tested_count: number;
+  excluded_count: number;
+  tested?: string[];
+  excluded?: string[];
+}
+
+export interface SupervisorConfigResponse extends SupervisorConfig {
+  profiles: SupervisorProfileOption[];
+  strategies: Record<string, string>;
+  active_tasks: SupervisorTaskStatus[];
 }
 
 export interface InterceptPending {
@@ -2309,6 +2533,13 @@ export interface SystemRuntimeStatus {
     camoufox_synced: boolean;
   };
   vpn_watchdog: VpnWatchdogStatus;
+  supervisor?: {
+    enabled: boolean;
+    strategy: string;
+    interval_sec: number;
+    min_actions: number;
+    tracked_tasks: number;
+  };
 }
 
 export interface ProxyPoolEntry {
@@ -2323,4 +2554,36 @@ export interface ProxyPoolEntry {
   last_check_ok?: boolean | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface SupervisorConfig {
+  enabled: boolean;
+  profile_id: number;
+  interval_sec: number;
+  min_actions: number;
+  max_events: number;
+  strategy: string;
+}
+
+export interface SupervisorProfileOption {
+  id: number;
+  name: string;
+}
+
+export interface SupervisorTaskStatus {
+  task_id: string;
+  phase: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix: number;
+  tested_count: number;
+  excluded_count: number;
+  tested?: string[];
+  excluded?: string[];
+}
+
+export interface SupervisorConfigResponse extends SupervisorConfig {
+  profiles: SupervisorProfileOption[];
+  strategies: Record<string, string>;
+  active_tasks: SupervisorTaskStatus[];
 }

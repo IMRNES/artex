@@ -520,6 +520,20 @@ export default function DashboardPage() {
             {runtimeStatus.worker_recovery.clean_restart_on_deploy && (
               <Badge variant="secondary">Auto-Restart · Clean Recovery</Badge>
             )}
+            {runtimeStatus.supervisor && (
+              <Badge
+                variant="outline"
+                className={
+                  runtimeStatus.supervisor.enabled
+                    ? "border-indigo-500/40 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400"
+                    : "text-muted-foreground"
+                }
+              >
+                {runtimeStatus.supervisor.enabled
+                  ? `Supervisor · ${runtimeStatus.supervisor.strategy}${runtimeStatus.supervisor.tracked_tasks > 0 ? ` (${runtimeStatus.supervisor.tracked_tasks})` : ""}`
+                  : "Supervisor · Off"}
+              </Badge>
+            )}
           </Link>
         )}
       </div>

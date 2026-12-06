@@ -18,6 +18,7 @@ import type { Settings } from "@/lib/types";
 
 import { AutonomyCard } from "./_components/autonomy-card";
 import { RuntimeArchitectureCard } from "./_components/runtime-architecture-card";
+import { SupervisorCard } from "./_components/supervisor-card";
 import { VpnEgressCard } from "./_components/vpn-egress-card";
 import {
   initialSystemSettingsPageState,
@@ -318,6 +319,7 @@ export default function SystemSettingsPage() {
       <div className="columns-1 gap-4 md:gap-6 lg:columns-2">
         <RuntimeArchitectureCard />
         <AutonomyCard />
+        <SupervisorCard />
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">

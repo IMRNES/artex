@@ -504,10 +504,55 @@ func parseSupervisorEpisode(text string) (supervisorEpisode, error) {
 
 // ---------- HTTP ----------
 
+type supervisorTaskStatus struct {
+	TaskID        string   `json:"task_id"`
+	Phase         string   `json:"phase"`
+	Running       bool     `json:"running"`
+	SinceLast     int      `json:"since_last"`
+	LastRunUnix   int64    `json:"last_run_unix"`
+	TestedCount   int      `json:"tested_count"`
+	ExcludedCount int      `json:"excluded_count"`
+	Tested        []string `json:"tested,omitempty"`
+	Excluded      []string `json:"excluded,omitempty"`
+}
+
+func (sv *Supervisor) TaskStatuses() []supervisorTaskStatus {
+	if sv == nil {
+		return []supervisorTaskStatus{}
+	}
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	out := make([]supervisorTaskStatus, 0, min(len(sv.order), 10))
+	for i := len(sv.order) - 1; i >= 0 && len(out) < 10; i-- {
+		id := sv.order[i]
+		st := sv.tasks[id]
+		if st == nil {
+			continue
+		}
+		var lastUnix int64
+		if !st.lastRun.IsZero() {
+			lastUnix = st.lastRun.Unix()
+		}
+		out = append(out, supervisorTaskStatus{
+			TaskID:        id,
+			Phase:         st.phase,
+			Running:       st.running,
+			SinceLast:     st.sinceLast,
+			LastRunUnix:   lastUnix,
+			TestedCount:   len(st.tested),
+			ExcludedCount: len(st.excluded),
+			Tested:        append([]string(nil), st.tested...),
+			Excluded:      append([]string(nil), st.excluded...),
+		})
+	}
+	return out
+}
+
 type supervisorConfigPayload struct {
 	SupervisorConfig
-	Profiles   []supervisorProfileOpt `json:"profiles"`
-	Strategies map[string]string      `json:"strategies"`
+	Profiles    []supervisorProfileOpt `json:"profiles"`
+	Strategies  map[string]string      `json:"strategies"`
+	ActiveTasks []supervisorTaskStatus `json:"active_tasks"`
 }
 
 type supervisorProfileOpt struct {
@@ -516,8 +561,13 @@ type supervisorProfileOpt struct {
 }
 
 func (s *Server) supervisorGetConfig(w http.ResponseWriter, r *http.Request) {
-	payload := supervisorConfigPayload{SupervisorConfig: s.supervisor.GetConfig(), Strategies: supervisorStrategies}
-	if s.m.pg != nil {
+	payload := supervisorConfigPayload{
+		SupervisorConfig: s.supervisor.GetConfig(),
+		Profiles:         []supervisorProfileOpt{},
+		Strategies:       supervisorStrategies,
+		ActiveTasks:      s.supervisor.TaskStatuses(),
+	}
+	if s.m != nil && s.m.pg != nil {
 		if ps, err := s.m.pg.ListProfiles(); err == nil {
 			for _, p := range ps {
 				payload.Profiles = append(payload.Profiles, supervisorProfileOpt{ID: p.ID, Name: p.Name})

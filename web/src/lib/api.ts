@@ -95,6 +95,8 @@ import type {
   SSProject,
   SSTask,
   Stats,
+  SupervisorConfig,
+  SupervisorConfigResponse,
   SurveyPlatform,
   SystemRuntimeStatus,
   TamperDryRunRequest,
@@ -1151,6 +1153,9 @@ export const api = {
   updateProxyPoolEntry: (id: number, input: { label?: string; address?: string; enabled?: boolean }) =>
     http<ProxyPoolEntry>(`/proxy-pool/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
   deleteProxyPoolEntry: (id: number) => http<{ deleted: number }>(`/proxy-pool/${id}`, { method: "DELETE" }),
+  supervisorConfig: () => get<SupervisorConfigResponse>("/supervisor/config"),
+  setSupervisorConfig: (cfg: SupervisorConfig) =>
+    http<SupervisorConfig>("/supervisor/config", { method: "PUT", body: JSON.stringify(cfg) }),
 
   // ---- Vulnerability IM push ----
   // Channels are multi-instance resources (several bots of the same kind, each with its own

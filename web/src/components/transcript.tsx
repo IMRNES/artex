@@ -39,6 +39,8 @@ const workerColors = ["bg-sky-600", "bg-violet-600", "bg-teal-600", "bg-pink-600
 function workerColor(name: string): string {
   if (name === "planner") return "bg-amber-600"; // the intent generator, distinct
   if (name === "mainagent") return "bg-primary";
+  if (name === "supervisor") return "bg-indigo-600";
+  if (name === "autonomy") return "bg-emerald-600";
   const m = /#(\d+)/.exec(name);
   const i = m ? (parseInt(m[1], 10) - 1) % workerColors.length : 0;
   return workerColors[Math.max(0, i)];
