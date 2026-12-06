@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -181,11 +183,20 @@ func TestNativeNetworkToolsRouteThroughSandbox(t *testing.T) {
 
 	runner.resp = sandbox.ExecResponse{
 		ExitCode: 0,
-		Stdout:   `{"host":"example.com","a":["93.184.216.34"],"txt":["v=spf1 -all"]}` + "\n",
+		Stdout:   `{"host":"example.com","a":["93.184.216.34"],"txt":["v=spf1 -all"],"dmarc_txt":["v=DMARC1; p=reject"]}` + "\n",
 	}
 	res, err := ts.dnsLookupTool().Call(ctx, json.RawMessage(`{"host":"example.com"}`), nil)
-	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"execution":"sandbox"`) || len(runner.lastReq.Argv) == 0 || runner.lastReq.Argv[0] != "dnsx" {
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"execution":"sandbox"`) || !strings.Contains(res.Flatten(), `"has_dmarc":true`) || len(runner.lastReq.Argv) != 5 || runner.lastReq.Argv[0] != "sh" || runner.lastReq.Argv[4] != "example.com" {
 		t.Fatalf("dns_lookup sandbox routing failed: err=%v isErr=%v argv=%v res=%s", err, res.IsError, runner.lastReq.Argv, res.Flatten())
+	}
+
+	runner.resp = sandbox.ExecResponse{
+		ExitCode: 0,
+		Stdout:   "A:93.184.216.34\nDMARC:v=DMARC1; p=reject\n",
+	}
+	res, err = ts.dnsLookupTool().Call(ctx, json.RawMessage(`{"host":"example.com"}`), nil)
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"93.184.216.34"`) || !strings.Contains(res.Flatten(), `"has_dmarc":true`) {
+		t.Fatalf("dns_lookup fallback line parsing failed: err=%v isErr=%v res=%s", err, res.IsError, res.Flatten())
 	}
 
 	runner.resp = sandbox.ExecResponse{
@@ -193,7 +204,7 @@ func TestNativeNetworkToolsRouteThroughSandbox(t *testing.T) {
 		Stdout:   `{"tls_version":"TLSv1.3","cipher":"TLS_AES_128_GCM_SHA256","subject_dn":"CN=example.com","issuer_dn":"CN=CA","subject_an":["example.com"]}` + "\n",
 	}
 	res, err = ts.tlsInspectTool().Call(ctx, json.RawMessage(`{"host":"example.com","port":443}`), nil)
-	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"execution":"sandbox"`) || runner.lastReq.Argv[0] != "tlsx" {
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"execution":"sandbox"`) || len(runner.lastReq.Argv) != 6 || runner.lastReq.Argv[0] != "sh" || runner.lastReq.Argv[4] != "example.com" || runner.lastReq.Argv[5] != "443" {
 		t.Fatalf("tls_inspect sandbox routing failed: err=%v isErr=%v argv=%v res=%s", err, res.IsError, runner.lastReq.Argv, res.Flatten())
 	}
 
@@ -202,8 +213,70 @@ func TestNativeNetworkToolsRouteThroughSandbox(t *testing.T) {
 		Stdout:   "HTTP/1.1 200 OK\r\nServer: cloudflare\r\n\r\n<html>ok</html>",
 	}
 	res, err = ts.wafDetectTool().Call(ctx, json.RawMessage(`{"url":"https://example.com"}`), nil)
-	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"execution":"sandbox"`) || !strings.Contains(res.Flatten(), `"server":"cloudflare"`) || runner.lastReq.Argv[0] != "curl" {
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"execution":"sandbox"`) || !strings.Contains(res.Flatten(), `"server":"cloudflare"`) || len(runner.lastReq.Argv) != 5 || runner.lastReq.Argv[0] != "sh" || runner.lastReq.Argv[4] != "https://example.com" {
 		t.Fatalf("waf_detect sandbox routing failed: err=%v isErr=%v argv=%v res=%s", err, res.IsError, runner.lastReq.Argv, res.Flatten())
+	}
+}
+
+func TestSandboxReconFallbackScriptsExecuteWithoutBinaries(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	// Restrict PATH to standard system bins so dnsx/tlsx/curl are absent (forces python3/dig/getent fallbacks).
+	minPath := "/usr/bin:/bin"
+	env := []string{"PATH=" + minPath}
+
+	dnsCmd := exec.Command("sh", "-c", sandboxDNSScript, "_", "localhost")
+	dnsCmd.Env = env
+	dnsOut, err := dnsCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sandboxDNSScript failed: %v\n%s", err, string(dnsOut))
+	}
+	var dnsJSON struct {
+		A    []string `json:"a"`
+		AAAA []string `json:"aaaa"`
+	}
+	if err := json.Unmarshal(dnsOut, &dnsJSON); err != nil || (len(dnsJSON.A) == 0 && len(dnsJSON.AAAA) == 0) {
+		t.Fatalf("sandboxDNSScript unexpected output: err=%v out=%s", err, string(dnsOut))
+	}
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer tlsSrv.Close()
+	host, port, _ := net.SplitHostPort(strings.TrimPrefix(tlsSrv.URL, "https://"))
+	tlsCmd := exec.Command("sh", "-c", sandboxTLSScript, "_", host, port)
+	tlsCmd.Env = env
+	tlsOut, err := tlsCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sandboxTLSScript failed: %v\n%s", err, string(tlsOut))
+	}
+	var tlsJSON struct {
+		TLSVersion string `json:"tls_version"`
+		Cipher     string `json:"cipher"`
+	}
+	if err := json.Unmarshal(tlsOut, &tlsJSON); err != nil || tlsJSON.TLSVersion == "" || tlsJSON.Cipher == "" {
+		t.Fatalf("sandboxTLSScript unexpected output: err=%v out=%s", err, string(tlsOut))
+	}
+
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://evil.example/", http.StatusFound)
+	}))
+	defer httpSrv.Close()
+	// Force python3 fallback by using a PATH without curl (only python3 symlinked).
+	pyBinDir := t.TempDir()
+	pyPath, _ := exec.LookPath("python3")
+	if err := os.Symlink(pyPath, filepath.Join(pyBinDir, "python3")); err != nil {
+		t.Fatal(err)
+	}
+	wafCmd := exec.Command("/bin/sh", "-c", sandboxWAFScript, "_", httpSrv.URL)
+	wafCmd.Env = []string{"PATH=" + pyBinDir}
+	wafOut, err := wafCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sandboxWAFScript failed: %v\n%s", err, string(wafOut))
+	}
+	if !strings.HasPrefix(string(wafOut), "HTTP/1.1 302 ") {
+		t.Fatalf("sandboxWAFScript should not follow redirects, got:\n%s", string(wafOut))
 	}
 }
 

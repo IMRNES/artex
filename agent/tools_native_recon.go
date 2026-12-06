@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +26,130 @@ import (
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+const sandboxDNSScript = `set -eu
+if command -v dnsx >/dev/null 2>&1; then
+  exec dnsx -d "$1" -a -aaaa -cname -mx -txt -ns -resp -json -silent
+fi
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 -c '
+import json, shutil, socket, subprocess, sys
+h = sys.argv[1]
+a, aaaa = [], []
+try:
+    for res in socket.getaddrinfo(h, None):
+        ip = res[4][0]
+        if ":" in ip:
+            if ip not in aaaa: aaaa.append(ip)
+        elif ip not in a:
+            a.append(ip)
+except Exception:
+    pass
+def dig_q(name, rtype):
+    if not shutil.which("dig"): return []
+    try:
+        out = subprocess.check_output(["dig", "+short", "+time=4", "+tries=1", name, rtype], text=True, stderr=subprocess.DEVNULL, timeout=5)
+        return [l.strip().strip("\"") for l in out.splitlines() if l.strip()]
+    except Exception:
+        return []
+print(json.dumps({
+    "host": h, "a": a, "aaaa": aaaa,
+    "cname": dig_q(h, "CNAME"), "mx": dig_q(h, "MX"),
+    "ns": dig_q(h, "NS"), "txt": dig_q(h, "TXT"),
+    "dmarc_txt": dig_q("_dmarc." + h, "TXT"),
+}))
+' "$1"
+fi
+if command -v dig >/dev/null 2>&1; then
+  for r in A AAAA CNAME MX NS TXT; do
+    dig +short +time=4 +tries=1 "$1" "$r" 2>/dev/null | while IFS= read -r l; do [ -n "$l" ] && printf '%s:%s\n' "$r" "$l"; done
+  done
+  dig +short +time=4 +tries=1 "_dmarc.$1" TXT 2>/dev/null | while IFS= read -r l; do [ -n "$l" ] && printf 'DMARC:%s\n' "$l"; done
+  exit 0
+fi
+if command -v getent >/dev/null 2>&1; then
+  getent ahosts "$1" 2>/dev/null | awk '{print $1}' | sort -u | while IFS= read -r ip; do
+    case "$ip" in *:*) printf 'AAAA:%s\n' "$ip" ;; *) printf 'A:%s\n' "$ip" ;; esac
+  done
+  exit 0
+fi
+echo "no dnsx, python3, dig, or getent available in sandbox" >&2
+exit 127
+`
+
+const sandboxTLSScript = `set -eu
+if command -v tlsx >/dev/null 2>&1; then
+  exec tlsx -u "$1:$2" -json -silent -san -cn -so -tv -cipher -expired -self-signed
+fi
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 -c '
+import datetime, json, shutil, socket, ssl, subprocess, sys
+h, p = sys.argv[1], int(sys.argv[2])
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+ctx.check_hostname = False
+ctx.verify_mode = ssl.CERT_NONE
+with socket.create_connection((h, p), timeout=10) as sock:
+    with ctx.wrap_socket(sock, server_hostname=h) as ssock:
+        ver = ssock.version() or ""
+        ciph = ssock.cipher()
+        cipher = ciph[0] if ciph else ""
+        der = ssock.getpeercert(binary_form=True)
+subj, iss, nb, na, sans, expired, self_signed = "", "", "", "", [], False, False
+if der and shutil.which("openssl"):
+    try:
+        out = subprocess.check_output(["openssl", "x509", "-inform", "DER", "-noout", "-subject", "-issuer", "-startdate", "-enddate", "-ext", "subjectAltName"], input=der, stderr=subprocess.DEVNULL).decode("utf-8", "replace")
+        for line in out.splitlines():
+            s = line.strip()
+            if s.startswith("subject="): subj = s[8:].strip()
+            elif s.startswith("issuer="): iss = s[7:].strip()
+            elif s.startswith("notBefore="): nb = s[10:].strip()
+            elif s.startswith("notAfter="): na = s[9:].strip()
+            elif "DNS:" in s or "IP Address:" in s:
+                for part in s.split(","):
+                    part = part.strip()
+                    if part.startswith("DNS:"): sans.append(part[4:])
+                    elif part.startswith("IP Address:"): sans.append(part[11:])
+        self_signed = bool(subj and subj == iss)
+        if na:
+            dt = datetime.datetime.strptime(na, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=datetime.timezone.utc)
+            expired = dt < datetime.datetime.now(datetime.timezone.utc)
+    except Exception:
+        pass
+print(json.dumps({"tls_version": ver, "cipher": cipher, "subject_dn": subj, "issuer_dn": iss, "not_before": nb, "not_after": na, "subject_an": sans, "expired": expired, "self_signed": self_signed}))
+' "$1" "$2"
+fi
+echo "no tlsx or python3 available in sandbox" >&2
+exit 127
+`
+
+const sandboxWAFScript = `set -eu
+if command -v curl >/dev/null 2>&1; then
+  exec curl -sS -i --max-time 12 --max-redirs 0 -k -A 'Mozilla/5.0 (compatible; ARTEX-Probe/1.0)' -- "$1"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 -c '
+import ssl, sys, urllib.error, urllib.request
+class NoRedir(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+ctx = ssl.create_default_context()
+ctx.check_hostname = False
+ctx.verify_mode = ssl.CERT_NONE
+opener = urllib.request.build_opener(NoRedir, urllib.request.HTTPSHandler(context=ctx))
+req = urllib.request.Request(sys.argv[1], headers={"User-Agent": "Mozilla/5.0 (compatible; ARTEX-Probe/1.0)"})
+try:
+    resp = opener.open(req, timeout=12)
+    status, reason, hdrs, body = resp.status, resp.reason, resp.headers, resp.read(65536)
+except urllib.error.HTTPError as e:
+    status, reason, hdrs, body = e.code, e.reason, e.headers, e.read(65536)
+sys.stdout.buffer.write(f"HTTP/1.1 {status} {reason}\r\n".encode())
+for k, v in hdrs.items():
+    sys.stdout.buffer.write(f"{k}: {v}\r\n".encode())
+sys.stdout.buffer.write(b"\r\n" + body)
+' "$1"
+fi
+echo "no curl or python3 available in sandbox" >&2
+exit 127
+`
 
 func isSafeReconHost(host string) bool {
 	if host == "" || len(host) > 253 || strings.HasPrefix(host, "-") {
@@ -87,7 +212,7 @@ func (t *ToolSet) dnsLookupTool() actool.CoreTool {
 				return actool.Errorf("invalid host"), nil
 			}
 			if SandboxRequired() {
-				resp, err := ExecInSandbox(ctx, []string{"dnsx", "-d", host, "-a", "-aaaa", "-cname", "-mx", "-txt", "-ns", "-resp", "-json", "-silent"}, "", 15000, nil)
+				resp, err := ExecInSandbox(ctx, []string{"sh", "-c", sandboxDNSScript, "_", host}, "", 15000, nil)
 				if err != nil {
 					return actool.Errorf(fmt.Sprintf("dns_lookup sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
 				}
@@ -102,31 +227,62 @@ func (t *ToolSet) dnsLookupTool() actool.CoreTool {
 					if line == "" {
 						continue
 					}
-					var rec struct {
-						A     []string `json:"a"`
-						AAAA  []string `json:"aaaa"`
-						CNAME []string `json:"cname"`
-						MX    []string `json:"mx"`
-						NS    []string `json:"ns"`
-						TXT   []string `json:"txt"`
-					}
-					if json.Unmarshal([]byte(line), &rec) != nil {
-						continue
-					}
-					ipv4 = append(ipv4, rec.A...)
-					ipv6 = append(ipv6, rec.AAAA...)
-					if cname == "" && len(rec.CNAME) > 0 {
-						cname = strings.TrimSuffix(rec.CNAME[0], ".")
-					}
-					mxList = append(mxList, rec.MX...)
-					nsList = append(nsList, rec.NS...)
-					for _, txt := range rec.TXT {
-						txts = append(txts, txt)
-						lt := strings.ToLower(txt)
-						if strings.Contains(lt, "v=spf1") {
-							hasSPF = true
+					if strings.HasPrefix(line, "{") {
+						var rec struct {
+							A        []string `json:"a"`
+							AAAA     []string `json:"aaaa"`
+							CNAME    []string `json:"cname"`
+							MX       []string `json:"mx"`
+							NS       []string `json:"ns"`
+							TXT      []string `json:"txt"`
+							DMARCTXT []string `json:"dmarc_txt"`
 						}
-						if strings.Contains(lt, "v=dmarc1") {
+						if json.Unmarshal([]byte(line), &rec) == nil {
+							ipv4 = append(ipv4, rec.A...)
+							ipv6 = append(ipv6, rec.AAAA...)
+							if cname == "" && len(rec.CNAME) > 0 {
+								cname = strings.TrimSuffix(rec.CNAME[0], ".")
+							}
+							mxList = append(mxList, rec.MX...)
+							nsList = append(nsList, rec.NS...)
+							for _, txt := range rec.TXT {
+								txts = append(txts, txt)
+								lt := strings.ToLower(txt)
+								if strings.Contains(lt, "v=spf1") {
+									hasSPF = true
+								}
+								if strings.Contains(lt, "v=dmarc1") {
+									hasDMARC = true
+								}
+							}
+							if len(rec.DMARCTXT) > 0 {
+								hasDMARC = true
+							}
+							continue
+						}
+					}
+					if k, v, ok := strings.Cut(line, ":"); ok {
+						v = strings.TrimSpace(v)
+						switch k {
+						case "A":
+							ipv4 = append(ipv4, v)
+						case "AAAA":
+							ipv6 = append(ipv6, v)
+						case "CNAME":
+							if cname == "" {
+								cname = strings.TrimSuffix(v, ".")
+							}
+						case "MX":
+							mxList = append(mxList, v)
+						case "NS":
+							nsList = append(nsList, strings.TrimSuffix(v, "."))
+						case "TXT":
+							v = strings.Trim(v, `"`)
+							txts = append(txts, v)
+							if strings.Contains(strings.ToLower(v), "v=spf1") {
+								hasSPF = true
+							}
+						case "DMARC":
 							hasDMARC = true
 						}
 					}
@@ -232,7 +388,7 @@ func (t *ToolSet) tlsInspectTool() actool.CoreTool {
 			}
 			addr := net.JoinHostPort(host, fmt.Sprintf("%d", a.Port))
 			if SandboxRequired() {
-				resp, err := ExecInSandbox(ctx, []string{"tlsx", "-u", addr, "-json", "-silent", "-san", "-cn", "-so", "-tv", "-cipher", "-expired", "-self-signed"}, "", 15000, nil)
+				resp, err := ExecInSandbox(ctx, []string{"sh", "-c", sandboxTLSScript, "_", host, strconv.Itoa(a.Port)}, "", 15000, nil)
 				if err != nil {
 					return actool.Errorf(fmt.Sprintf("tls_inspect sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
 				}
@@ -336,7 +492,7 @@ func (t *ToolSet) wafDetectTool() actool.CoreTool {
 				return actool.Errorf("url must be a valid http:// or https:// URL"), nil
 			}
 			if SandboxRequired() {
-				resp, err := ExecInSandbox(ctx, []string{"curl", "-sS", "-i", "--max-time", "12", "--max-redirs", "0", "-k", "-A", "Mozilla/5.0 (compatible; ARTEX-Probe/1.0)", "--", parsedURL.String()}, "", 15000, nil)
+				resp, err := ExecInSandbox(ctx, []string{"sh", "-c", sandboxWAFScript, "_", parsedURL.String()}, "", 15000, nil)
 				if err != nil {
 					return actool.Errorf(fmt.Sprintf("waf_detect sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
 				}
