@@ -270,12 +270,14 @@ type DeleteTaskResult struct {
 // Manager owns the PostgreSQL data source (asset graph + every task's exploration
 // graph + config) and the in-memory set of task handles.
 type Manager struct {
-	dir         string
-	pg          *pgdb.DB
-	assets      *pgdb.AssetStore
-	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
-	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
-	interceptor *intercept.Interceptor // user-configured tool-call interception rules
+	dir              string
+	instanceLock     *os.File
+	holdsDataDirLock bool
+	pg               *pgdb.DB
+	assets           *pgdb.AssetStore
+	traffic          *traffic.Traffic       // process-wide recording proxy (may be nil)
+	enrich           *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
+	interceptor      *intercept.Interceptor // user-configured tool-call interception rules
 
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup
 
@@ -502,13 +504,16 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}); err != nil {
 		log.Printf("[task-delete] recover file staging: %v", err)
 	}
+	lockFile, holdsLock := acquireDataDirLock(dir)
 	m := &Manager{
-		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
+		dir: dir, instanceLock: lockFile, holdsDataDirLock: holdsLock,
+		pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
 		taskUserAgents: cfg.TaskUserAgents,
 	}
 	// Load the global egress proxy before starting listeners so a read error
 	// fails closed instead of silently serving direct egress.
 	if err := m.loadGlobalProxy(pg); err != nil {
+		releaseDataDirLock(lockFile)
 		_ = pg.Close()
 		return nil, err
 	}
@@ -1077,6 +1082,9 @@ func (m *Manager) Close() error {
 	if m.traffic != nil {
 		m.traffic.Close()
 	}
+	releaseDataDirLock(m.instanceLock)
+	m.instanceLock = nil
+	m.holdsDataDirLock = false
 	return m.pg.Close()
 }
 

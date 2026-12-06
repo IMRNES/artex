@@ -26,6 +26,9 @@ type SandboxClient interface {
 // pauseTaskForSandboxFailure shares the task-control transition so runtime, UI
 // and persisted pause state agree. Deletion/terminal guards still apply.
 func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return
+	}
 	task, ok := s.m.Task(taskID)
 	if !ok {
 		return

@@ -172,8 +172,11 @@ if [ "$(cat "$APP/.deploy-mode" 2>/dev/null || echo compose)" = "systemd" ]; the
   done
 
   say "── restart ──"
+  # Stop the panel first so running workers get AbortShutdown cleanly before
+  # artex-runner stops (avoiding false AbortSandboxUnavailable task pauses).
+  systemctl stop artex || true
   systemctl restart artex-runner || die "artex-runner failed to restart"
-  systemctl restart artex || die "artex failed to restart"
+  systemctl start artex || die "artex failed to start"
   if wait_healthy; then
     say "healthy"
   else
@@ -240,6 +243,9 @@ docker pull "$ARTEX_WORKER_IMAGE" || die "pull failed for $ARTEX_WORKER_IMAGE"
 docker pull "$ARTEX_EGRESS_PROXY_IMAGE" || die "pull failed for $ARTEX_EGRESS_PROXY_IMAGE"
 
 say "── up ──"
+# Stop the panel first so running workers get AbortShutdown cleanly before
+# artex-runner is recreated (avoiding false AbortSandboxUnavailable task pauses).
+compose stop artex || true
 # The runner is started by name rather than as a dependency of artex: a
 # dependency that is unhealthy keeps artex from starting at all, and this way
 # the log says which of the two failed.

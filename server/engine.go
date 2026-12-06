@@ -1499,6 +1499,17 @@ func (e *Engine) intentWorkContext(ctx context.Context, t *Task) (ectx, workCtx 
 // so a worker whose claim was taken over cannot overwrite the new claimer.
 func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, token, requestID, message string) bool {
 	hasChatMessage := message != ""
+	if e.m != nil && e.m.dir != "" && t != nil && t.ExpID > 0 && token != "" {
+		if jerr := writeClaimJournal(e.m.dir, localClaimRecord{
+			ExpID:           t.ExpID,
+			IntentID:        intent.ID,
+			Token:           token,
+			PreserveSession: hasChatMessage,
+		}); jerr != nil {
+			log.Printf("[worker %s] task %s intent #%d write claim journal: %v", name, t.ID, intent.ID, jerr)
+		}
+		defer removeClaimJournal(e.m.dir, t.ExpID, intent.ID, token)
+	}
 	e.stampFirstRun(t) // first real execution → stamp first_run_at + compute the deadline (only for tasks with a timeout)
 	e.touch(t.ID)
 	emit := func(r db.Activity) { e.emitActivity(t, r) }

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"os"
 	"path/filepath"
@@ -215,5 +216,168 @@ func TestClaimSweepReclaimsExpiredIntentAndResetsTranscript(t *testing.T) {
 	}
 	if _, err := os.Lstat(transcriptPath); !os.IsNotExist(err) {
 		t.Fatalf("corrupt transcript %s still exists after reclaim reset: err=%v", transcriptPath, err)
+	}
+}
+
+func TestForceShutdownClaimJournalReclaimsImmediatelyAndResetsSession(t *testing.T) {
+	g := newGateServer(t)
+	if !g.m.holdsDataDirLock {
+		t.Fatal("expected test Manager to hold data-dir lock")
+	}
+	task := g.newTask(t, db.TaskCreateOptions{})
+	intentID, err := task.Store.AddIntent(map[string]any{"summary": "force shutdown probe"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Claimed with a fresh heartbeat (well inside IntentClaimTTL).
+	token, err := task.Store.ClaimIntentToken(intentID, "work#1")
+	if err != nil || token == "" {
+		t.Fatalf("ClaimIntentToken: token=%q err=%v", token, err)
+	}
+	if err := writeClaimJournal(g.m.dir, localClaimRecord{
+		ExpID:    task.ExpID,
+		IntentID: intentID,
+		Token:    token,
+	}); err != nil {
+		t.Fatalf("writeClaimJournal: %v", err)
+	}
+
+	sessionID := agent.WorkerSessionID(task.ExpID, intentID)
+	transcriptPath := filepath.Join(g.m.dir, "transcripts", sessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcriptPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcriptPath, []byte(`{"broken":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noaDir := filepath.Join(g.m.dir, "noa", sessionID)
+	if err := os.MkdirAll(noaDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(noaDir, "state.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	g.s.recoverLocalClaims([]*Task{task})
+
+	got, err := task.Store.GetNode(intentID)
+	if err != nil || got == nil {
+		t.Fatalf("GetNode: %v", err)
+	}
+	if got.State != "open" {
+		t.Fatalf("intent state after force-shutdown recovery = %q, want open", got.State)
+	}
+	if _, err := os.Lstat(transcriptPath); !os.IsNotExist(err) {
+		t.Fatalf("corrupt transcript %s still exists: err=%v", transcriptPath, err)
+	}
+	if _, err := os.Lstat(noaDir); !os.IsNotExist(err) {
+		t.Fatalf("noa dir %s still exists: err=%v", noaDir, err)
+	}
+	if _, err := os.Lstat(claimJournalPath(g.m.dir, task.ExpID, intentID)); !os.IsNotExist(err) {
+		t.Fatalf("claim journal still exists: err=%v", err)
+	}
+}
+
+func TestForceShutdownClaimJournalFencedAgainstOtherInstance(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	intentID, err := task.Store.AddIntent(map[string]any{"summary": "fenced probe"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Store.ClaimIntentToken(intentID, "work#2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClaimJournal(g.m.dir, localClaimRecord{
+		ExpID:    task.ExpID,
+		IntentID: intentID,
+		Token:    "stale-token",
+	}); err != nil {
+		t.Fatalf("writeClaimJournal: %v", err)
+	}
+
+	sessionID := agent.WorkerSessionID(task.ExpID, intentID)
+	transcriptPath := filepath.Join(g.m.dir, "transcripts", sessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcriptPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcriptPath, []byte(`{"live":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	g.s.recoverLocalClaims([]*Task{task})
+
+	got, err := task.Store.GetNode(intentID)
+	if err != nil || got == nil {
+		t.Fatalf("GetNode: %v", err)
+	}
+	if got.State != "running" {
+		t.Fatalf("fenced intent state = %q, want running", got.State)
+	}
+	if _, err := os.Stat(transcriptPath); err != nil {
+		t.Fatalf("live transcript should not be removed when fenced: %v", err)
+	}
+	if _, err := os.Lstat(claimJournalPath(g.m.dir, task.ExpID, intentID)); !os.IsNotExist(err) {
+		t.Fatalf("stale claim journal should be cleaned up: err=%v", err)
+	}
+}
+
+func TestForceShutdownClaimJournalPreservesChatSession(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	intentID, err := task.Store.AddIntent(map[string]any{"summary": "force shutdown chat probe"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := task.Store.ClaimIntentToken(intentID, "chat")
+	if err != nil || token == "" {
+		t.Fatalf("ClaimIntentToken: token=%q err=%v", token, err)
+	}
+	if err := writeClaimJournal(g.m.dir, localClaimRecord{
+		ExpID:           task.ExpID,
+		IntentID:        intentID,
+		Token:           token,
+		PreserveSession: true,
+	}); err != nil {
+		t.Fatalf("writeClaimJournal: %v", err)
+	}
+
+	sessionID := agent.WorkerSessionID(task.ExpID, intentID)
+	transcriptPath := filepath.Join(g.m.dir, "transcripts", sessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcriptPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcriptPath, []byte(`{"keep":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	g.s.recoverLocalClaims([]*Task{task})
+
+	got, err := task.Store.GetNode(intentID)
+	if err != nil || got == nil {
+		t.Fatalf("GetNode: %v", err)
+	}
+	if got.State != "open" {
+		t.Fatalf("chat intent state = %q, want open", got.State)
+	}
+	if _, err := os.Stat(transcriptPath); err != nil {
+		t.Fatalf("chat transcript should be preserved: %v", err)
+	}
+}
+
+func TestPauseTaskForSandboxFailureIgnoredDuringShutdown(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	g.s.ctx = ctx
+	cancel(agent.AbortShutdown)
+
+	g.s.pauseTaskForSandboxFailure(task.ID, errors.New("runner down"))
+
+	if task.lifecycleSnapshot().Paused {
+		t.Fatal("task was paused during shutdown")
 	}
 }

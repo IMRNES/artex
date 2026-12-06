@@ -426,7 +426,9 @@ func (s *Server) restoreTaskRuntimes() {
 	m := s.m
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
-	for _, t := range m.LoadExisting() {
+	tasks := m.LoadExisting()
+	s.recoverLocalClaims(tasks)
+	for _, t := range tasks {
 		lifecycle := t.lifecycleSnapshot()
 		// clear stale 'running' intents from a prior crash/restart (no live worker
 		// owns them) and reset their interrupted LLM transcripts so they restart
@@ -464,6 +466,54 @@ func (s *Server) restoreTaskRuntimes() {
 		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
 			s.engine.Run(s.ctx, t)
 		}
+	}
+}
+
+// recoverLocalClaims reclaims any worker intent claims left behind by a force
+// shutdown (SIGKILL / OOM / crash) on this host's data directory. Because the
+// exclusive data-dir flock proves no prior process is still running here, we can
+// immediately settle those claims back to open via their exact unclaim_token
+// (0s wait instead of waiting IntentClaimTTL) and reset their interrupted LLM
+// sessions to start cleanly from scratch.
+func (s *Server) recoverLocalClaims(tasks []*Task) {
+	if s.m == nil || s.m.dir == "" || !s.m.holdsDataDirLock {
+		return
+	}
+	entries := readClaimJournalEntries(s.m.dir)
+	if len(entries) == 0 {
+		return
+	}
+	stores := make(map[int64]*db.ExplorationStore, len(tasks))
+	for _, t := range tasks {
+		if t != nil && t.ExpID > 0 && t.Store != nil {
+			stores[t.ExpID] = t.Store
+		}
+	}
+	for _, entry := range entries {
+		rec := entry.rec
+		store := stores[rec.ExpID]
+		if store == nil && s.m.pg != nil {
+			store = s.m.pg.Exploration(rec.ExpID)
+		}
+		if store == nil {
+			_ = os.Remove(entry.path)
+			continue
+		}
+		err := store.SettleIntentClaim(rec.IntentID, rec.Token, "open")
+		switch {
+		case err == nil:
+			if !rec.PreserveSession {
+				if rerr := agent.ResetWorkerSession(s.m.dir, rec.ExpID, rec.IntentID); rerr != nil {
+					log.Printf("[engine] exp %d intent #%d reset worker session after unclean shutdown: %v", rec.ExpID, rec.IntentID, rerr)
+				}
+			}
+			log.Printf("[engine] exp %d intent #%d recovered from unclean shutdown: reset to open (fresh session=%v)", rec.ExpID, rec.IntentID, !rec.PreserveSession)
+		case errors.Is(err, db.ErrIntentClaimLost), errors.Is(err, db.ErrIntentStateConflict):
+			// Already taken over by another instance or already settled.
+		default:
+			log.Printf("[engine] exp %d intent #%d recover local claim: %v", rec.ExpID, rec.IntentID, err)
+		}
+		_ = os.Remove(entry.path)
 	}
 }
 
@@ -3803,10 +3853,16 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 
 	ctx := r.Context()
+	var shutdownCh <-chan struct{}
+	if s.ctx != nil {
+		shutdownCh = s.ctx.Done()
+	}
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
+		case <-shutdownCh:
+			return
 		case <-ctx.Done():
 			return
 		case l, ok := <-ch:
@@ -3909,10 +3965,16 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 
 	ctx := r.Context()
+	var shutdownCh <-chan struct{}
+	if s.ctx != nil {
+		shutdownCh = s.ctx.Done()
+	}
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
+		case <-shutdownCh:
+			return
 		case <-ctx.Done():
 			return
 		case a, ok := <-ch:
