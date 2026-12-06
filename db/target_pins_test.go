@@ -1235,3 +1235,35 @@ func TestLogTargetDecision(t *testing.T) {
 		t.Fatal("a decision without a scope was accepted")
 	}
 }
+
+func TestTargetGateExemptionSeedV2PreservesOperatorEdits(t *testing.T) {
+	d := openTargetDB(t)
+	original, _, err := d.TargetExemptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.ReplaceTargetExemptions(original, "test", "restore") })
+
+	own := []TargetExemption{{Host: "mirror.example.org", Port: 443, Note: "internal mirror"}}
+	if err := d.ReplaceTargetExemptions(own, "alice", "v2-test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='target_gate_exempt_seed_v2'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedTargetGateExemptionsV2(); err != nil {
+		t.Fatal(err)
+	}
+	list, _, err := d.TargetExemptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(list, func(e TargetExemption) bool { return e.Host == "mirror.example.org" && e.Port == 443 }) {
+		t.Fatalf("v2 seed clobbered operator entry: %+v", list)
+	}
+	for _, host := range []string{"crt.sh", "web.archive.org", "dns.google", "cloudflare-dns.com"} {
+		if !slices.ContainsFunc(list, func(e TargetExemption) bool { return e.Host == host && e.Port == 443 }) {
+			t.Fatalf("v2 seed missing %s:443 in %+v", host, list)
+		}
+	}
+}

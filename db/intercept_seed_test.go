@@ -409,3 +409,32 @@ func TestSeedDefaultInterceptRulesV4RewritesOldPattern(t *testing.T) {
 		t.Errorf("an operator-edited pattern was rewritten: %q", got)
 	}
 }
+
+func TestCriticalSystemDeletePattern(t *testing.T) {
+	re := regexp.MustCompile(criticalSystemDeletePattern)
+	hit := []string{
+		`{"command":"rm -rf /"}`,
+		`{"command":"rm -rf /*"}`,
+		`{"command":"rm -f / && id"}`,
+		`{"command":"rm -f /etc/passwd"}`,
+		`{"command":"rm -rf /var"}`,
+		`{"command":"rm -f \"/etc/hosts\""}`,
+		`{"command":"rm -f \"/\""}`,
+	}
+	for _, s := range hit {
+		if !re.MatchString(s) {
+			t.Errorf("should have hit but was allowed: %s", s)
+		}
+	}
+	miss := []string{
+		`{"command":"rm -f /workspace/i26117/enum.py && ls"}`,
+		`{"command":"rm -f /tmp/foo.txt"}`,
+		`{"command":"rm /etc_backup/file"}`,
+		`{"command":"rm -f \"/workspace/a.txt\""}`,
+	}
+	for _, s := range miss {
+		if re.MatchString(s) {
+			t.Errorf("false interception: %s", s)
+		}
+	}
+}

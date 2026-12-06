@@ -210,6 +210,12 @@ type Completer func(ctx context.Context, profileID int64, system, user string) (
 // for human intervention.
 type AutoAskResolver func(ctx context.Context, dec Decision, toolName string, input []byte) (handled bool, allowed bool, reason string)
 
+// AutoTargetResolver evaluates unpinned target requests autonomously (used by Full-Auto mode).
+// When handled is true, RequestTargets immediately decides the opened rows via Decide
+// (creating real target pins when allowed, and still enforcing asset block rules on resolved IPs)
+// instead of waiting for a human click.
+type AutoTargetResolver func(ctx context.Context, scope TargetScope, toolName string, input []byte, targets []TargetRequest, ask *Decision) (handled bool, allowed bool, reason string)
+
 // Interceptor loads intercept rules from the database and evaluates them on
 // tool calls. It is safe for concurrent use.
 type Interceptor struct {
@@ -219,9 +225,10 @@ type Interceptor struct {
 	enabledTools map[string]bool // nil means not loaded yet
 	loadFailed   bool            // the last load failed; its error has been logged
 	pending      *pendingManager
-	reviewer     Reviewer        // nil = freeform LLM fallback judge not wired
-	completer    Completer       // nil = closed-question judge not wired
-	autoAsk      AutoAskResolver // nil = standard human-in-the-loop ask wait
+	reviewer     Reviewer           // nil = freeform LLM fallback judge not wired
+	completer    Completer          // nil = closed-question judge not wired
+	autoAsk      AutoAskResolver    // nil = standard human-in-the-loop ask wait
+	autoTarget   AutoTargetResolver // nil = standard human-in-the-loop target wait
 	// upstreamProxy reports whether target traffic leaves through an upstream
 	// egress proxy (nil = no). Injected by the server layer.
 	upstreamProxy func() bool
@@ -280,6 +287,13 @@ func (i *Interceptor) SetCompleter(c Completer) {
 func (i *Interceptor) SetAutoAskResolver(fn AutoAskResolver) {
 	i.mu.Lock()
 	i.autoAsk = fn
+	i.mu.Unlock()
+}
+
+// SetAutoTargetResolver installs an autonomous resolver for target gate requests. Passing nil restores human wait.
+func (i *Interceptor) SetAutoTargetResolver(fn AutoTargetResolver) {
+	i.mu.Lock()
+	i.autoTarget = fn
 	i.mu.Unlock()
 }
 

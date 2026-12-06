@@ -3,6 +3,7 @@ package intercept
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -201,6 +202,85 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		}
 		return res
 	}
+
+	i.mu.RLock()
+	autoTarget := i.autoTarget
+	i.mu.RUnlock()
+	if autoTarget != nil {
+		pendingTargets := make([]TargetRequest, 0, len(waiters))
+		for _, w := range waiters {
+			if w.id != 0 {
+				pendingTargets = append(pendingTargets, w.target)
+			}
+		}
+		if len(pendingTargets) == 0 {
+			return res
+		}
+		var askPtr *Decision
+		if merged != nil {
+			a := mergedAsk
+			askPtr = &a
+		}
+		if handled, allowed, reason := autoTarget(ctx, scope, toolName, input, pendingTargets, askPtr); handled {
+			for _, w := range waiters {
+				if w.id == 0 {
+					continue
+				}
+				err := i.Decide(w.id, allowed, "autonomy", "127.0.0.1")
+				if w == merged && err == nil {
+					merged = nil
+				}
+				if err != nil {
+					switch {
+					case errors.Is(err, ErrTargetAddressBlocked):
+						if w == merged {
+							merged = nil
+						}
+						return blocked(w, TargetRuleBlocked, err.Error())
+					case errors.Is(err, db.ErrTargetPinEmpty):
+						_, _ = i.settleTargetRequest(w.id, "denied", err.Error())
+						if w == merged {
+							merged = nil
+						}
+						return blocked(w, TargetResolveFailed, err.Error())
+					case errors.Is(err, ErrAlreadyDecided):
+						if w == merged {
+							merged = nil
+						}
+						if !i.targetAllowed(w.id) {
+							if reason == "" {
+								reason = "the request was denied"
+							}
+							return blocked(w, TargetDenied, reason)
+						}
+					default:
+						return blocked(w, TargetGateUnavailable, err.Error())
+					}
+				}
+			}
+			status := "denied"
+			if allowed {
+				status = "allowed"
+			}
+			act := db.Activity{
+				Kind:    "text",
+				Summary: fmt.Sprintf("autonomy guardrail %s target %s (%s): %s", status, targetName(pendingTargets[0]), toolName, reason),
+			}
+			if scope.ConversationID != 0 && i.db != nil {
+				_, _ = i.db.AppendConvActivity(scope.ConversationID, act)
+			} else if emit := taskEmitFromCtx(ctx); emit != nil {
+				emit(act)
+			}
+			if !allowed {
+				if reason == "" {
+					reason = "denied by autonomy guardrail"
+				}
+				return blocked(waiters[0], TargetDenied, reason)
+			}
+			return res
+		}
+	}
+
 	if scope.WaitBound <= 0 {
 		return blocked(waiters[0], TargetApprovalPending, "this call does not wait for approvals; the request stays open")
 	}

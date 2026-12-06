@@ -366,11 +366,17 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV5(); err != nil {
 		return fmt.Errorf("seed intercept rules v5: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV6(); err != nil {
+		return fmt.Errorf("seed intercept rules v6: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
 	if err := d.seedTargetGateExemptions(); err != nil {
 		return fmt.Errorf("seed target-gate exemptions: %w", err)
+	}
+	if err := d.seedTargetGateExemptionsV2(); err != nil {
+		return fmt.Errorf("seed target-gate exemptions v2: %w", err)
 	}
 	return nil
 }
@@ -457,6 +463,15 @@ ON CONFLICT (agent_id, skill_name) DO NOTHING`, key, skillName); err != nil {
 // single-token form let the separated spellings through (GHSA-2crf).
 const recursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*|--recursive|--no-preserve-root)`
 
+// oldCriticalSystemDeletePattern is the v1 regex that lacked a trailing boundary after "/",
+// falsely matching any `rm` on any absolute path (e.g. `rm -f /workspace/...`).
+const oldCriticalSystemDeletePattern = `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`
+
+// criticalSystemDeletePattern requires a boundary after `/` or the critical directory name,
+// so `rm -rf /`, `rm -f /etc/passwd`, and `rm -rf /var` are blocked while `rm -f /workspace/...`
+// and `rm -f /tmp/...` are allowed.
+const criticalSystemDeletePattern = `\brm\b[^"'\n]{0,60}["'\s](?:/(?:["'\s;|&*\\]|$)|(?:/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)(?:/|["'\s;|&*\\]|$))`
+
 // oldRecursiveForceDeletePattern is the v1 text before GHSA-2crf; the v4 seed
 // rewrites a row that still carries it.
 const oldRecursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive|--no-preserve-root)`
@@ -492,7 +507,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Delete critical system directories",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`,
+			pattern:  criticalSystemDeletePattern,
 			action:   "deny",
 			message:  "Deleting critical system paths is forbidden",
 			priority: 100,
@@ -877,4 +892,19 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v5", "done")
+}
+
+// seedDefaultInterceptRulesV6 updates "[built-in] Delete critical system directories"
+// on existing databases so `rm` on non-system absolute paths like `/workspace/...`
+// is no longer falsely blocked. Operator-edited patterns are left untouched.
+func (d *DB) seedDefaultInterceptRulesV6() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v6"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Delete critical system directories"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		criticalSystemDeletePattern, name, oldCriticalSystemDeletePattern); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v6", "done")
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ func (s *Server) wireAutonomyGuard() {
 		return
 	}
 	s.m.interceptor.SetAutoAskResolver(s.resolveAutoAsk)
+	s.m.interceptor.SetAutoTargetResolver(s.resolveAutoTarget)
 }
 
 func extractShellCommandForGuard(toolName string, input []byte) string {
@@ -128,6 +130,274 @@ func (s *Server) resolveAutoAsk(ctx context.Context, dec intercept.Decision, too
 		TaskID:    taskID,
 		Action:    action,
 		Summary:   fmt.Sprintf("%s %s", strings.ToUpper(action), toolName),
+		Rationale: reason,
+	})
+	return true, allowed, reason
+}
+
+var builtinPassiveReconHosts = map[string]bool{
+	"crt.sh":               true,
+	"web.archive.org":      true,
+	"dns.google":           true,
+	"cloudflare-dns.com":   true,
+	"dns.quad9.net":        true,
+	"api.hackertarget.com": true,
+	"otx.alienvault.com":   true,
+	"ipinfo.io":            true,
+	"api.ipify.org":        true,
+	"ifconfig.me":          true,
+	"whois.iana.org":       true,
+	"rdap.arin.net":        true,
+	"rdap.apnic.net":       true,
+	"rdap.ripe.net":        true,
+	"rdap.lacnic.net":      true,
+	"rdap.afrinic.net":     true,
+	"rdap.verisign.com":    true,
+	"api.shodan.io":        true,
+	"shodan.io":            true,
+	"search.censys.io":     true,
+	"urlscan.io":           true,
+	"api.bgpview.io":       true,
+	"rapiddns.io":          true,
+}
+
+func isBuiltinPassiveReconHost(host string) bool {
+	return builtinPassiveReconHosts[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))]
+}
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func isNonPublicAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	return !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() || cgnatPrefix.Contains(addr)
+}
+
+func hostOrPrefixNonPublic(host string, resolvedIPs []string) bool {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if isNonPublicAddr(addr) {
+			return true
+		}
+	} else if pfx, err := netip.ParsePrefix(host); err == nil {
+		if isNonPublicAddr(pfx.Addr()) {
+			return true
+		}
+	}
+	for _, raw := range resolvedIPs {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil && isNonPublicAddr(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func targetInGrants(host string, grants []db.ScopeEgress) bool {
+	if len(grants) == 0 {
+		return false
+	}
+	addr, addrErr := netip.ParseAddr(host)
+	pfx, pfxErr := netip.ParsePrefix(host)
+	for _, g := range grants {
+		switch g.Kind {
+		case "domain":
+			dom := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(g.Value), "."))
+			if dom != "" && (host == dom || strings.HasSuffix(host, "."+dom)) {
+				return true
+			}
+		case "cidr":
+			gp, err := netip.ParsePrefix(strings.TrimSpace(g.Value))
+			if err != nil {
+				continue
+			}
+			if addrErr == nil && gp.Contains(addr.Unmap()) {
+				return true
+			}
+			if pfxErr == nil && gp.Overlaps(pfx) && gp.Bits() <= pfx.Bits() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hostInTaskText(host, goal, desc string) bool {
+	if host == "" {
+		return false
+	}
+	combined := strings.ToLower(goal + "\n" + desc)
+	idx := 0
+	for {
+		pos := strings.Index(combined[idx:], host)
+		if pos < 0 {
+			return false
+		}
+		start := idx + pos
+		end := start + len(host)
+		leftOK := start == 0 || !isHostWordChar(combined[start-1])
+		rightOK := end == len(combined) || !isHostWordChar(combined[end])
+		if leftOK && rightOK {
+			return true
+		}
+		idx = start + len(host)
+	}
+}
+
+func isHostWordChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '-'
+}
+
+// resolveAutoTarget evaluates unpinned target-gate requests autonomously in Full-Auto mode.
+func (s *Server) resolveAutoTarget(ctx context.Context, scope intercept.TargetScope, toolName string, input []byte, targets []intercept.TargetRequest, ask *intercept.Decision) (handled bool, allowed bool, reason string) {
+	if s.autonomy == nil || !s.autonomy.Active("approve") {
+		return false, false, ""
+	}
+	taskID := strings.TrimSpace(scope.TaskID)
+	if taskID == "" {
+		if tid := intercept.TaskIDFromContext(ctx); tid > 0 {
+			taskID = strconv.FormatInt(tid, 10)
+		}
+	}
+
+	if hit, why := matchesHardDestructiveGuard(toolName, input); hit {
+		s.autonomy.RecordDecision(AutonomyDecision{
+			Kind:      "target_approval",
+			TaskID:    taskID,
+			Action:    "deny",
+			Summary:   fmt.Sprintf("Denied target %s", toolName),
+			Rationale: why,
+		})
+		return true, false, why
+	}
+
+	if ask != nil {
+		askHandled, askAllowed, askReason := s.resolveAutoAsk(ctx, *ask, toolName, input)
+		if askHandled && !askAllowed {
+			return true, false, askReason
+		}
+	}
+
+	var taskGoal, taskDesc string
+	var grants []db.ScopeEgress
+	pinnedIPs := map[string]bool{}
+	if taskID != "" && s.m != nil {
+		if t, ok := s.m.Task(taskID); ok && t != nil {
+			taskGoal, taskDesc = t.Goal, t.Description
+		}
+		if tid, err := strconv.ParseInt(taskID, 10, 64); err == nil && tid > 0 && s.m.pg != nil {
+			if gs, err := s.m.pg.TaskEgressGrants(tid); err == nil {
+				grants = gs
+			}
+			if pins, err := s.m.pg.ListTargetPins(db.TargetScopeRef{TaskID: tid}); err == nil {
+				for _, p := range pins {
+					if p.Status != db.TargetPinActive {
+						continue
+					}
+					for _, ip := range p.PinnedIPs {
+						pinnedIPs[strings.TrimSpace(ip)] = true
+					}
+				}
+			}
+		}
+	}
+
+	allFastAllowed := len(targets) > 0
+	targetSummaries := make([]string, 0, len(targets))
+	for _, t := range targets {
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(t.Host), "."))
+		if host == "" {
+			why := "empty target host denied by autonomy guardrail"
+			s.autonomy.RecordDecision(AutonomyDecision{
+				Kind:      "target_approval",
+				TaskID:    taskID,
+				Action:    "deny",
+				Summary:   fmt.Sprintf("Denied target %s", toolName),
+				Rationale: why,
+			})
+			return true, false, why
+		}
+		if t.Port > 0 {
+			targetSummaries = append(targetSummaries, fmt.Sprintf("%s:%d", host, t.Port))
+		} else {
+			targetSummaries = append(targetSummaries, host)
+		}
+
+		inGrants := targetInGrants(host, grants)
+		inTaskText := hostInTaskText(host, taskGoal, taskDesc)
+		if hostOrPrefixNonPublic(host, t.ResolvedIPs) && !inGrants && !inTaskText {
+			why := fmt.Sprintf("private/internal/metadata target %s is not in authorized task scope", host)
+			s.autonomy.RecordDecision(AutonomyDecision{
+				Kind:      "target_approval",
+				TaskID:    taskID,
+				Action:    "deny",
+				Summary:   fmt.Sprintf("Denied target %s (%s)", host, toolName),
+				Rationale: why,
+			})
+			return true, false, why
+		}
+
+		fastOK := isBuiltinPassiveReconHost(host) || inGrants || inTaskText || pinnedIPs[host]
+		if !fastOK {
+			allFastAllowed = false
+		}
+	}
+
+	if allFastAllowed {
+		why := fmt.Sprintf("authorized scope/OSINT target(s): %s", strings.Join(targetSummaries, ", "))
+		s.autonomy.RecordDecision(AutonomyDecision{
+			Kind:      "target_approval",
+			TaskID:    taskID,
+			Action:    "allow",
+			Summary:   fmt.Sprintf("ALLOW target %s (%s)", strings.Join(targetSummaries, ", "), toolName),
+			Rationale: why,
+		})
+		return true, true, why
+	}
+
+	var policyBuf strings.Builder
+	judgeProf := s.autonomyProfileID()
+	if s.m != nil && s.m.interceptor != nil {
+		jcfg := s.m.interceptor.GetJudgeConfig()
+		if jcfg.Prompt != "" {
+			policyBuf.WriteString(jcfg.Prompt)
+			policyBuf.WriteString("\n\n")
+		}
+		if judgeProf == 0 {
+			judgeProf = jcfg.ProfileID
+		}
+	}
+	fmt.Fprintf(&policyBuf, "Target-gate autonomous review for targets: %s\n", strings.Join(targetSummaries, ", "))
+	if taskGoal != "" {
+		fmt.Fprintf(&policyBuf, "Task Goal: %s\n", clipText(taskGoal, 400))
+	}
+	if taskDesc != "" {
+		fmt.Fprintf(&policyBuf, "Task Description: %s\n", clipText(taskDesc, 300))
+	}
+	policyBuf.WriteString("Allow non-destructive recon/scanning/probing against public targets or discovered task-scope IPs; deny destructive actions or unrelated third-party attacks.")
+
+	completer := func(cctx context.Context, pid int64, system, user string) (string, int64, error) {
+		if s.m == nil || s.m.pg == nil {
+			return "", 0, fmt.Errorf("no usable judge model is configured")
+		}
+		prov, usedID, err := s.judgeProvider(pid)
+		if err != nil {
+			return "", usedID, err
+		}
+		cctx = llmrec.WithWorker(cctx, judgeWorkerLane)
+		text, err := streamCollectText(cctx, prov, system, user, closedJudgeMaxTokens)
+		return text, usedID, err
+	}
+	jctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, _ := intercept.EvaluateClosedGuardrail(jctx, completer, judgeProf, policyBuf.String(), toolName, input)
+	allowed, reason = evaluateAutonomyGuardrailAnswers(out.JudgeAnswers, out.Action, out.Message)
+	action := "deny"
+	if allowed {
+		action = "allow"
+	}
+	s.autonomy.RecordDecision(AutonomyDecision{
+		Kind:      "target_approval",
+		TaskID:    taskID,
+		Action:    action,
+		Summary:   fmt.Sprintf("%s target %s (%s)", strings.ToUpper(action), strings.Join(targetSummaries, ", "), toolName),
 		Rationale: reason,
 	})
 	return true, allowed, reason

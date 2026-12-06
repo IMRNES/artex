@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -685,4 +686,49 @@ func (d *DB) seedTargetGateExemptions() error {
 		return err
 	}
 	return d.SetSetting("target_gate_exempt_seed_v1", "done")
+}
+
+// seedTargetGateExemptionsV2 appends built-in passive OSINT / CT-log / DoH
+// exemptions once on existing or fresh DBs without overwriting operator edits.
+func (d *DB) seedTargetGateExemptionsV2() error {
+	if v, _, _ := d.GetSetting("target_gate_exempt_seed_v2"); v == "done" {
+		return nil
+	}
+	osint := []TargetExemption{
+		{Host: "crt.sh", Port: 443, Note: "[built-in] Certificate Transparency log (passive OSINT)"},
+		{Host: "web.archive.org", Port: 443, Note: "[built-in] Wayback Machine archive (passive OSINT)"},
+		{Host: "dns.google", Port: 443, Note: "[built-in] Google Public DNS-over-HTTPS (passive OSINT)"},
+		{Host: "cloudflare-dns.com", Port: 443, Note: "[built-in] Cloudflare DNS-over-HTTPS (passive OSINT)"},
+	}
+	current, rawCur, err := d.TargetExemptions()
+	if err != nil {
+		return err
+	}
+	type key struct {
+		host string
+		port int
+	}
+	seen := make(map[key]bool, len(current))
+	for _, e := range current {
+		seen[key{strings.ToLower(strings.TrimSpace(e.Host)), e.Port}] = true
+	}
+	added := false
+	for _, e := range osint {
+		k := key{strings.ToLower(e.Host), e.Port}
+		if !seen[k] {
+			current = append(current, e)
+			seen[k] = true
+			added = true
+		}
+	}
+	if added || rawCur == "" {
+		raw, err := json.Marshal(current)
+		if err != nil {
+			return err
+		}
+		if err := d.SetSetting(SettingTargetExemptHosts, string(raw)); err != nil {
+			return err
+		}
+	}
+	return d.SetSetting("target_gate_exempt_seed_v2", "done")
 }
