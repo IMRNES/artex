@@ -403,6 +403,9 @@ func owned(m kubeObjectMeta, hash string) bool {
 }
 
 // Ping verifies the API server is reachable and the runner may list pods.
+// BackendName returns the runner backend identifier.
+func (*KubernetesBackend) BackendName() string { return BackendKubernetes }
+
 func (b *KubernetesBackend) Ping(ctx context.Context) error {
 	err := b.do(ctx, http.MethodGet, b.nsPath("pods")+"?limit=1&labelSelector="+url.QueryEscape(LabelManagedBy+"="+ManagedByRunner), nil, nil)
 	if err != nil && !errors.Is(err, ErrDockerUnavailable) {

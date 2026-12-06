@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server/perm"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -240,6 +241,9 @@ func dockerBashTool(taskID int64, image, network string) actool.CoreTool {
 // swapBashForContainers hooks in after ToolResolve (called from server.assembly):
 // container mode on && this is a task run && the tool is the SDK Bash → swap in the docker exec version.
 func (s *Server) swapBashForContainers(ctx context.Context, tools []actool.CoreTool) []actool.CoreTool {
+	if agent.SandboxRequired() || s.sandboxMode == sandbox.ModeRequired {
+		return tools
+	}
 	on, image, network := s.containerConfig()
 	if !on {
 		return tools
@@ -261,6 +265,9 @@ func (s *Server) swapBashForContainers(ctx context.Context, tools []actool.CoreT
 
 // cleanupOrphanContainers deletes artex-task-* containers whose task no longer exists at startup.
 func (s *Server) cleanupOrphanContainers() {
+	if agent.SandboxRequired() || s.sandboxMode == sandbox.ModeRequired {
+		return
+	}
 	if s.m.pg == nil {
 		return // never clean up when the DB is unavailable: taskExists is always false for nil, which would wipe every task container
 	}

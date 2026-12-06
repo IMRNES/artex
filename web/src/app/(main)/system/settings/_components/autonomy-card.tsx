@@ -24,6 +24,7 @@ const DEFAULT_CONFIG: AutonomyConfig = {
   auto_orchestrate: true,
   auto_recover_planner: true,
   auto_handle_timeout: true,
+  auto_critique: true,
   profile_id: 0,
   max_auto_deepen_per_task: 5,
   max_auto_retest_per_task: 5,
@@ -83,7 +84,8 @@ export function AutonomyCard() {
       | "auto_post_finding"
       | "auto_orchestrate"
       | "auto_recover_planner"
-      | "auto_handle_timeout",
+      | "auto_handle_timeout"
+      | "auto_critique",
     value: boolean,
   ) => {
     const next = { ...cfg, [key]: value };
@@ -172,6 +174,14 @@ export function AutonomyCard() {
               checked={cfg.auto_handle_timeout}
               disabled={loading || saving}
               onCheckedChange={(v) => toggleLayer("auto_handle_timeout", v)}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">{t("Adversarial plan critique & attack-chain guidance")}</span>
+            <Switch
+              checked={cfg.auto_critique}
+              disabled={loading || saving}
+              onCheckedChange={(v) => toggleLayer("auto_critique", v)}
             />
           </div>
         </div>

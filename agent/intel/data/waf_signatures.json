@@ -1,0 +1,13 @@
+[
+  {"name": "cloudflare", "headers": ["cf-ray", "cf-cache-status"], "cookies": ["__cf_bm", "cf_clearance"], "body_markers": ["attention required! | cloudflare", "error 1020", "cloudflare ray id"], "guidance": "Rate-limit and throttle requests; use quiet noise profile and test origin IPs if in scope."},
+  {"name": "aws_waf", "headers": ["x-amzn-requestid", "x-amz-cf-id"], "cookies": ["awsalb", "awsalbcors"], "body_markers": ["request blocked", "aws waf"], "guidance": "Avoid noisy scanner signatures; test JSON/multipart content-type normalization and slower pacing."},
+  {"name": "akamai", "headers": ["akamai-grn", "x-akamai-transformed"], "cookies": ["ak_bmsc", "bm_sz"], "body_markers": ["reference #", "access denied - akamai"], "guidance": "Reduce concurrency; avoid automated fuzz bursts that trigger bot manager."},
+  {"name": "imperva", "headers": ["x-iinfo", "x-cdn"], "cookies": ["incap_ses_", "visid_incap_"], "body_markers": ["incapsula incident id", "powered by incapsula"], "guidance": "Use browser-like headers and low concurrency; test alternate HTTP methods."},
+  {"name": "f5_bigip", "headers": ["x-wa-info"], "cookies": ["bigipserver", "ts01"], "body_markers": ["the requested url was rejected", "support id:"], "guidance": "Inspect ASM support ID behavior; use targeted manual repeater_send probes."},
+  {"name": "modsecurity", "headers": ["mod_security", "nyob"], "cookies": [], "body_markers": ["not acceptable!", "mod_security", "406 not acceptable"], "guidance": "Minimize payload noise; test encoding/parameter-location variants carefully."},
+  {"name": "sucuri", "headers": ["x-sucuri-id", "x-sucuri-cache"], "cookies": ["sucuri_cloudproxy"], "body_markers": ["sucuri website firewall", "access denied - sucuri"], "guidance": "Check if origin host is separately exposed in scope."},
+  {"name": "barracuda", "headers": ["barra_counter_session"], "cookies": ["barra_counter_session"], "body_markers": ["barracuda networks"], "guidance": "Use low-rate targeted probes."},
+  {"name": "fortiweb", "headers": ["fortiwafsid"], "cookies": ["fortiwafsid"], "body_markers": ["fortiweb", ".fgd_icon"], "guidance": "Keep request rate low and avoid generic SQLi/XSS wordlists."},
+  {"name": "fastly", "headers": ["x-served-by", "fastly-restarts"], "cookies": [], "body_markers": ["fastly error: unknown domain"], "guidance": "Check cache-key normalization and host header handling."},
+  {"name": "aliyun_waf", "headers": ["ali-swift-global-savetime", "eagleeye-traceid"], "cookies": ["acw_tc"], "body_markers": ["errors.aliyun.com", "sorry, your request has been blocked"], "guidance": "Lower request rate and use clean HTTP headers."}
+]

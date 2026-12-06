@@ -3266,6 +3266,8 @@ function CreateTaskSheet({
   const [open, setOpen] = React.useState(false);
   const [autoMode, setAutoMode] = React.useState(false);
   const [autoInput, setAutoInput] = React.useState("");
+  const [autoEngagementMode, setAutoEngagementMode] = React.useState("auto");
+  const [autoRoEText, setAutoRoEText] = React.useState("");
   const [autoPlan, setAutoPlan] = React.useState<AutoTaskPlan | null>(null);
   const [planningAuto, setPlanningAuto] = React.useState(false);
   const [name, setName] = React.useState("");
@@ -3346,6 +3348,8 @@ function CreateTaskSheet({
       const res = await api.planAutoTask({
         input: autoInput.trim(),
         name: name.trim() || undefined,
+        mode: autoEngagementMode,
+        roe_text: autoRoEText.trim() || undefined,
         company_ids: companyIDs,
         source_task_ids: sourceTaskIDs,
       });
@@ -3367,6 +3371,8 @@ function CreateTaskSheet({
       await api.createAutoTask({
         input: autoInput.trim(),
         name: name.trim() || undefined,
+        mode: autoEngagementMode,
+        roe_text: autoRoEText.trim() || undefined,
         category_id: categoryID,
         company_ids: companyIDs,
         source_task_ids: sourceTaskIDs,
@@ -3381,6 +3387,8 @@ function CreateTaskSheet({
       });
       toast.success(t("Full-Auto task created and started"));
       setAutoInput("");
+      setAutoEngagementMode("auto");
+      setAutoRoEText("");
       setAutoPlan(null);
       setName("");
       setCategoryID(undefined);
@@ -3529,6 +3537,46 @@ function CreateTaskSheet({
                   />
                 </div>
 
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="grid gap-2">
+                    <Label htmlFor="auto-mode">{t("Engagement mode")}</Label>
+                    <Select
+                      value={autoEngagementMode}
+                      onValueChange={(v) => {
+                        setAutoEngagementMode(v);
+                        setAutoPlan(null);
+                      }}
+                    >
+                      <SelectTrigger id="auto-mode">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="auto">{t("Adaptive Auto")}</SelectItem>
+                        <SelectItem value="bug-bounty">{t("Bug Bounty (strict scope)")}</SelectItem>
+                        <SelectItem value="red-team">{t("Red Team (stealth)")}</SelectItem>
+                        <SelectItem value="ctf">{t("CTF / Lab")}</SelectItem>
+                        <SelectItem value="blue-team">{t("Blue Team / Audit (no exploit)")}</SelectItem>
+                        <SelectItem value="forensic">{t("Forensic / IR (read-only)")}</SelectItem>
+                        <SelectItem value="reverse-engineering">{t("Reverse Engineering")}</SelectItem>
+                        <SelectItem value="mobile-pentest">{t("Mobile Pentest")}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="auto-roe">{t("Scope / Rules of Engagement (optional)")}</Label>
+                    <Textarea
+                      id="auto-roe"
+                      rows={2}
+                      placeholder={t("Scope: *.example.com\nOut of scope: admin.example.com\nRules: No DoS, stealth")}
+                      value={autoRoEText}
+                      onChange={(e) => {
+                        setAutoRoEText(e.target.value);
+                        setAutoPlan(null);
+                      }}
+                    />
+                  </div>
+                </div>
+
                 <div className="flex items-center gap-2">
                   <Button
                     type="button"
@@ -3546,6 +3594,7 @@ function CreateTaskSheet({
                   <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant="default">{autoPlan.used_llm ? t("AI Planned") : t("Heuristic")}</Badge>
+                      {autoPlan.engagement_mode ? <Badge variant="secondary">{autoPlan.engagement_mode}</Badge> : null}
                       {autoPlan.preset ? <Badge variant="outline">{autoPlan.preset}</Badge> : null}
                       <Badge variant="outline">{autoPlan.supervisor_strategy}</Badge>
                       <Badge variant="outline">{autoPlan.noise_profile}</Badge>
@@ -3553,7 +3602,23 @@ function CreateTaskSheet({
                         {autoPlan.timeout_seconds > 0 ? `${Math.round(autoPlan.timeout_seconds / 60)}m` : t("No limit")}
                       </Badge>
                       {autoPlan.llm_rotate ? <Badge variant="outline">{t("LLM rotation")}</Badge> : null}
+                      {autoPlan.safety_profile && !autoPlan.safety_profile.exploitation_allowed ? (
+                        <Badge variant="outline">{t("Exploit off")}</Badge>
+                      ) : null}
+                      {autoPlan.parsed_roe &&
+                      (autoPlan.parsed_roe.in_scope.length > 0 || autoPlan.parsed_roe.out_of_scope.length > 0) ? (
+                        <Badge variant="outline">
+                          {t("RoE rules: {count}", {
+                            count: autoPlan.parsed_roe.in_scope.length + autoPlan.parsed_roe.out_of_scope.length,
+                          })}
+                        </Badge>
+                      ) : null}
                     </div>
+                    {autoPlan.recommended_skills && autoPlan.recommended_skills.length > 0 ? (
+                      <div className="text-muted-foreground">
+                        {t("Skills")}: {autoPlan.recommended_skills.join(", ")}
+                      </div>
+                    ) : null}
                     <div className="font-medium text-foreground">{autoPlan.name}</div>
                     <div className="text-muted-foreground">{autoPlan.goal}</div>
                     {autoPlan.rationale ? (

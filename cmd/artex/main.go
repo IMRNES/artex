@@ -298,7 +298,8 @@ func run() int {
 		if herr != nil || !h.OK || !h.Docker {
 			slog.Warn("[sandbox] ARTEX_SANDBOX=required: runner is currently unavailable; tasks will be refused until artex-runner is healthy", "runner_url", sandboxCfg.RunnerURL, "err", herr)
 		} else {
-			slog.Info("[sandbox] ARTEX_SANDBOX=required: connected to artex-runner", "runner_url", sandboxCfg.RunnerURL, "workers", h.Workers, "version", h.Version)
+			isolation.Backend = h.Backend
+			slog.Info("[sandbox] ARTEX_SANDBOX=required: connected to artex-runner", "runner_url", sandboxCfg.RunnerURL, "backend", h.Backend, "workers", h.Workers, "version", h.Version)
 		}
 	} else {
 		server.LogSandboxOffBanner()

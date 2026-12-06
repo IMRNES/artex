@@ -31,6 +31,9 @@ func (t *ToolSet) repeaterSend() actool.CoreTool {
 			"timeout":         intp("timeout in seconds (default 30)"),
 		}, "raw"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("repeater_send is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run curl or python3 inside the task sandbox via Bash"), nil
+			}
 			var a struct {
 				Raw            string `json:"raw"`
 				ForceHTTPS     bool   `json:"force_https"`
@@ -88,6 +91,9 @@ func (t *ToolSet) repeaterCapture() actool.CoreTool {
 			"max_body_kb": intp("response truncation limit in KB (default 1024)"),
 		}, "raw", "note"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("repeater_capture is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run curl or python3 inside the task sandbox via Bash"), nil
+			}
 			var a struct {
 				Raw        string `json:"raw"`
 				Note       string `json:"note"`

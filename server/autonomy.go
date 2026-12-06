@@ -31,6 +31,7 @@ type AutonomyConfig struct {
 	AutoOrchestrate          bool  `json:"auto_orchestrate"`
 	AutoRecoverPlanner       bool  `json:"auto_recover_planner"`
 	AutoHandleTimeout        bool  `json:"auto_handle_timeout"`
+	AutoCritique             bool  `json:"auto_critique"`
 	ProfileID                int64 `json:"profile_id"`
 	MaxAutoDeepenPerTask     int   `json:"max_auto_deepen_per_task"`
 	MaxAutoRetestPerTask     int   `json:"max_auto_retest_per_task"`
@@ -59,6 +60,7 @@ func defaultAutonomyConfig() AutonomyConfig {
 		AutoOrchestrate:          true,
 		AutoRecoverPlanner:       true,
 		AutoHandleTimeout:        true,
+		AutoCritique:             true,
 		ProfileID:                0,
 		MaxAutoDeepenPerTask:     5,
 		MaxAutoRetestPerTask:     5,
@@ -253,6 +255,8 @@ func (am *AutonomyManager) Active(layer string) bool {
 		return cfg.AutoRecoverPlanner
 	case "timeout":
 		return cfg.AutoHandleTimeout
+	case "critique":
+		return cfg.AutoCritique
 	default:
 		return true
 	}
@@ -583,9 +587,12 @@ func (am *AutonomyManager) StatusPayload(profiles []supervisorProfileOpt) map[st
 func (s *Server) registerAutonomyRoutes(mux *apiMux) {
 	s.handle(mux, "GET /api/autonomy/config", perm.Authenticated, s.autonomyGetConfig)
 	s.handle(mux, "PUT /api/autonomy/config", perm.Authenticated, s.autonomySetConfig)
+	s.handle(mux, "GET /api/autonomy/modes", perm.Authenticated, s.autonomyModesHandler)
+	s.handle(mux, "GET /api/tools/catalog", perm.Authenticated, s.nativeToolCatalogHandler)
 	s.handle(mux, "POST /api/tasks/auto/plan", perm.Authenticated, s.planAutoTaskHandler)
 	s.handle(mux, "POST /api/tasks/auto", perm.Authenticated, s.createAutoTaskHandler)
 	s.handle(mux, "POST /api/tasks/{id}/auto-recover", perm.Authenticated, s.autoRecoverTaskHandler)
+	s.handle(mux, "POST /api/tasks/{id}/critique", perm.Authenticated, s.critiqueTaskHandler)
 }
 
 func (s *Server) autonomyProfileOpts() []supervisorProfileOpt {

@@ -75,12 +75,17 @@ func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	dockerOK := rs.backend != nil && rs.backend.Ping(r.Context()) == nil
 	workers := 0
+	backendName := ""
 	if rs.backend != nil {
 		workers = rs.backend.WorkerCount()
+		if bn, ok := rs.backend.(interface{ BackendName() string }); ok {
+			backendName = bn.BackendName()
+		}
 	}
 	resp := HealthResponse{
 		OK:      dockerOK,
 		Docker:  dockerOK,
+		Backend: backendName,
 		Workers: workers,
 		Version: rs.version,
 	}

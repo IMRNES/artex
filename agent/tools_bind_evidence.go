@@ -8,26 +8,28 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
 func (t *ToolSet) bindFindingEvidence() actool.CoreTool {
-	return writeTool("bind_finding_evidence",
-		"Bind an evidence file (a screenshot PNG or output text) as formal evidence for a vulnerability. Use it when repeater_capture or web_screenshot has produced a screenshot: first call report_finding to submit the vulnerability and get its finding_id, then call this tool to bind the screenshot to it — bound screenshots are embedded automatically in the vulnerability hub's report (Markdown appendix and Word). kind accepts only screenshot / command / file.",
-		obj(map[string]any{
+	return actool.Build(actool.Spec{
+		Name:        "bind_finding_evidence",
+		Description: "Bind an evidence file (a screenshot PNG or output text) as formal evidence for a vulnerability. Use it when repeater_capture or web_screenshot has produced a screenshot: first call report_finding to submit the vulnerability and get its finding_id, then call this tool to bind the screenshot to it — bound screenshots are embedded automatically in the vulnerability hub's report (Markdown appendix and Word). kind accepts only screenshot / command / file.",
+		Schema: obj(map[string]any{
 			"finding_id": idp("the vulnerability ID (the finding_id returned by report_finding)"),
 			"kind":       str("evidence kind: screenshot / command / file"),
-			"path":       str("absolute file path (e.g. the PNG path returned by repeater_capture)"),
+			"path":       str("file path inside the task workspace (e.g. the PNG path returned by repeater_capture)"),
 			"note":       str("evidence note (one line, e.g. \"response from the unauthenticated user-list endpoint\")"),
 			"command":    str("optional: the command that produced this evidence"),
 			"output":     str("optional: the command or endpoint output text"),
 		}, "finding_id", "kind", "path", "note"),
-		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+		Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision { return acperm.Allowed() },
+		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 			var a struct {
 				FindingID int64  `json:"finding_id"`
 				Kind      string `json:"kind"`
@@ -49,9 +51,15 @@ func (t *ToolSet) bindFindingEvidence() actool.CoreTool {
 				return actool.Errorf("note is required: state the evidence in one line"), nil
 			}
 			if strings.TrimSpace(a.Path) != "" {
-				if _, err := os.Stat(a.Path); err != nil {
-					return actool.Errorf("the file does not exist: " + a.Path), nil
+				root := t.droidDir
+				if tc != nil && strings.TrimSpace(tc.WorkingDir) != "" {
+					root = tc.WorkingDir
 				}
+				f, err := openScanOutputInBase(t.workBase, root, a.Path)
+				if err != nil {
+					return actool.Errorf("evidence path rejected: " + err.Error()), nil
+				}
+				_ = f.Close()
 			} else if a.Kind == "screenshot" || a.Kind == "file" {
 				return actool.Errorf("screenshot/file evidence must supply a path"), nil
 			}
@@ -65,7 +73,8 @@ func (t *ToolSet) bindFindingEvidence() actool.CoreTool {
 			}
 			return actool.Text("✅ Evidence bound to vulnerability " + itoa64(a.FindingID) +
 				" (" + a.Kind + "). The screenshot will appear in the vulnerability hub appendix and the Word report."), nil
-		})
+		},
+	})
 }
 
 func itoa64(n int64) string { return strconv.FormatInt(n, 10) }

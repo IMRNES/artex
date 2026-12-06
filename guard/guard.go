@@ -101,9 +101,28 @@ func (g *Guard) setGate(ic *intercept.Interceptor) {
 // Hooks returns the hook registry to attach to an agent session.
 func (g *Guard) Hooks() *hook.Registry { return g.reg }
 
+func (g *Guard) checkRoEForEvent(ev hook.Event) (bool, string) {
+	g.mu.Lock()
+	p := g.roe
+	g.mu.Unlock()
+	if p == nil {
+		return true, ""
+	}
+	now := time.Now()
+	for _, tgt := range intercept.ExtractTargets(ev.ToolName, ev.Input) {
+		if ok, reason := p.Check(tgt.Host, tgt.Port, now); !ok {
+			return false, reason
+		}
+	}
+	return true, ""
+}
+
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
+	if ok, reason := g.checkRoEForEvent(ev); !ok {
+		return g.block(ev.ToolName, reason, cmd)
+	}
 	res := g.applyIntercept(ctx, ev, cmd)
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat

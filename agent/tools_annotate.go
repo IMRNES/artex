@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -27,6 +28,9 @@ func (t *ToolSet) annotateTool() actool.CoreTool {
 			"note":  str("optional: a footer note (e.g. \"privilege-escalation demo, step 2/3\")"),
 		}, "img", "x", "y", "label"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("droid_annotate cannot run host python3 in ARTEX_SANDBOX=required mode"), nil
+			}
 			var a struct {
 				Img   string `json:"img"`
 				X     int    `json:"x"`
@@ -40,13 +44,15 @@ func (t *ToolSet) annotateTool() actool.CoreTool {
 			if strings.TrimSpace(a.Img) == "" || a.X <= 0 || a.Y <= 0 {
 				return actool.Errorf("img/x/y are required"), nil
 			}
-			if _, err := os.Stat(a.Img); err != nil {
-				return actool.Errorf("the screenshot does not exist: " + a.Img), nil
-			}
 			dir, derr := t.needDroidDir()
 			if derr != nil {
 				return actool.Errorf(derr.Error()), nil
 			}
+			f, err := openScanOutput(dir, a.Img)
+			if err != nil {
+				return actool.Errorf("screenshot path rejected: " + err.Error()), nil
+			}
+			_ = f.Close()
 			// Release the annotation helper script
 			helperDir := filepath.Join(dir, "tools")
 			_ = os.MkdirAll(helperDir, 0o755)
@@ -54,9 +60,13 @@ func (t *ToolSet) annotateTool() actool.CoreTool {
 			if err := os.WriteFile(helper, []byte(annotateScript), 0o644); err != nil {
 				return actool.Errorf("failed to release the annotation script: " + err.Error()), nil
 			}
-			out := strings.TrimSuffix(a.Img, filepath.Ext(a.Img)) + "-annotated.png"
+			imgAbs := a.Img
+			if !filepath.IsAbs(imgAbs) {
+				imgAbs = filepath.Join(dir, a.Img)
+			}
+			out := strings.TrimSuffix(imgAbs, filepath.Ext(imgAbs)) + "-annotated.png"
 			args := []string{helper,
-				"--img", a.Img, "--out", out,
+				"--img", imgAbs, "--out", out,
 				"--x", fmt.Sprintf("%d", a.X), "--y", fmt.Sprintf("%d", a.Y),
 			}
 			if a.Label != "" {
@@ -65,7 +75,7 @@ func (t *ToolSet) annotateTool() actool.CoreTool {
 			if a.Note != "" {
 				args = append(args, "--note", a.Note)
 			}
-			probe := execPy(args...)
+			probe := execPy(ctx, args...)
 			if probe.err != nil {
 				return actool.Errorf(fmt.Sprintf("annotation failed: %v; %s", probe.err, probe.out)), nil
 			}
@@ -83,8 +93,10 @@ type pyResult struct {
 	out string
 }
 
-func execPy(args ...string) pyResult {
-	cmd := exec.CommandContext(context.Background(), "python3", args...)
+func execPy(ctx context.Context, args ...string) pyResult {
+	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(rctx, "python3", args...)
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()

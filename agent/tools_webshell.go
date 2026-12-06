@@ -36,6 +36,9 @@ func (t *ToolSet) webshellGen() actool.CoreTool {
 			"carrier":     str("Optional: ''/script = a plain script shell (default); java = Java dynamic payload carrier (jsp/jspx only, the target only needs JRE8+, no script engine required)"),
 		}, "script_type", "encoder", "password"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("webshell_exec is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run requests inside the task sandbox via Bash"), nil
+			}
 			var a struct {
 				ScriptType string `json:"script_type"`
 				Encoder    string `json:"encoder"`
@@ -103,6 +106,9 @@ func (t *ToolSet) webshellExec() actool.CoreTool {
 			"timeout":     intp("Optional: HTTP timeout in seconds, default 30"),
 		}, "url", "password"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("webshell_exec is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run requests inside the task sandbox via Bash"), nil
+			}
 			var a struct {
 				URL        string `json:"url"`
 				Password   string `json:"password"`
@@ -334,6 +340,9 @@ func (t *ToolSet) webshellPlugin() actool.CoreTool {
 			"timeout":     intp("Optional: HTTP timeout in seconds, default 60 (databases/scans can be slow)"),
 		}, "url", "password", "op"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("webshell_exec is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run requests inside the task sandbox via Bash"), nil
+			}
 			var a struct {
 				wsConn
 				Op         string `json:"op"`

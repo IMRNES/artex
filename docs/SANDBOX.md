@@ -120,10 +120,11 @@ is stronger than a bare `systemd` unit running commands as the panel user.
 **What is lost versus docker/kubernetes.** The per-task egress proxy does not
 exist here. Scope enforcement becomes Daytona's own `networkAllowList` /
 `domainAllowList`, which are coarse: no MITM CA, no JSONL audit of every request,
-and no traffic fed into the panel's traffic view. A task with an empty scope gets
-Daytona's default open network, matching the other backends, where an empty scope
-means the proxy has nothing to permit. If you rely on per-request traffic
-evidence, use `docker` or `kubernetes` for that task.
+and no traffic fed into the panel's traffic view. A task with an empty scope sets
+`networkBlockAll: true` (deny-by-default egress matching Docker and Kubernetes,
+while still allowing local commands); set `ARTEX_DAYTONA_ALLOW_OPEN_EMPTY_SCOPE=1`
+to opt out. If you rely on per-request traffic evidence, use `docker` or
+`kubernetes` for that task.
 
 A scope change replaces the sandbox: the allow-list cannot be updated in place,
 so reusing it would run the task under the old policy. The runner deletes the old

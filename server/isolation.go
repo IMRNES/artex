@@ -48,7 +48,8 @@ const (
 
 // IsolationStatus is the agent isolation the server runs with.
 type IsolationStatus struct {
-	Mode string `json:"mode"`
+	Mode    string `json:"mode"`
+	Backend string `json:"backend,omitempty"`
 	// Reason is the self-test failure of a degraded start.
 	Reason string `json:"reason,omitempty"`
 }

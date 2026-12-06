@@ -1,0 +1,177 @@
+{
+  "wordpress": {
+    "category": "cms",
+    "vulns": ["WordPress user enumeration", "Plugin/theme vulnerabilities", "xmlrpc.php abuse", "wp-config.php backup exposure", "REST API data exposure"],
+    "paths": ["/wp-admin/", "/wp-login.php", "/wp-json/wp/v2/users", "/xmlrpc.php", "/wp-content/"],
+    "tools": ["nuclei", "ffuf", "dir_scan", "waf_detect"],
+    "skills": ["framework-wordpress"]
+  },
+  "drupal": {
+    "category": "cms",
+    "vulns": ["Drupalgeddon RCE", "Module SQLi/XSS", "REST endpoint exposure"],
+    "paths": ["/user/login", "/admin", "/jsonapi", "/CHANGELOG.txt"],
+    "tools": ["nuclei", "ffuf", "dir_scan"],
+    "skills": []
+  },
+  "joomla": {
+    "category": "cms",
+    "vulns": ["CVE-2023-23752 improper access check", "Component SQLi", "Admin exposure"],
+    "paths": ["/administrator/", "/api/index.php/v1/config/application"],
+    "tools": ["nuclei", "ffuf"],
+    "skills": []
+  },
+  "nextjs": {
+    "category": "framework",
+    "vulns": ["Middleware auth bypass", "Server Actions authorization flaws", "SSRF via _next/image", "Source map / __NEXT_DATA__ secret leakage", "API route IDOR"],
+    "paths": ["/_next/static/", "/_next/image", "/api/", "/api/auth/"],
+    "tools": ["katana", "ffuf", "nuclei", "secret_scan", "jwt_inspect"],
+    "skills": ["framework-nextjs", "pentest-browser"]
+  },
+  "express": {
+    "category": "framework",
+    "vulns": ["Prototype pollution", "NoSQL/SQL injection", "JWT weak secret / alg=none", "Path traversal", "Mass assignment"],
+    "paths": ["/api/", "/graphql", "/health", "/metrics", "/swagger"],
+    "tools": ["ffuf", "arjun", "jwt_inspect", "nuclei"],
+    "skills": ["framework-express", "api-security"]
+  },
+  "spring": {
+    "category": "framework",
+    "vulns": ["Exposed Spring Boot Actuator (/env, /heapdump, /mappings)", "SpEL injection", "Deserialization", "Path traversal"],
+    "paths": ["/actuator", "/actuator/env", "/actuator/heapdump", "/actuator/mappings", "/v3/api-docs", "/swagger-ui.html"],
+    "tools": ["dir_scan", "ffuf", "nuclei", "secret_scan"],
+    "skills": ["framework-spring", "api-security"]
+  },
+  "django": {
+    "category": "framework",
+    "vulns": ["DEBUG=True stacktrace/settings exposure", "ORM/raw SQL injection", "SSTI", "CSRF/CORS misconfig", "Admin exposure"],
+    "paths": ["/admin/", "/api/", "/__debug__/", "/static/"],
+    "tools": ["ffuf", "nuclei", "dir_scan"],
+    "skills": ["framework-django"]
+  },
+  "flask": {
+    "category": "framework",
+    "vulns": ["Jinja2 SSTI", "Werkzeug debugger RCE", "Weak Flask session cookie signing", "Path traversal"],
+    "paths": ["/console", "/api/", "/static/"],
+    "tools": ["ffuf", "nuclei", "secret_scan"],
+    "skills": ["api-security"]
+  },
+  "fastapi": {
+    "category": "framework",
+    "vulns": ["Exposed OpenAPI/Swagger", "BOLA/IDOR", "SSRF", "Pydantic mass assignment"],
+    "paths": ["/docs", "/redoc", "/openapi.json", "/api/"],
+    "tools": ["ffuf", "arjun", "nuclei", "jwt_inspect"],
+    "skills": ["api-security"]
+  },
+  "laravel": {
+    "category": "framework",
+    "vulns": [".env / APP_KEY exposure", "Ignition debug RCE", "Mass assignment", "SQLi", "Signed URL / cookie deserialization"],
+    "paths": ["/.env", "/_ignition/health-check", "/telescope", "/horizon", "/api/"],
+    "tools": ["dir_scan", "ffuf", "nuclei", "secret_scan"],
+    "skills": ["framework-laravel"]
+  },
+  "rails": {
+    "category": "framework",
+    "vulns": ["Mass assignment", "ERB SSTI", "Secret key base exposure", "ActiveStorage SSRF"],
+    "paths": ["/rails/info/routes", "/assets/", "/api/"],
+    "tools": ["ffuf", "nuclei"],
+    "skills": []
+  },
+  "dotnet": {
+    "category": "framework",
+    "vulns": ["ViewState deserialization", "Trace.axd / elmah.axd exposure", "IIS shortname / path traversal", "JWT/OAuth misconfig"],
+    "paths": ["/trace.axd", "/elmah.axd", "/swagger/index.html", "/api/"],
+    "tools": ["ffuf", "dir_scan", "nuclei", "jwt_inspect"],
+    "skills": ["framework-dotnet"]
+  },
+  "nginx": {
+    "category": "infrastructure",
+    "vulns": ["Off-by-slash alias traversal", "Hop-by-hop header abuse", "X-Accel-Redirect SSRF", "nginx_status exposure"],
+    "paths": ["/nginx_status", "/api/../"],
+    "tools": ["ffuf", "nuclei", "waf_detect"],
+    "skills": []
+  },
+  "apache": {
+    "category": "infrastructure",
+    "vulns": ["Path traversal (CVE-2021-41773/42013)", "server-status / server-info exposure", ".htaccess bypass"],
+    "paths": ["/server-status", "/server-info", "/cgi-bin/"],
+    "tools": ["dir_scan", "nuclei", "ffuf"],
+    "skills": []
+  },
+  "tomcat": {
+    "category": "infrastructure",
+    "vulns": ["Tomcat Manager weak/default creds", "AJP Ghostcat", "PUT JSP upload"],
+    "paths": ["/manager/html", "/host-manager/html", "/examples/"],
+    "tools": ["dir_scan", "nuclei"],
+    "skills": []
+  },
+  "graphql": {
+    "category": "api",
+    "vulns": ["Introspection enabled", "BOLA/IDOR in nested resolvers", "Batching/alias amplification", "Field suggestion leakage", "CSRF via GET"],
+    "paths": ["/graphql", "/api/graphql", "/graphiql", "/playground"],
+    "tools": ["graphql-cop", "repeater_send", "jwt_inspect"],
+    "skills": ["proto-graphql", "api-security"]
+  },
+  "redis": {
+    "category": "database",
+    "vulns": ["Unauthenticated Redis access", "Config/key enumeration", "RCE via cron/SSH/module"],
+    "paths": [],
+    "tools": ["port_scan", "nmap"],
+    "skills": []
+  },
+  "elasticsearch": {
+    "category": "database",
+    "vulns": ["Unauthenticated cluster/index exposure", "Sensitive PII/secret leakage"],
+    "paths": ["/_cat/indices", "/_cluster/health", "/_search"],
+    "tools": ["nuclei", "repeater_send"],
+    "skills": []
+  },
+  "mongodb": {
+    "category": "database",
+    "vulns": ["Unauthenticated database exposure", "NoSQL operator injection"],
+    "paths": [],
+    "tools": ["port_scan", "nmap"],
+    "skills": []
+  },
+  "jenkins": {
+    "category": "devops",
+    "vulns": ["Unauthenticated script console", "Weak credentials", "Exposed build artifacts/secrets"],
+    "paths": ["/script", "/login", "/api/json", "/asynchPeople/"],
+    "tools": ["nuclei", "dir_scan", "secret_scan"],
+    "skills": []
+  },
+  "grafana": {
+    "category": "devops",
+    "vulns": ["Default credentials", "Path traversal (CVE-2021-43798)", "Datasource SSRF"],
+    "paths": ["/login", "/api/health", "/api/datasources"],
+    "tools": ["nuclei", "dir_scan"],
+    "skills": []
+  },
+  "gitlab": {
+    "category": "devops",
+    "vulns": ["Public repo secret leakage", "SSRF in webhooks/imports", "Account registration abuse"],
+    "paths": ["/explore", "/api/v4/projects", "/users/sign_in"],
+    "tools": ["nuclei", "gitleaks", "secret_scan"],
+    "skills": []
+  },
+  "kubernetes": {
+    "category": "cloud",
+    "vulns": ["Unauthenticated kubelet/API server", "Exposed dashboard", "Over-privileged ServiceAccount"],
+    "paths": ["/api/v1", "/healthz", "/metrics"],
+    "tools": ["nuclei", "port_scan", "tls_inspect"],
+    "skills": []
+  },
+  "swagger": {
+    "category": "api",
+    "vulns": ["Exposed internal API spec", "Undocumented admin endpoints", "Missing auth on documented routes"],
+    "paths": ["/swagger.json", "/openapi.json", "/swagger-ui.html", "/api-docs"],
+    "tools": ["dir_scan", "ffuf", "kiterunner"],
+    "skills": ["api-recon", "api-security"]
+  },
+  "nacos": {
+    "category": "devops",
+    "vulns": ["Unauthenticated config/service disclosure", "Default credentials (nacos/nacos)", "JWT secret hardcoded"],
+    "paths": ["/nacos/", "/nacos/v1/cs/configs", "/nacos/v1/auth/users/login"],
+    "tools": ["nuclei", "dir_scan", "jwt_inspect"],
+    "skills": []
+  }
+}

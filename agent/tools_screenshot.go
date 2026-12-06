@@ -30,6 +30,9 @@ func (t *ToolSet) screenshotTool() actool.CoreTool {
 			"full_page": str("optional, true=capture the whole page (may be very long); by default only the viewport"),
 		}, "url"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("web_screenshot is disabled in ARTEX_SANDBOX=required mode; use the sandboxed shared browser"), nil
+			}
 			dir, err := t.needDroidDir()
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -46,6 +49,17 @@ func (t *ToolSet) screenshotTool() actool.CoreTool {
 			}
 			if err := json.Unmarshal(in, &a); err != nil || strings.TrimSpace(a.URL) == "" {
 				return actool.Errorf("url is required"), nil
+			}
+			rawURL := strings.TrimSpace(a.URL)
+			if strings.HasPrefix(rawURL, "file://") {
+				filePath := strings.TrimPrefix(rawURL, "file://")
+				f, ferr := openScanOutput(dir, filePath)
+				if ferr != nil {
+					return actool.Errorf("file:// URL must stay inside the task workspace: " + ferr.Error()), nil
+				}
+				_ = f.Close()
+			} else if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+				return actool.Errorf("url must use http://, https://, or a workspace-confined file://"), nil
 			}
 			if a.Width <= 0 {
 				a.Width = 1280

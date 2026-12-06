@@ -144,6 +144,9 @@ func (b *DockerBackend) dockerDo(ctx context.Context, method, path string, body 
 	return resp, nil
 }
 
+// BackendName returns the runner backend identifier.
+func (*DockerBackend) BackendName() string { return BackendDocker }
+
 // Ping verifies the Docker daemon is reachable.
 func (b *DockerBackend) Ping(ctx context.Context) error {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/_ping", nil)

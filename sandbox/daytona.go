@@ -3,6 +3,8 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,6 +64,10 @@ type DaytonaConfig struct {
 	// SyncTimeout bounds one workspace push or pull. The whole workspace is
 	// transferred, so this is generous by default.
 	SyncTimeout time.Duration
+
+	// AllowOpenEmptyScope opts out of deny-by-default networkBlockAll when a
+	// task has no approved scope domains or CIDRs.
+	AllowOpenEmptyScope bool
 }
 
 // daytonaBackend implements Backend over the Daytona REST API.
@@ -142,6 +148,9 @@ func DaytonaConfigFromEnv() (DaytonaConfig, error) {
 			return DaytonaConfig{}, fmt.Errorf("ARTEX_DAYTONA_AUTO_DELETE_MINUTES: must be 0, got %q", v)
 		}
 	}
+	if v := get("ARTEX_DAYTONA_ALLOW_OPEN_EMPTY_SCOPE"); v == "1" || strings.EqualFold(v, "true") {
+		cfg.AllowOpenEmptyScope = true
+	}
 	return cfg, nil
 }
 
@@ -203,6 +212,9 @@ func NewDaytonaBackend(cfg DaytonaConfig) (*DaytonaBackend, error) {
 // task workspace. It is the normalised value, which is what a log line should
 // show.
 func (b *DaytonaBackend) RemoteWorkspace() string { return b.cfg.RemoteWorkspace }
+
+// BackendName returns the runner backend identifier.
+func (*DaytonaBackend) BackendName() string { return BackendDaytona }
 
 // Ping proves the API is reachable and the key is accepted.
 func (b *DaytonaBackend) Ping(ctx context.Context) error {
@@ -468,8 +480,14 @@ func (b *DaytonaBackend) createSandbox(ctx context.Context, taskID, scopeHash st
 		body["disk"] = b.cfg.DiskGiB
 	}
 	if allow := daytonaAllowList(scopeDomains, scopeCIDRs); allow != nil {
-		body["domainAllowList"] = strings.Join(allow.domains, ",")
-		body["networkAllowList"] = strings.Join(allow.cidrs, ",")
+		if len(allow.domains) > 0 {
+			body["domainAllowList"] = strings.Join(allow.domains, ",")
+		}
+		if len(allow.cidrs) > 0 {
+			body["networkAllowList"] = strings.Join(allow.cidrs, ",")
+		}
+	} else if !b.cfg.AllowOpenEmptyScope {
+		body["networkBlockAll"] = true
 	}
 
 	raw, err := b.api(ctx, http.MethodPost, "/sandbox", body)
@@ -737,6 +755,13 @@ func (b *DaytonaBackend) pullDir(ctx context.Context, dt *daytonaTask, remote, l
 		}
 		remotePath := path.Join(remote, name)
 		localPath := filepath.Join(local, name)
+		rel, rerr := filepath.Rel(local, localPath)
+		if rerr != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			return fmt.Errorf("daytona pull: path %q escapes %q", localPath, local)
+		}
+		if lst, lerr := os.Lstat(localPath); lerr == nil && lst.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("daytona pull: refusing to follow or overwrite host symlink %q", localPath)
+		}
 		if e.IsDirectory {
 			if err := b.pullDir(ctx, dt, remotePath, localPath); err != nil {
 				return err
@@ -1004,10 +1029,8 @@ type daytonaAllow struct {
 
 // daytonaAllowList turns a task scope into Daytona's allow-lists.
 //
-// A task with no scope at all gets nil, which leaves Daytona's default (open)
-// network. That is deliberate and matches the other backends, where an empty
-// scope means the egress proxy has nothing to permit but the worker is still
-// online: refusing to start would break tasks that never touch the network.
+// A task with no scope at all gets nil; createSandbox then sets networkBlockAll=true
+// (deny-by-default, matching Docker and Kubernetes) unless AllowOpenEmptyScope is set.
 func daytonaAllowList(domains, cidrs []string) *daytonaAllow {
 	if len(domains) == 0 && len(cidrs) == 0 {
 		return nil
@@ -1050,8 +1073,12 @@ func shellJoin(argv []string) string {
 	return strings.Join(parts, " ")
 }
 
-// daytonaOutputNonce returns a per-exec marker nonce.
+// daytonaOutputNonce returns a cryptographically random per-exec marker nonce.
 func daytonaOutputNonce() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return hex.EncodeToString(buf[:])
+	}
 	return strconv.FormatInt(time.Now().UnixNano(), 36)
 }
 

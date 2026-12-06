@@ -379,6 +379,14 @@ func (s *Server) decidePlannerRecovery(ctx context.Context, t *Task, progress db
 			fmt.Fprintf(&sb, "- #%d [%s] %s\n", f.ID, f.State, clipText(string(f.Payload), 180))
 		}
 	}
+	if s.autonomy != nil && s.autonomy.Active("critique") {
+		if crit, _ := structuralCritiqueTaskPlan(t); len(crit.PriorityChains) > 0 {
+			sb.WriteString("\nPriority attack chains:\n")
+			for _, ch := range crit.PriorityChains {
+				sb.WriteString("- " + ch + "\n")
+			}
+		}
+	}
 
 	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

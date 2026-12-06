@@ -54,11 +54,11 @@ func LogSandboxOffBanner() {
 	log.Print("[sandbox] " + bar)
 	log.Print("[sandbox] !! WARNING: SANDBOX IS OFF (ARTEX_SANDBOX=off) — EXPLICIT DEGRADED MODE.")
 	log.Print("[sandbox] !! Agent commands will execute locally on the panel container instead of")
-	log.Print("[sandbox] !! isolated per-task artex-worker containers. Do not use with untrusted targets.")
+	log.Print("[sandbox] !! isolated per-task sandboxes (Daytona / Docker / Kubernetes). Do not use with untrusted targets.")
 	log.Print("[sandbox] " + bar)
 }
 
-// checkSandboxReady verifies artex-runner is reachable and connected to Docker
+// checkSandboxReady verifies artex-runner is reachable and its backend is ready
 // before starting a task in ARTEX_SANDBOX=required mode.
 func (s *Server) checkSandboxReady(ctx context.Context) error {
 	if s.sandboxMode != sandbox.ModeRequired {
@@ -74,7 +74,7 @@ func (s *Server) checkSandboxReady(ctx context.Context) error {
 		return fmt.Errorf("cannot start task: sandbox runner unavailable (%w)", err)
 	}
 	if !h.OK || !h.Docker {
-		return fmt.Errorf("cannot start task: %w (health ok=%v docker=%v)", sandbox.ErrDockerUnavailable, h.OK, h.Docker)
+		return fmt.Errorf("cannot start task: %w (health ok=%v ready=%v backend=%s)", sandbox.ErrDockerUnavailable, h.OK, h.Docker, h.Backend)
 	}
 	return nil
 }

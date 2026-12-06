@@ -129,8 +129,8 @@ func TestPlanAutoTaskFallbackAndNormalization(t *testing.T) {
 		LLMRotate:            true,
 	}
 	normalizeAutoTaskPlan(&plan, AutoTaskRequest{Input: "https://example.com"}, []int64{1, 2}, map[string]string{"web": "Web"})
-	if plan.Preset != "" {
-		t.Fatalf("expected invalid preset cleared, got %q", plan.Preset)
+	if plan.Preset != "web" {
+		t.Fatalf("expected invalid preset replaced by bug-bounty default 'web', got %q", plan.Preset)
 	}
 	if plan.NoiseProfile != "balanced" {
 		t.Fatalf("expected default noise balanced, got %q", plan.NoiseProfile)
@@ -540,5 +540,55 @@ func TestAutoRecoverHandlerTimeoutBudgetGuard(t *testing.T) {
 	s.autoRecoverTaskHandler(rec2, req2)
 	if rec2.Code != 409 {
 		t.Fatalf("settling timeout task auto-recover = %d, want 409 (%s)", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestParseRoEAndModeAwarePlan(t *testing.T) {
+	roe := ParseRoE("https://app.example.com", "Scope: *.example.com, 10.10.0.0/24\nOut of scope: admin.example.com\nRules: No DoS, stealth, ports: 80,443")
+	if len(roe.InScope) != 2 || len(roe.OutOfScope) != 1 {
+		t.Fatalf("unexpected parsed scope: %+v", roe)
+	}
+	if !roe.PreferStealth || len(roe.AllowedPorts) != 2 {
+		t.Fatalf("expected stealth & 2 ports, got %+v", roe)
+	}
+	if ok, _ := roe.RoEPolicy.Check("api.example.com", 443, time.Now()); !ok {
+		t.Fatal("expected api.example.com:443 allowed by RoEPolicy")
+	}
+	if ok, _ := roe.RoEPolicy.Check("admin.example.com", 443, time.Now()); ok {
+		t.Fatal("expected admin.example.com:443 denied by RoEPolicy")
+	}
+
+	s := &Server{m: &Manager{}, autonomy: NewAutonomyManager(nil)}
+	plan, err := s.PlanAutoTask(context.Background(), AutoTaskRequest{
+		Input:   "https://app.example.com",
+		Mode:    "forensic",
+		RoEText: "Scope: *.example.com\nOut of scope: admin.example.com",
+	})
+	if err != nil {
+		t.Fatalf("PlanAutoTask error: %v", err)
+	}
+	if plan.EngagementMode != "forensic" || plan.SafetyProfile.ExploitationAllowed {
+		t.Fatalf("expected forensic mode with exploitation disabled, got %+v", plan)
+	}
+	if plan.ParsedRoE == nil || len(plan.ParsedRoE.InterceptRules) != 2 {
+		t.Fatalf("expected 2 parsed intercept rules, got %+v", plan.ParsedRoE)
+	}
+
+	// Attack-chain guided post-finding fallback.
+	dec := fallbackPostFindingDecision(&db.DBFinding{ID: 5, Name: "SSRF on webhook", VulnClass: "ssrf", Summary: "Server-side request forgery"}, db.FindingReview{}, "high", 8.2)
+	if dec.Action != "deepen" || !strings.Contains(dec.Description, "SSRF") {
+		t.Fatalf("expected attack-chain guided deepen, got %+v", dec)
+	}
+
+	// Modes & native catalog HTTP handlers.
+	recM := httptest.NewRecorder()
+	s.autonomyModesHandler(recM, httptest.NewRequest("GET", "/api/autonomy/modes", nil))
+	if recM.Code != 200 || !strings.Contains(recM.Body.String(), "bug-bounty") {
+		t.Fatalf("autonomyModesHandler = %d %s", recM.Code, recM.Body.String())
+	}
+	recC := httptest.NewRecorder()
+	s.nativeToolCatalogHandler(recC, httptest.NewRequest("GET", "/api/tools/catalog?phase=recon", nil))
+	if recC.Code != 200 || !strings.Contains(recC.Body.String(), "dns_lookup") {
+		t.Fatalf("nativeToolCatalogHandler = %d %s", recC.Code, recC.Body.String())
 	}
 }

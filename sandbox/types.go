@@ -111,6 +111,7 @@ type DeleteResponse struct {
 type HealthResponse struct {
 	OK      bool   `json:"ok"`
 	Docker  bool   `json:"docker"`
+	Backend string `json:"backend,omitempty"`
 	Workers int    `json:"workers"`
 	Version string `json:"version"`
 }

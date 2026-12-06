@@ -11,6 +11,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -114,13 +115,12 @@ func (t *ToolSet) fridaResolveScript(dir, spec string) (string, string, error) {
 		if strings.Contains(p, "..") {
 			return "", "", fmt.Errorf("custom script paths may not contain ..: %s", p)
 		}
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(dir, p)
+		f, err := openScanOutput(dir, p)
+		if err != nil {
+			return "", "", fmt.Errorf("custom script rejected (must be a regular non-symlink file inside the task working directory): %w", err)
 		}
-		if _, err := os.Stat(p); err != nil {
-			return "", "", fmt.Errorf("the script is neither a built-in name nor a file in the working directory: %s", spec)
-		}
-		b, err := os.ReadFile(p)
+		defer f.Close()
+		b, err := io.ReadAll(io.LimitReader(f, 1024*1024))
 		if err != nil {
 			return "", "", err
 		}
@@ -170,6 +170,9 @@ func fridaBin() string {
 
 // fridaRun runs the frida CLI on the host (timeout as a final backstop, combined output).
 func fridaRun(secs int, args ...string) (string, error) {
+	if SandboxRequired() {
+		return "", fmt.Errorf("frida host execution is disabled in ARTEX_SANDBOX=required mode")
+	}
 	bin := fridaBin()
 	if bin == "" {
 		return "", fmt.Errorf("frida CLI is not installed on the host (for emulator scenarios use /opt/frida16 with frida-server 16.x)")
@@ -177,23 +180,22 @@ func fridaRun(secs int, args ...string) (string, error) {
 	if secs < 5 {
 		secs = 5
 	}
-	// Hold stdin open with a sleeper: in -q mode, stdin EOF makes the REPL exit immediately (after resume all script
-	// timers are lost and spawned child processes get killed along with it), so sleep for the full duration and then send exit to wrap up cleanly.
-	cmd := exec.Command("sh", "-c", fmt.Sprintf("(sleep %d; echo exit) | timeout %d '%s' %s 2>&1", secs, secs+5, bin, shellJoin(args)))
-	out, _ := cmd.CombinedOutput() // being killed by timeout at the deadline is a normal wrap-up, not an error
-	return string(out), nil
-}
-
-func shellJoin(args []string) string {
-	var parts []string
-	for _, a := range args {
-		if strings.ContainsAny(a, " '\"") {
-			parts = append(parts, "'"+strings.ReplaceAll(a, "'", "'\\''")+"'")
-		} else {
-			parts = append(parts, a)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(secs+5)*time.Second)
+	defer cancel()
+	pr, pw := io.Pipe()
+	go func() {
+		defer pw.Close()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Duration(secs) * time.Second):
+			_, _ = io.WriteString(pw, "exit\n")
 		}
-	}
-	return strings.Join(parts, " ")
+	}()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Stdin = pr
+	out, _ := cmd.CombinedOutput()
+	return string(out), nil
 }
 
 // fridaSectionOutput splits and trims output by banner (Sentinel's sectionOutput: 6000 per section, 2000 for pre-section noise, 12000 total).
@@ -304,6 +306,9 @@ func (t *ToolSet) fridaRunTool() actool.CoreTool {
 			"device":  str("Optional"),
 		}, "app", "scripts"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("droid_unpack is disabled in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes)"), nil
+			}
 			dir, err := t.needDroidDir()
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -369,6 +374,9 @@ func (t *ToolSet) fridaUnpackTool() actool.CoreTool {
 			"device":  str("Optional"),
 		}, "app"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("droid_unpack is disabled in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes)"), nil
+			}
 			dir, err := t.needDroidDir()
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

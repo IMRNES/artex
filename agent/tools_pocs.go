@@ -49,6 +49,9 @@ func (t *ToolSet) matchPocTool() actool.CoreTool {
 			},
 		}, "assets"),
 		t.needPocs("match_poc", func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("run_poc_verify cannot run host nuclei in ARTEX_SANDBOX=required mode; execute nuclei inside the task sandbox via Bash"), nil
+			}
 			var a struct {
 				Assets []pgdb.PocTargetMatchInput `json:"assets"`
 			}
@@ -85,7 +88,10 @@ func (t *ToolSet) runPocVerifyTool() actool.CoreTool {
 			"poc_id": idp("the POC library entry id (the poc_id returned by match_poc)"),
 			"target": str("the full target URL, e.g. https://example.com"),
 		}, "poc_id", "target"),
-		t.needPocs("run_poc_verify", func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		t.needPocs("run_poc_verify", func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("run_poc_verify cannot run host nuclei in ARTEX_SANDBOX=required mode; execute nuclei inside the task sandbox via Bash"), nil
+			}
 			var a struct {
 				PocID  int64  `json:"poc_id"`
 				Target string `json:"target"`
@@ -116,7 +122,7 @@ func (t *ToolSet) runPocVerifyTool() actool.CoreTool {
 			}
 			defer osRemoveTempFile(tmp.Name())
 
-			runCtx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			runCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(runCtx, nuclei, "-u", a.Target, "-t", tmp.Name(), "-silent", "-duc")
 			var outBuf, errBuf strings.Builder
@@ -154,6 +160,9 @@ func (t *ToolSet) savePocTool() actool.CoreTool {
 			"template":  str("the full nuclei yaml template"),
 		}, "title", "component", "template"),
 		t.needPocs("save_poc", func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("run_poc_verify cannot run host nuclei in ARTEX_SANDBOX=required mode; execute nuclei inside the task sandbox via Bash"), nil
+			}
 			var a struct {
 				Title     string `json:"title"`
 				Component string `json:"component"`

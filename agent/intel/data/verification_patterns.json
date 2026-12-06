@@ -1,0 +1,31 @@
+{
+  "false_positive_indicators": [
+    "location header.*(?:<script|alert%3[ce]|%3[cC]script)",
+    "(?:301|302).*redirect.*location.*(?:<script|alert|%3[cC])",
+    "redirects to.*test=<script>"
+  ],
+  "waf_block_indicators": [
+    "cloudflare ray id",
+    "incapsula incident id",
+    "the requested url was rejected",
+    "sucuri website firewall",
+    "sorry, your request has been blocked",
+    "406 not acceptable"
+  ],
+  "honeypot_indicators": [
+    "honeypot|canary|trap",
+    "security.*team.*has.*been.*notified",
+    "decoy|bait|sinkhole"
+  ],
+  "auth_failure_patterns": [
+    "401 unauthorized|authentication required",
+    "session expired|session timeout|logged out",
+    "login required|sign in|please log in"
+  ],
+  "clean_response_patterns": [
+    "csrf[_-]?token",
+    "xsrf[_-]?token",
+    "__VIEWSTATE",
+    "JSESSIONID"
+  ]
+}

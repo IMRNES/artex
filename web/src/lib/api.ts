@@ -1047,17 +1047,37 @@ export const api = {
   autonomyStatus: () => get<import("@/lib/types").AutonomyStatus>(`/autonomy/config`),
   setAutonomyConfig: (cfg: import("@/lib/types").AutonomyConfig) =>
     put<import("@/lib/types").AutonomyStatus>(`/autonomy/config`, cfg),
-  planAutoTask: (input: { input: string; name?: string; company_ids?: number[]; source_task_ids?: string[] }) =>
-    post<{ plan: import("@/lib/types").AutoTaskPlan }>(`/tasks/auto/plan`, input),
+  planAutoTask: (input: {
+    input: string;
+    name?: string;
+    mode?: string;
+    roe_text?: string;
+    company_ids?: number[];
+    source_task_ids?: string[];
+  }) => post<{ plan: import("@/lib/types").AutoTaskPlan }>(`/tasks/auto/plan`, input),
   createAutoTask: (input: {
     input: string;
     name?: string;
+    mode?: string;
+    roe_text?: string;
     category_id?: number;
     company_ids?: number[];
     source_task_ids?: string[];
     credentials?: TaskCredentialInput[];
   }) => post<import("@/lib/types").AutoTaskCreateResult>(`/tasks/auto`, input),
   autoRecoverTask: (id: string) => post<{ action: string; summary: string }>(`/tasks/${id}/auto-recover`, {}),
+  autonomyModes: () => get<{ modes: import("@/lib/types").EngagementModeInfo[] }>(`/autonomy/modes`),
+  nativeToolCatalog: (params?: { phase?: string; category?: string; mode?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.phase) qs.set("phase", params.phase);
+    if (params?.category) qs.set("category", params.category);
+    if (params?.mode) qs.set("mode", params.mode);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return get<{ count: number; tools: import("@/lib/types").NativeToolCatalogItem[] }>(`/tools/catalog${suffix}`);
+  },
+  critiqueTask: (id: string, apply = false) =>
+    post<{ critique: import("@/lib/types").PlanCritique }>(`/tasks/${id}/critique`, { apply }),
   // Run a real "test" search with the given (or saved) config to verify it works.
   testWebSearch: (patch: {
     web_search_backend?: string;

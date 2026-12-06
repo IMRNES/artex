@@ -44,11 +44,12 @@ type fakeDaytona struct {
 }
 
 type fakeSandbox struct {
-	id      string
-	state   string
-	labels  map[string]string
-	allow   string
-	domains string
+	id       string
+	state    string
+	labels   map[string]string
+	allow    string
+	domains  string
+	blockAll bool
 	// noToolboxURL makes the list endpoint report no toolbox URL, the shape of a
 	// sandbox that failed before its toolbox came up.
 	noToolboxURL bool
@@ -107,13 +108,14 @@ func (f *fakeDaytona) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sb := &fakeSandbox{
-			id:      id,
-			state:   state,
-			labels:  labels,
-			files:   map[string]string{},
-			dirs:    map[string]bool{},
-			allow:   str(body["networkAllowList"]),
-			domains: str(body["domainAllowList"]),
+			id:       id,
+			state:    state,
+			labels:   labels,
+			files:    map[string]string{},
+			dirs:     map[string]bool{},
+			allow:    str(body["networkAllowList"]),
+			domains:  str(body["domainAllowList"]),
+			blockAll: body["networkBlockAll"] == true,
 		}
 		f.sandboxes[id] = sb
 		json.NewEncoder(w).Encode(map[string]any{
@@ -746,5 +748,82 @@ func TestDaytonaWaitStartedTimesOutAndDeletesSandbox(t *testing.T) {
 	}
 	if len(f.deleted) != 1 {
 		t.Errorf("half-started sandbox not deleted: %v", f.deleted)
+	}
+}
+
+func TestDaytonaEmptyScopeSetsNetworkBlockAll(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	if _, err := b.Exec(context.Background(), "task-empty", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	if !f.sandboxes["sb-a"].blockAll {
+		t.Fatal("expected networkBlockAll=true when scope is empty")
+	}
+
+	b.cfg.AllowOpenEmptyScope = true
+	if _, err := b.Exec(context.Background(), "task-open", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatal(err)
+	}
+	if f.sandboxes["sb-b"].blockAll {
+		t.Fatal("expected networkBlockAll=false when AllowOpenEmptyScope=true")
+	}
+}
+
+func TestDaytonaOutputNonceIsRandomAndUnique(t *testing.T) {
+	a := daytonaOutputNonce()
+	b := daytonaOutputNonce()
+	if len(a) != 32 || len(b) != 32 || a == b {
+		t.Fatalf("unexpected nonces: a=%q b=%q", a, b)
+	}
+}
+
+func TestDaytonaPullRefusesHostSymlink(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	f.execFunc = func(sb *fakeSandbox, body map[string]any) (int, string) {
+		sb.files["/workspace/escape.txt"] = "pwn"
+		return 0, ""
+	}
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-sym")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "host-secret.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(ws, "escape.txt")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := b.Exec(context.Background(), "task-sym", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected symlink refusal, got err=%v", err)
+	}
+	got, _ := os.ReadFile(target)
+	if string(got) != "keep" {
+		t.Fatalf("host symlink target overwritten: %q", got)
+	}
+}
+
+func TestRunnerHealthReportsDaytonaBackend(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	rs, err := NewRunnerServer("tok", "1.0.0", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	rec := httptest.NewRecorder()
+	rs.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var h HealthResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &h); err != nil {
+		t.Fatal(err)
+	}
+	if !h.OK || !h.Docker || h.Backend != BackendDaytona {
+		t.Fatalf("unexpected health response: %+v", h)
 	}
 }

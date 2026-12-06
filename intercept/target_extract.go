@@ -30,8 +30,9 @@ var noTargetTools = toolSet(
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "record_coverage",
-	// taxonomy lookup: the input is an id or a keyword, never a connection
-	"knowledge_lookup",
+	// taxonomy & local offline intel/forensic tools: never a network connection
+	"knowledge_lookup", "intel_lookup", "tool_catalog_lookup",
+	"jwt_inspect", "secret_scan", "artifact_hash",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
@@ -108,11 +109,34 @@ func extractDeclared(toolName string, input []byte) targetList {
 	}
 	var out targetList
 	switch toolName {
-	case "WebFetch":
+	case "WebFetch", "waf_detect":
 		u := declaredFields(input).URL
 		if t, ok := NormalizeTarget(u); ok {
 			out.add(t)
 			out.urls = append(out.urls, strings.TrimSpace(u))
+		}
+	case "dns_lookup", "tls_inspect":
+		f := declaredFields(input)
+		h := strings.TrimSpace(f.Host)
+		if h != "" {
+			if t, ok := NormalizeTarget(h); ok {
+				if toolName == "tls_inspect" && t.Port == 0 {
+					t.Port = f.Port
+					if t.Port <= 0 {
+						t.Port = 443
+					}
+				}
+				out.add(t)
+			} else if !strings.ContainsAny(h, " /\\*?@") {
+				port := 0
+				if toolName == "tls_inspect" {
+					port = f.Port
+					if port <= 0 {
+						port = 443
+					}
+				}
+				out.add(Target{Kind: "domain", Host: strings.ToLower(h), Port: port})
+			}
 		}
 	case "Bash", "shell_open", "Monitor":
 		out.scan(declaredFields(input).Command)
@@ -127,6 +151,8 @@ func extractDeclared(toolName string, input []byte) targetList {
 // declaredInput holds the fields of the built-in tools that carry a target.
 type declaredInput struct {
 	URL     string `json:"url"`
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
 	Command string `json:"command"`
 	Text    string `json:"text"`
 }

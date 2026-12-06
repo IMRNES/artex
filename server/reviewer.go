@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent/intel"
 	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
@@ -410,6 +411,8 @@ func (s *Server) buildFindingReviewerPrompt(f *db.DBFinding) string {
 		}
 	}
 	fmt.Fprintf(&sb, "\nEvidence/PoC:\n%s\n", clipTo(f.Evidence, 4000))
+	var evText strings.Builder
+	evText.WriteString(f.Evidence)
 	if evs, err := s.ListFindingEvidence(f.ID); err == nil && len(evs) > 0 {
 		sb.WriteString("\nStructured evidence:\n")
 		for i, e := range evs {
@@ -419,10 +422,18 @@ func (s *Server) buildFindingReviewerPrompt(f *db.DBFinding) string {
 			}
 			if e.Output != "" {
 				fmt.Fprintf(&sb, "Output: %s\n", clipTo(e.Output, 1500))
+				evText.WriteByte('\n')
+				evText.WriteString(e.Output)
 			}
 			if e.Path != "" {
 				fmt.Fprintf(&sb, "File: %s\n", e.Path)
 			}
+		}
+	}
+	if rep := intel.CheckFindingEvidence(title, f.Summary, evText.String()); len(rep.Warnings) > 0 {
+		sb.WriteString("\n[Automated pre-verification signals]\n")
+		for _, w := range rep.Warnings {
+			fmt.Fprintf(&sb, "- %s\n", w)
 		}
 	}
 	return sb.String()

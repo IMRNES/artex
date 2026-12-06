@@ -1,0 +1,184 @@
+{
+  "chains": [
+    {
+      "id": "ssrf_cloud_metadata",
+      "name": "SSRF to Internal / Cloud Metadata Verification",
+      "description": "Verify whether SSRF reaches internal services or cloud metadata endpoints non-destructively.",
+      "triggers": ["ssrf", "server-side request forgery", "webhook", "fetch url", "metadata", "169.254"],
+      "severity": "CRITICAL",
+      "prerequisites": ["Confirmed SSRF vector"],
+      "steps": [
+        {"order": 1, "description": "Confirm outbound or internal HTTP reachability with controlled URL", "tool_hint": "repeater_send", "success_criteria": "Controlled response or timing/content differential observed"},
+        {"order": 2, "description": "Probe loopback/internal service ports or metadata paths read-only", "tool_hint": "repeater_send", "success_criteria": "Internal banner or metadata keys returned"}
+      ]
+    },
+    {
+      "id": "sqli_impact_verification",
+      "name": "SQL Injection Impact Verification",
+      "description": "Measure exact read scope (version/user/db) of confirmed SQLi without modifying data.",
+      "triggers": ["sql injection", "sqli", "union select", "boolean blind", "time-based"],
+      "severity": "CRITICAL",
+      "prerequisites": ["Confirmed SQLi parameter"],
+      "steps": [
+        {"order": 1, "description": "Verify current database user/version via read-only query", "tool_hint": "sqlmap", "success_criteria": "DB banner/user extracted"},
+        {"order": 2, "description": "Check privilege level and accessible schema count", "tool_hint": "sqlmap", "success_criteria": "Schema list or privilege status confirmed"}
+      ]
+    },
+    {
+      "id": "idor_to_account_takeover",
+      "name": "IDOR / BOLA to Cross-Tenant or Account Takeover",
+      "description": "Verify whether object-level access bypass exposes PII, tokens, or write actions on another account.",
+      "triggers": ["idor", "bola", "broken object level", "access control", "horizontal privilege"],
+      "severity": "HIGH",
+      "prerequisites": ["Two test accounts or authorized test IDs"],
+      "steps": [
+        {"order": 1, "description": "Replay request from Account A against Account B's object ID", "tool_hint": "repeater_send", "success_criteria": "Cross-account record returned"},
+        {"order": 2, "description": "Check if sensitive tokens/emails or state-changing endpoints share the same IDOR", "tool_hint": "repeater_send", "success_criteria": "Boundary proven across endpoints"}
+      ]
+    },
+    {
+      "id": "jwt_auth_bypass",
+      "name": "JWT Weakness to Privilege Escalation",
+      "description": "Inspect JWT claims/alg and test signature validation boundaries.",
+      "triggers": ["jwt", "bearer", "alg none", "key confusion", "kid"],
+      "severity": "HIGH",
+      "prerequisites": ["Captured JWT token"],
+      "steps": [
+        {"order": 1, "description": "Inspect JWT header, claims, and expiry with jwt_inspect", "tool_hint": "jwt_inspect", "success_criteria": "Weaknesses or sensitive claims identified"},
+        {"order": 2, "description": "Test alg=none or tampered role claim against protected endpoint", "tool_hint": "repeater_send", "success_criteria": "Server accepts modified token"}
+      ]
+    },
+    {
+      "id": "graphql_schema_to_bola",
+      "name": "GraphQL Introspection to Sensitive Query/Mutation",
+      "description": "Use GraphQL schema discovery to test unauthenticated or cross-tenant resolvers.",
+      "triggers": ["graphql", "introspection", "mutation", "resolver"],
+      "severity": "HIGH",
+      "prerequisites": ["GraphQL endpoint"],
+      "steps": [
+        {"order": 1, "description": "Run minimal introspection or field-suggestion probe", "tool_hint": "graphql-cop", "success_criteria": "Types/queries enumerated"},
+        {"order": 2, "description": "Test sensitive queries/mutations for missing auth or BOLA", "tool_hint": "repeater_send", "success_criteria": "Unauthorized data returned"}
+      ]
+    },
+    {
+      "id": "upload_to_code_exec",
+      "name": "Unrestricted File Upload Impact Verification",
+      "description": "Verify whether uploaded files are stored in webroot and executed or served with dangerous MIME.",
+      "triggers": ["file upload", "arbitrary upload", "multipart", "extension bypass"],
+      "severity": "CRITICAL",
+      "prerequisites": ["Upload endpoint"],
+      "steps": [
+        {"order": 1, "description": "Upload benign marker file (.txt/.svg) and locate serving URL", "tool_hint": "repeater_send", "success_criteria": "Uploaded file reachable"},
+        {"order": 2, "description": "Test extension/Content-Type validation with harmless execution/XSS marker", "tool_hint": "repeater_send", "success_criteria": "Execution or stored XSS confirmed"}
+      ]
+    },
+    {
+      "id": "path_traversal_to_secrets",
+      "name": "Path Traversal to Configuration / Secret Disclosure",
+      "description": "Verify whether LFI/path traversal reads application configs, .env, or keys.",
+      "triggers": ["path traversal", "lfi", "local file inclusion", "directory traversal"],
+      "severity": "HIGH",
+      "prerequisites": ["File-reading parameter"],
+      "steps": [
+        {"order": 1, "description": "Confirm traversal with /etc/passwd or known app file", "tool_hint": "repeater_send", "success_criteria": "File contents returned"},
+        {"order": 2, "description": "Check application config/.env and run secret_scan on extracted text", "tool_hint": "secret_scan", "success_criteria": "Config/secrets verified"}
+      ]
+    },
+    {
+      "id": "cors_misconfig_chain",
+      "name": "CORS Misconfiguration to Authenticated Data Read",
+      "description": "Prove arbitrary Origin + Access-Control-Allow-Credentials: true on sensitive endpoint.",
+      "triggers": ["cors", "access-control-allow-origin", "allow-credentials"],
+      "severity": "MEDIUM",
+      "prerequisites": ["Authenticated endpoint"],
+      "steps": [
+        {"order": 1, "description": "Send Origin: https://evil.example with session cookie", "tool_hint": "repeater_send", "success_criteria": "Reflected Origin + ACAC: true"},
+        {"order": 2, "description": "Verify endpoint returns sensitive user data (not public data)", "tool_hint": "repeater_send", "success_criteria": "PII/tokens exposed cross-origin"}
+      ]
+    },
+    {
+      "id": "open_redirect_to_oauth",
+      "name": "Open Redirect to OAuth Token Leakage",
+      "description": "Check whether open redirect chains with OAuth redirect_uri validation.",
+      "triggers": ["open redirect", "redirect_uri", "oauth", "callback"],
+      "severity": "HIGH",
+      "prerequisites": ["Open redirect or OAuth flow"],
+      "steps": [
+        {"order": 1, "description": "Confirm arbitrary external redirect on target domain", "tool_hint": "repeater_send", "success_criteria": "302 Location points to external host"},
+        {"order": 2, "description": "Test OAuth authorize endpoint with redirect_uri pointing to open redirect", "tool_hint": "repeater_send", "success_criteria": "Code/token forwarded"}
+      ]
+    },
+    {
+      "id": "ssti_verification",
+      "name": "Server-Side Template Injection Verification",
+      "description": "Confirm template evaluation with benign arithmetic and identify engine.",
+      "triggers": ["ssti", "template injection", "jinja", "twig", "freemarker", "spel"],
+      "severity": "CRITICAL",
+      "prerequisites": ["Reflected input in template"],
+      "steps": [
+        {"order": 1, "description": "Test benign arithmetic expression ({{7*7}}, ${7*7})", "tool_hint": "repeater_send", "success_criteria": "49 evaluated in response"},
+        {"order": 2, "description": "Identify template engine and verify harmless read-only context", "tool_hint": "repeater_send", "success_criteria": "Engine/execution confirmed"}
+      ]
+    },
+    {
+      "id": "xxe_file_disclosure",
+      "name": "XXE to Local File Disclosure",
+      "description": "Verify XML external entity resolution on XML/SOAP/upload parsers.",
+      "triggers": ["xxe", "xml external entity", "soap", "svg upload"],
+      "severity": "HIGH",
+      "prerequisites": ["XML-accepting endpoint"],
+      "steps": [
+        {"order": 1, "description": "Send benign DOCTYPE entity test to detect parser behavior", "tool_hint": "repeater_send", "success_criteria": "Entity expanded or parser error"},
+        {"order": 2, "description": "Read non-sensitive local file (/etc/hostname) to prove impact", "tool_hint": "repeater_send", "success_criteria": "Local file content returned"}
+      ]
+    },
+    {
+      "id": "exposed_actuator_to_secrets",
+      "name": "Exposed Actuator / Debug Endpoint to Secrets",
+      "description": "Inspect /actuator/env, /_ignition, or /metrics for leaked credentials.",
+      "triggers": ["actuator", "heapdump", "ignition", "debug", "metrics"],
+      "severity": "HIGH",
+      "prerequisites": ["Exposed debug/actuator path"],
+      "steps": [
+        {"order": 1, "description": "Fetch exposed endpoint and scan response with secret_scan", "tool_hint": "secret_scan", "success_criteria": "Credentials/tokens found"},
+        {"order": 2, "description": "Verify whether discovered endpoints/tokens grant privileged access", "tool_hint": "repeater_send", "success_criteria": "Access impact confirmed"}
+      ]
+    },
+    {
+      "id": "git_exposure_to_source_audit",
+      "name": "Exposed .git / Source Artifact to Secret & Route Audit",
+      "description": "Verify .git/HEAD exposure and scan recovered config/source for secrets.",
+      "triggers": [".git", "source exposure", "backup.zip", ".env"],
+      "severity": "HIGH",
+      "prerequisites": ["Accessible .git or backup"],
+      "steps": [
+        {"order": 1, "description": "Confirm .git/HEAD or .env readable", "tool_hint": "dir_scan", "success_criteria": "ref: refs/heads/ or env vars returned"},
+        {"order": 2, "description": "Run secret_scan on retrieved artifacts", "tool_hint": "secret_scan", "success_criteria": "Secrets or internal routes confirmed"}
+      ]
+    },
+    {
+      "id": "weak_creds_to_admin",
+      "name": "Default / Weak Credentials to Admin Surface",
+      "description": "Verify login access and map privileged actions available to the session.",
+      "triggers": ["default credentials", "weak password", "admin login", "nacos", "jenkins"],
+      "severity": "HIGH",
+      "prerequisites": ["Login endpoint"],
+      "steps": [
+        {"order": 1, "description": "Verify login succeeds and capture session/JWT", "tool_hint": "repeater_send", "success_criteria": "Authenticated session obtained"},
+        {"order": 2, "description": "Inspect privileged endpoints reachable with the session", "tool_hint": "repeater_send", "success_criteria": "Admin capability confirmed"}
+      ]
+    },
+    {
+      "id": "subdomain_takeover_verification",
+      "name": "Dangling CNAME to Subdomain Takeover Verification",
+      "description": "Verify dangling DNS CNAME and unclaimed third-party service fingerprint.",
+      "triggers": ["subdomain takeover", "dangling cname", "nxdomain"],
+      "severity": "MEDIUM",
+      "prerequisites": ["Subdomain CNAME"],
+      "steps": [
+        {"order": 1, "description": "Inspect CNAME/A records with dns_lookup", "tool_hint": "dns_lookup", "success_criteria": "Dangling cloud CNAME identified"},
+        {"order": 2, "description": "Check HTTP response for unclaimed service fingerprint", "tool_hint": "waf_detect", "success_criteria": "Unclaimed provider error confirmed"}
+      ]
+    }
+  ]
+}

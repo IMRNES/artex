@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent/intel"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
 )
@@ -118,6 +119,13 @@ func (s *Server) decidePostFindingAction(ctx context.Context, f *db.DBFinding, r
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Finding #%d: %s\nClass: %s\nSeverity: %s (CVSS %.1f)\nDubious: %v\nReviewer reason: %s\nSummary: %s\n",
 		f.ID, orDefault(f.Name, f.VulnClass), f.VulnClass, severity, score, rev.Dubious, rev.Reason, clipText(f.Summary, 800))
+	if chains := intel.MatchAttackChains(orDefault(f.Name, f.VulnClass) + " " + f.VulnClass + " " + f.Summary); len(chains) > 0 {
+		c := chains[0]
+		fmt.Fprintf(&sb, "\nMatched attack chain (%s, %s):\n", c.Name, c.Severity)
+		for _, st := range c.Steps {
+			fmt.Fprintf(&sb, "  %d. %s (tool: %s)\n", st.Order, st.Description, st.ToolHint)
+		}
+	}
 
 	lctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -167,9 +175,18 @@ func fallbackPostFindingDecision(f *db.DBFinding, rev db.FindingReview, severity
 	}
 	switch strings.ToLower(severity) {
 	case "critical", "high", "medium":
+		desc := fmt.Sprintf("Deepen finding #%d (%s, %s, CVSS %.1f): prove full downstream impact, test related endpoints/parameters, and chain with other findings if possible.", f.ID, title, severity, score)
+		if chains := intel.MatchAttackChains(title + " " + f.VulnClass + " " + f.Summary); len(chains) > 0 {
+			c := chains[0]
+			var stepHints []string
+			for _, st := range c.Steps {
+				stepHints = append(stepHints, fmt.Sprintf("%d) %s [%s]", st.Order, st.Description, st.ToolHint))
+			}
+			desc = fmt.Sprintf("Deepen finding #%d (%s) following attack chain %q: %s", f.ID, title, c.Name, strings.Join(stepHints, "; "))
+		}
 		return postFindingDecision{
 			Action:      "deepen",
-			Description: fmt.Sprintf("Deepen finding #%d (%s, %s, CVSS %.1f): prove full downstream impact, test related endpoints/parameters, and chain with other findings if possible.", f.ID, title, severity, score),
+			Description: desc,
 			Rationale:   "Confirmed medium+ finding warrants automated impact deepening.",
 		}
 	default:

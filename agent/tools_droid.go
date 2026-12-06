@@ -48,6 +48,9 @@ func (t *ToolSet) needDroidDir() (string, error) {
 
 // droidSerial resolves the target device to an explicit ["-s", serial] prefix.
 func droidSerial(device string) ([]string, error) {
+	if SandboxRequired() {
+		return nil, fmt.Errorf("droid host adb execution is disabled in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes)")
+	}
 	if device != "" {
 		return []string{"-s", device}, nil
 	}
@@ -78,6 +81,9 @@ func droidSerial(device string) ([]string, error) {
 
 // droidRun runs adb with a per-call timeout and bounded output.
 func droidRun(ctx context.Context, secs int, args ...string) (string, error) {
+	if SandboxRequired() {
+		return "", fmt.Errorf("droid host adb execution is disabled in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes)")
+	}
 	if secs <= 0 {
 		secs = 30
 	}
@@ -148,6 +154,9 @@ func (t *ToolSet) droidDevicesTool() actool.CoreTool {
 		"List the devices adb knows about and their online state (device=online/offline/unauthorized). Call this before any APP dynamic testing to confirm a device; use droid_connect when no device is online.",
 		obj(map[string]any{}),
 		func(_ context.Context, _ json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("droid host adb execution is disabled in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes)"), nil
+			}
 			out, err := exec.Command(droidAdbBin, "devices", "-l").CombinedOutput()
 			if err != nil {
 				return actool.Errorf(fmt.Sprintf("host adb is unavailable: %v", err)), nil
@@ -248,6 +257,9 @@ func (t *ToolSet) droidScreencapTool() actool.CoreTool {
 		"Capture the device's current screen as a PNG, save it in the platform working directory (under droid/) and return the path. Pair with droid_uiautomator to see the UI state clearly.",
 		obj(map[string]any{"device": str("Optional, device serial")}),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("droid host adb execution is disabled in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes)"), nil
+			}
 			dir, err := t.needDroidDir()
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -354,6 +366,9 @@ func (t *ToolSet) droidPullTool() actool.CoreTool {
 			"device":      str("Optional, device serial"),
 		}, "device_path"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("droid host adb execution is disabled in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes)"), nil
+			}
 			dir, err := t.needDroidDir()
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -396,6 +411,9 @@ func (t *ToolSet) droidPushTool() actool.CoreTool {
 			"device":      str("Optional, device serial"),
 		}, "local_path", "device_path"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("droid host adb execution is disabled in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes)"), nil
+			}
 			dir, err := t.needDroidDir()
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -405,9 +423,12 @@ func (t *ToolSet) droidPushTool() actool.CoreTool {
 			if lp == "" || dp == "" || !strings.HasPrefix(dp, "/") {
 				return actool.Errorf("local_path and device_path (an absolute device path) are required"), nil
 			}
-			if !filepath.IsAbs(lp) {
-				lp = filepath.Join(dir, lp)
+			f, oerr := openScanOutputInBase(t.workBase, dir, lp)
+			if oerr != nil {
+				return actool.Errorf("local_path denied: " + oerr.Error()), nil
 			}
+			lp = f.Name()
+			_ = f.Close()
 			st, err := os.Stat(lp)
 			if err != nil || st.IsDir() {
 				return actool.Errorf("local file does not exist: " + lp), nil
@@ -432,6 +453,9 @@ func (t *ToolSet) droidInstallTool() actool.CoreTool {
 			"device": str("Optional, device serial"),
 		}, "apk"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("droid host adb execution is disabled in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes)"), nil
+			}
 			dir, err := t.needDroidDir()
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -440,9 +464,12 @@ func (t *ToolSet) droidInstallTool() actool.CoreTool {
 			if apk == "" {
 				return actool.Errorf("apk is required"), nil
 			}
-			if !filepath.IsAbs(apk) {
-				apk = filepath.Join(dir, apk)
+			f, oerr := openScanOutputInBase(t.workBase, dir, apk)
+			if oerr != nil {
+				return actool.Errorf("apk path denied: " + oerr.Error()), nil
 			}
+			apk = f.Name()
+			_ = f.Close()
 			if st, serr := os.Stat(apk); serr != nil || st.IsDir() {
 				return actool.Errorf("APK file does not exist: " + apk), nil
 			}

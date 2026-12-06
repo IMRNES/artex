@@ -345,6 +345,20 @@ function TaskDetailInner() {
   }
 
   const [autoRecovering, setAutoRecovering] = React.useState(false);
+  const [critiquing, setCritiquing] = React.useState(false);
+
+  async function critiqueCurrentTask() {
+    setCritiquing(true);
+    try {
+      const res = await api.critiqueTask(id, true);
+      toast.success(res.critique.summary || t("Adversarial plan critique applied"));
+      load();
+    } catch (e) {
+      toast.error(t("Critique failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setCritiquing(false);
+    }
+  }
 
   async function autoRecoverTask() {
     setAutoRecovering(true);
@@ -539,6 +553,18 @@ function TaskDetailInner() {
               </TooltipTrigger>
               <TooltipContent>{archiveDisabledReason}</TooltipContent>
             </Tooltip>
+          )}
+          {!terminal && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void critiqueCurrentTask()}
+              disabled={critiquing}
+              title={t("Run adversarial plan critique and inject priority attack chains")}
+            >
+              {critiquing ? <Spinner data-icon="inline-start" /> : <BotIcon data-icon="inline-start" />}
+              {t("Critique")}
+            </Button>
           )}
           <Button
             size="sm"

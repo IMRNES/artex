@@ -21,6 +21,8 @@ import (
 type AutoTaskRequest struct {
 	Input           string              `json:"input"`
 	Name            string              `json:"name,omitempty"`
+	Mode            string              `json:"mode,omitempty"`
+	RoEText         string              `json:"roe_text,omitempty"`
 	CategoryID      *int64              `json:"category_id,omitempty"`
 	CompanyIDs      []int64             `json:"company_ids,omitempty"`
 	SourceTaskIDs   []string            `json:"source_task_ids,omitempty"`
@@ -31,20 +33,25 @@ type AutoTaskRequest struct {
 
 // AutoTaskPlan is the AI-chosen configuration for an autonomous penetration-testing task.
 type AutoTaskPlan struct {
-	Name                 string  `json:"name"`
-	Description          string  `json:"description"`
-	Goal                 string  `json:"goal"`
-	Preset               string  `json:"preset"`
-	NoiseProfile         string  `json:"noise_profile"`
-	SupervisorStrategy   string  `json:"supervisor_strategy"`
-	TimeoutSeconds       int     `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int     `json:"plan_heartbeat_seconds"`
-	SeedFirstIntent      bool    `json:"seed_first_intent"`
-	LLMRotate            bool    `json:"llm_rotate"`
-	CoverageEnabled      bool    `json:"coverage_enabled"`
-	LLMProfileIDs        []int64 `json:"llm_profile_ids"`
-	Rationale            string  `json:"rationale"`
-	UsedLLM              bool    `json:"used_llm"`
+	Name                 string                 `json:"name"`
+	Description          string                 `json:"description"`
+	Goal                 string                 `json:"goal"`
+	Preset               string                 `json:"preset"`
+	EngagementMode       string                 `json:"engagement_mode"`
+	ModeReason           string                 `json:"mode_reason,omitempty"`
+	SafetyProfile        agent.EngagementSafety `json:"safety_profile"`
+	RecommendedSkills    []string               `json:"recommended_skills,omitempty"`
+	ParsedRoE            *ParsedRoE             `json:"parsed_roe,omitempty"`
+	NoiseProfile         string                 `json:"noise_profile"`
+	SupervisorStrategy   string                 `json:"supervisor_strategy"`
+	TimeoutSeconds       int                    `json:"timeout_seconds"`
+	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"`
+	SeedFirstIntent      bool                   `json:"seed_first_intent"`
+	LLMRotate            bool                   `json:"llm_rotate"`
+	CoverageEnabled      bool                   `json:"coverage_enabled"`
+	LLMProfileIDs        []int64                `json:"llm_profile_ids"`
+	Rationale            string                 `json:"rationale"`
+	UsedLLM              bool                   `json:"used_llm"`
 }
 
 const autoIntakeSystemPrompt = `You are the autonomous engagement architect for ARTEX (an autonomous penetration testing platform).
@@ -305,6 +312,42 @@ func normalizeAutoTaskPlan(plan *AutoTaskPlan, req AutoTaskRequest, usableProfil
 	if strings.TrimSpace(plan.Rationale) == "" {
 		plan.Rationale = "Selected preset, supervisor strategy, and concurrency defaults based on target characteristics."
 	}
+
+	mode, modeReason := agent.DetectEngagementMode(rawInput)
+	if strings.TrimSpace(req.Mode) != "" && !strings.EqualFold(strings.TrimSpace(req.Mode), "auto") {
+		if m, ok := agent.GetEngagementMode(req.Mode); ok {
+			mode = m
+			modeReason = "Operator selected engagement mode: " + m.ID
+		}
+	}
+	plan.EngagementMode = mode.ID
+	plan.ModeReason = modeReason
+	plan.SafetyProfile = mode.Safety
+	if plan.Preset == "" && mode.DefaultPreset != "" {
+		if _, ok := validPresets[mode.DefaultPreset]; ok {
+			plan.Preset = mode.DefaultPreset
+		}
+	}
+
+	roe := ParseRoE(rawInput, req.RoEText)
+	if len(roe.InScope) > 0 || len(roe.OutOfScope) > 0 || len(roe.Constraints) > 0 || len(roe.AllowedPorts) > 0 {
+		plan.ParsedRoE = roe
+	}
+	if roe.PreferStealth || mode.Safety.StealthMode {
+		plan.NoiseProfile = "quiet"
+		plan.SupervisorStrategy = "stealth"
+	}
+	if !mode.Safety.ExploitationAllowed || roe.ReadOnly {
+		if !strings.Contains(strings.ToLower(plan.Goal), "non-destructive") && !strings.Contains(strings.ToLower(plan.Goal), "read-only") {
+			plan.Goal += " Operate strictly in non-destructive, read-only mode without exploitation."
+		}
+	}
+	recs := agent.RecommendSkills(mode.ID, nil, nil, nil, "skills")
+	for _, r := range recs {
+		if r.Available {
+			plan.RecommendedSkills = append(plan.RecommendedSkills, r.Name)
+		}
+	}
 }
 
 func (s *Server) planAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
@@ -374,6 +417,10 @@ func (s *Server) createAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
 
 	cov := plan.CoverageEnabled
 	rotate := plan.LLMRotate
+	var interceptRules []db.TaskInterceptRuleInput
+	if plan.ParsedRoE != nil {
+		interceptRules = plan.ParsedRoE.InterceptRules
+	}
 	t, err := s.m.CreateTaskWithOptions(plan.Description, plan.Goal, db.TaskCreateOptions{
 		Name:                 plan.Name,
 		CategoryID:           req.CategoryID,
@@ -383,6 +430,7 @@ func (s *Server) createAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
 		TimeoutSeconds:       plan.TimeoutSeconds,
 		PlanHeartbeatSeconds: plan.PlanHeartbeatSeconds,
 		CoverageEnabled:      &cov,
+		InterceptRules:       interceptRules,
 		LLMRotate:            &rotate,
 		TargetGate:           req.TargetGate,
 		Preset:               plan.Preset,
@@ -429,6 +477,26 @@ func (s *Server) createAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
 			Action:    "create_task",
 			Summary:   fmt.Sprintf("Auto-configured task %q (preset=%q, strategy=%s, noise=%s)", plan.Name, plan.Preset, plan.SupervisorStrategy, plan.NoiseProfile),
 			Rationale: plan.Rationale,
+		})
+	}
+
+	if plan.ParsedRoE != nil {
+		if t.Guard != nil && (len(plan.ParsedRoE.RoEPolicy.AllowedHosts) > 0 || len(plan.ParsedRoE.RoEPolicy.DeniedHosts) > 0 || len(plan.ParsedRoE.RoEPolicy.AllowedPorts) > 0) {
+			p := plan.ParsedRoE.RoEPolicy
+			t.Guard.SetRoEPolicy(&p)
+		}
+		if t.Store != nil && len(plan.ParsedRoE.Constraints) > 0 {
+			for _, c := range plan.ParsedRoE.Constraints {
+				_, _ = t.Store.AddConstraint("deny", c, "autonomy")
+			}
+		}
+	}
+	if t.Store != nil && !plan.SafetyProfile.ExploitationAllowed {
+		_, _ = t.Store.AddConstraint("deny", "Non-destructive / read-only assessment mode: do not exploit vulnerabilities or modify target state", "autonomy")
+	}
+	if len(plan.RecommendedSkills) > 0 {
+		t.NotifyHint("autonomy", []string{
+			fmt.Sprintf("[engagement mode: %s] Recommended skill playbooks: %s", plan.EngagementMode, strings.Join(plan.RecommendedSkills, ", ")),
 		})
 	}
 

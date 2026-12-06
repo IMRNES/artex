@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -8,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 func TestContainerSetReportsDatabaseFailure(t *testing.T) {
@@ -124,5 +127,15 @@ func TestContainerSettingsWithoutDatabase(t *testing.T) {
 				t.Fatalf("no database: %d %s", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestSwapBashForContainersDisabledInSandboxRequired(t *testing.T) {
+	s := &Server{sandboxMode: "required"}
+	in := []actool.CoreTool{actool.Build(actool.Spec{Name: "Bash"})}
+	ctx := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: 42})
+	out := s.swapBashForContainers(ctx, in)
+	if len(out) != 1 || out[0] != in[0] {
+		t.Fatalf("expected swapBashForContainers to leave Bash untouched in sandbox required mode")
 	}
 }

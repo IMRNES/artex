@@ -1121,6 +1121,7 @@ export interface AutonomyConfig {
   auto_orchestrate: boolean;
   auto_recover_planner: boolean;
   auto_handle_timeout: boolean;
+  auto_critique: boolean;
   profile_id: number;
   max_auto_deepen_per_task: number;
   max_auto_retest_per_task: number;
@@ -1160,11 +1161,72 @@ export interface AutonomyStatus {
   profiles: { id: number; name: string }[];
 }
 
+export interface EngagementSafety {
+  scope_strictness: string;
+  dos_protection: boolean;
+  stealth_mode: boolean;
+  exfiltration_guard: boolean;
+  exploitation_allowed: boolean;
+}
+
+export interface EngagementModeInfo {
+  id: string;
+  name: string;
+  description: string;
+  default_preset: string;
+  noise_profile: string;
+  supervisor_strategy: string;
+  safety: EngagementSafety;
+  recommended_skills: string[];
+  report_format: string;
+}
+
+export interface ParsedRoE {
+  in_scope: string[];
+  out_of_scope: string[];
+  allowed_ports?: number[];
+  prohibitions?: string[];
+  constraints?: string[];
+  prefer_stealth: boolean;
+  read_only: boolean;
+}
+
+export interface PlanCritique {
+  summary: string;
+  prune_directions?: string[];
+  priority_chains?: string[];
+  blind_spots?: string[];
+  recommended_intents?: string[];
+  used_llm: boolean;
+}
+
+export interface NativeToolCatalogItem {
+  name: string;
+  category: string;
+  phase: string;
+  native: boolean;
+  native_tool: string;
+  binary: string;
+  description: string;
+  common_flags: string[];
+  output_format: string[];
+  skill: string;
+  alternatives: string[];
+  modes: string[];
+  available: boolean;
+  resolved_path?: string;
+}
+
 export interface AutoTaskPlan {
   name: string;
   description: string;
   goal: string;
   preset: string;
+  engagement_mode?: string;
+  mode_reason?: string;
+  safety_profile?: EngagementSafety;
+  recommended_skills?: string[];
+  parsed_roe?: ParsedRoE;
   noise_profile: string;
   supervisor_strategy: string;
   timeout_seconds: number;

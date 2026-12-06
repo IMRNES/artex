@@ -749,6 +749,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// knowledge_lookup: cite a stable ATT&CK/WSTG/CWE id when reporting a
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
+		t.intelLookupTool(), t.toolCatalogLookupTool(),
+		t.dnsLookupTool(), t.tlsInspectTool(), t.wafDetectTool(),
+		t.jwtInspectTool(), t.secretScanTool(), t.artifactHashTool(),
 		// lease_status: check live per-host mutation leases before hitting lease conflicts.
 		t.leaseStatus(),
 		t.waitForLease(),
@@ -788,6 +791,7 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.
 		t.listUntestedAssets(),
+		t.intelLookupTool(), t.toolCatalogLookupTool(),
 	}
 }
 
