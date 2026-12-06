@@ -2,6 +2,7 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { X } from "lucide-react";
@@ -46,6 +47,7 @@ export function MainContent({ children }: { children: ReactNode }) {
   const [latest, setLatest] = useState("");
   // Set when the server started with agent isolation degraded (server/isolation.go): the self-test failure.
   const [degraded, setDegraded] = useState<string | null>(null);
+  const [sandboxBackend, setSandboxBackend] = useState<string>("");
 
   useEffect(() => {
     api
@@ -59,6 +61,7 @@ export function MainContent({ children }: { children: ReactNode }) {
         const l = h.latest_version ?? "";
         setLatest(l && getLocalStorageValue(UPDATE_DISMISSED_KEY) !== l ? l : "");
         setDegraded(h.isolation?.mode === "degraded" ? (h.isolation.reason ?? "") : null);
+        setSandboxBackend(h.isolation?.mode === "sandboxed" ? h.isolation.backend || "sandbox" : "");
       })
       .catch(() => setVersion(""));
   }, []);
@@ -128,6 +131,16 @@ export function MainContent({ children }: { children: ReactNode }) {
             <SearchDialog />
           </div>
           <div className="flex items-center gap-2">
+            {sandboxBackend && (
+              <Link
+                href="/system/settings"
+                title={`Isolated execution via ${sandboxBackend} sandbox runner`}
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-medium text-[11px] text-emerald-600 capitalize hover:bg-emerald-500/20 dark:text-emerald-400"
+              >
+                <span className="size-1.5 rounded-full bg-emerald-500" />
+                {sandboxBackend}
+              </Link>
+            )}
             {version && (
               <span className="font-medium text-muted-foreground text-xs tabular-nums">
                 {t("Version · {version}", { version })}

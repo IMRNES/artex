@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { http } from "@/lib/api";
+import { api, http } from "@/lib/api";
 
 function GateCard() {
   const [cfg, setCfg] = React.useState<{ enabled: boolean; token: string }>({ enabled: false, token: "" });
@@ -209,9 +209,18 @@ function ContainerCard() {
     image: "kalilinux/kali-rolling:latest",
     network: "host",
   });
+  const [sandboxBackend, setSandboxBackend] = React.useState<string | null>(null);
   React.useEffect(() => {
     http<typeof cfg>("/task-container")
       .then(setCfg)
+      .catch(() => undefined);
+    api
+      .health()
+      .then((h) => {
+        if (h.isolation?.mode === "sandboxed") {
+          setSandboxBackend(h.isolation.backend || "sandbox");
+        }
+      })
       .catch(() => undefined);
   }, []);
   const save = (patch: object) =>
@@ -221,13 +230,21 @@ function ContainerCard() {
         toast.success("Saved");
       })
       .catch((error) => toast.error(error.message));
+  const managedByRunner = sandboxBackend !== null;
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <BoxIcon className="size-4" />
-          Task containerisation
-        </CardTitle>
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <BoxIcon className="size-4" />
+            Task containerisation
+          </CardTitle>
+          {managedByRunner && (
+            <Badge variant="secondary" className="capitalize">
+              Managed by {sandboxBackend}
+            </Badge>
+          )}
+        </div>
         <CardDescription>
           When on, a task's Bash runs inside a per-task Kali container (docker exec, created lazily, platform data
           mounted at the same paths), so scanning, brute-forcing and tool installs no longer pollute the host VM. Chats
@@ -235,8 +252,14 @@ function ContainerCard() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
+        {managedByRunner && (
+          <p className="rounded-md border bg-muted/50 px-3 py-2 text-muted-foreground text-xs">
+            Superseded by <code className="font-mono">ARTEX_SANDBOX=required</code> ({sandboxBackend} runner). Legacy
+            per-task Docker containerisation is disabled.
+          </p>
+        )}
         <div className="flex items-center gap-2">
-          <Switch checked={cfg.enabled} onCheckedChange={(v) => save({ enabled: v })} />
+          <Switch checked={cfg.enabled} disabled={managedByRunner} onCheckedChange={(v) => save({ enabled: v })} />
           <span className="text-sm">{cfg.enabled ? "Enabled" : "Disabled"}</span>
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
@@ -244,6 +267,7 @@ function ContainerCard() {
             <Label className="text-xs">Image (may carry a registry prefix)</Label>
             <Input
               value={cfg.image}
+              disabled={managedByRunner}
               onChange={(e) => setCfg({ ...cfg, image: e.target.value })}
               onBlur={() => save({ image: cfg.image })}
             />
@@ -255,6 +279,7 @@ function ContainerCard() {
                 <Button
                   key={n}
                   size="sm"
+                  disabled={managedByRunner}
                   variant={cfg.network === n ? "default" : "outline"}
                   onClick={() => save({ network: n })}
                 >

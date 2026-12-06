@@ -1084,6 +1084,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/llm/records/by-model", perm.Authenticated, s.pgTokenByModel) // aggregate this task's token usage by model
 	s.handle(mux, "GET /api/llm/records/{id}", perm.Authenticated, s.pgGetLLMRecord)
 	s.handle(mux, "GET /api/settings", perm.Authenticated, s.getSettings)
+	s.handle(mux, "GET /api/system/runtime", perm.Authenticated, s.systemRuntime)
+	s.handle(mux, "POST /api/system/vpn/rotate", perm.Authenticated, s.systemVPNRotate)
 	s.handle(mux, "PUT /api/settings", perm.Authenticated, s.putSettings)
 	s.handle(mux, "GET /api/settings/noise", perm.Authenticated, s.noiseStatus) // current noise profile + per-host counters (no reset)
 	// Vulnerability IM push. Channels are "multi-instance + per-instance filter rules" resources, so they get their own group of

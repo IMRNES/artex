@@ -76,18 +76,23 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	dockerOK := rs.backend != nil && rs.backend.Ping(r.Context()) == nil
 	workers := 0
 	backendName := ""
+	egressProxyConfigured := false
 	if rs.backend != nil {
 		workers = rs.backend.WorkerCount()
 		if bn, ok := rs.backend.(interface{ BackendName() string }); ok {
 			backendName = bn.BackendName()
 		}
+		if ep, ok := rs.backend.(interface{ EgressProxyConfigured() bool }); ok {
+			egressProxyConfigured = ep.EgressProxyConfigured()
+		}
 	}
 	resp := HealthResponse{
-		OK:      dockerOK,
-		Docker:  dockerOK,
-		Backend: backendName,
-		Workers: workers,
-		Version: rs.version,
+		OK:                    dockerOK,
+		Docker:                dockerOK,
+		Backend:               backendName,
+		EgressProxyConfigured: egressProxyConfigured,
+		Workers:               workers,
+		Version:               rs.version,
 	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)

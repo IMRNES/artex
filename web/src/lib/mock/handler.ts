@@ -2330,6 +2330,59 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/settings" && m === "PUT") return { ...D.settings, ...b };
   if (path === "/settings/web-search/test") return { ok: true, count: 5, backend: D.settings.web_search_backend };
   if (path === "/settings/global-proxy/test") return { ok: true, latency_ms: 120, ip: "203.0.113.7" };
+  if (path === "/system/runtime") {
+    return {
+      isolation: { mode: "sandboxed", backend: "daytona" },
+      sandbox: {
+        mode: "required",
+        backend: "daytona",
+        healthy: true,
+        workers: 3,
+        version: "0.24.0",
+        egress_proxy_configured: true,
+      },
+      worker_recovery: { clean_restart_on_deploy: true, force_shutdown_journal: true },
+      proxy: { global_proxy_set: true, traffic_capture: true, camoufox_synced: true },
+      vpn_watchdog: {
+        available: true,
+        healthy: true,
+        profile: "NCVPN-SG-Singapore-TCP.ovpn",
+        exit_ip: "108.171.108.70",
+        last_rotate_at: 0,
+        proxy_failures: 0,
+        target_failures: {},
+        rotations: [],
+      },
+    };
+  }
+  if (path === "/system/vpn/rotate") {
+    return {
+      ok: true,
+      ts: new Date().toISOString(),
+      reason: "ui_manual_rotate",
+      old_profile: "NCVPN-SG-Singapore-TCP.ovpn",
+      new_profile: "NCVPN-MY-Kuala Lumpur-TCP.ovpn",
+      old_ip: "108.171.108.70",
+      new_ip: "103.175.51.142",
+    };
+  }
+  if (path === "/proxy-pool" && m === "GET") return { entries: [] };
+  if (path === "/proxy-pool" && m === "POST") {
+    return {
+      id: 1,
+      label: "Mock Proxy",
+      address: "__masked__",
+      address_set: true,
+      enabled: true,
+      active: false,
+      egress_ip: null,
+      last_check_at: null,
+      last_check_ok: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+  }
+  if (path.startsWith("/proxy-pool/") && m === "DELETE") return { deleted: 1 };
   if (path === "/settings/python/detect") return { python_interpreter: "/usr/bin/python3" };
   if (path === "/chat")
     return {

@@ -25,7 +25,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
-import type { Activity } from "@/lib/types";
+import type { Activity, SystemRuntimeStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
 
@@ -118,6 +118,7 @@ export default function DashboardPage() {
   // company (server-side `company` filter). Undefined means all companies.
   const company = useActiveCompany();
   const [state, dispatch] = React.useReducer(dashboardPageReducer, initialDashboardPageState);
+  const [runtimeStatus, setRuntimeStatus] = React.useState<SystemRuntimeStatus | null>(null);
   const { tasks, live, system, tokenView } = state;
   const { findings, stats, settings, pending, activity, convTokens } = live;
   const { traffic, assetCounts, tools, llmProfiles, usageStats } = system;
@@ -203,7 +204,7 @@ export default function DashboardPage() {
     let alive = true;
     const load = async () => {
       try {
-        const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
+        const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage, runtime] = await Promise.all([
           api.traffic(0, 50),
           api.assetCounts(),
           api.agents(),
@@ -212,8 +213,10 @@ export default function DashboardPage() {
           api.tools(),
           api.llmProfiles(),
           api.usageStats(365),
+          api.systemRuntime().catch(() => null),
         ]);
         if (!alive) return;
+        setRuntimeStatus(runtime);
         dispatch({
           type: "systemLoaded",
           system: {
@@ -472,11 +475,53 @@ export default function DashboardPage() {
   return (
     <div className="flex flex-1 flex-col gap-4 pb-6">
       {/* ── Header ── */}
-      <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="font-semibold text-lg tracking-tight">{t("Overview")}</h1>
           <p className="text-muted-foreground text-xs">{t("System-wide status · live refresh")}</p>
         </div>
+        {runtimeStatus && (
+          <Link
+            href="/system/settings"
+            className="flex flex-wrap items-center gap-1.5 rounded-md border bg-card/60 px-2.5 py-1.5 text-xs hover:bg-muted/50"
+          >
+            <Badge
+              variant="outline"
+              className={
+                runtimeStatus.sandbox.healthy
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                  : "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+              }
+            >
+              Sandbox · {runtimeStatus.sandbox.backend || runtimeStatus.sandbox.mode || "local"} (
+              {runtimeStatus.sandbox.workers} workers)
+            </Badge>
+            {runtimeStatus.sandbox.egress_proxy_configured && (
+              <Badge variant="outline" className="border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-400">
+                Daytona Egress Proxy
+              </Badge>
+            )}
+            {runtimeStatus.vpn_watchdog?.available ? (
+              <Badge
+                variant="outline"
+                className={
+                  runtimeStatus.vpn_watchdog.healthy
+                    ? "border-emerald-500/40 bg-emerald-500/10 font-mono text-emerald-600 dark:text-emerald-400"
+                    : "border-amber-500/40 bg-amber-500/10 font-mono text-amber-600 dark:text-amber-400"
+                }
+              >
+                VPN Exit · {runtimeStatus.vpn_watchdog.exit_ip || "connecting"}
+              </Badge>
+            ) : (
+              <Badge variant="outline">
+                {runtimeStatus.proxy.global_proxy_set ? "Global Proxy Active" : "Direct Egress"}
+              </Badge>
+            )}
+            {runtimeStatus.worker_recovery.clean_restart_on_deploy && (
+              <Badge variant="secondary">Auto-Restart · Clean Recovery</Badge>
+            )}
+          </Link>
+        )}
       </div>
 
       {/* ── Row 1: 5 stat cards ── */}

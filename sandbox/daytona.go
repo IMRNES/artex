@@ -228,6 +228,11 @@ func (b *DaytonaBackend) RemoteWorkspace() string { return b.cfg.RemoteWorkspace
 // BackendName returns the runner backend identifier.
 func (*DaytonaBackend) BackendName() string { return BackendDaytona }
 
+// EgressProxyConfigured reports whether ARTEX_DAYTONA_EGRESS_PROXY is set.
+func (b *DaytonaBackend) EgressProxyConfigured() bool {
+	return b != nil && b.cfg.EgressProxy != ""
+}
+
 // Ping proves the API is reachable and the key is accepted.
 func (b *DaytonaBackend) Ping(ctx context.Context) error {
 	if _, err := b.api(ctx, http.MethodGet, "/sandbox?limit=1", nil); err != nil {

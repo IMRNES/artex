@@ -2257,3 +2257,70 @@ export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
 }
+
+export interface VpnRotationRecord {
+  ts: string;
+  reason: string;
+  old_profile: string;
+  new_profile: string;
+  old_ip: string;
+  new_ip: string;
+}
+
+export interface VpnWatchdogStatus {
+  available: boolean;
+  healthy?: boolean;
+  profile?: string;
+  exit_ip?: string;
+  last_rotate_at?: number;
+  proxy_failures?: number;
+  target_failures?: Record<string, number>;
+  rotations?: VpnRotationRecord[];
+}
+
+export interface VpnRotateResult {
+  ok: boolean;
+  ts?: string;
+  reason?: string;
+  old_profile?: string;
+  new_profile?: string;
+  old_ip?: string;
+  new_ip?: string;
+  error?: string;
+}
+
+export interface SystemRuntimeStatus {
+  isolation?: { mode: "isolated" | "degraded" | "sandboxed"; backend?: string; reason?: string };
+  sandbox: {
+    mode: string;
+    backend?: string;
+    healthy: boolean;
+    workers: number;
+    version?: string;
+    egress_proxy_configured?: boolean;
+  };
+  worker_recovery: {
+    clean_restart_on_deploy: boolean;
+    force_shutdown_journal: boolean;
+  };
+  proxy: {
+    global_proxy_set: boolean;
+    traffic_capture: boolean;
+    camoufox_synced: boolean;
+  };
+  vpn_watchdog: VpnWatchdogStatus;
+}
+
+export interface ProxyPoolEntry {
+  id: number;
+  label: string;
+  address: string;
+  address_set: boolean;
+  enabled: boolean;
+  active: boolean;
+  egress_ip?: string | null;
+  last_check_at?: string | null;
+  last_check_ok?: boolean | null;
+  created_at: string;
+  updated_at: string;
+}

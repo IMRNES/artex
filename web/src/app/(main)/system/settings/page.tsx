@@ -17,6 +17,8 @@ import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSend
 import type { Settings } from "@/lib/types";
 
 import { AutonomyCard } from "./_components/autonomy-card";
+import { RuntimeArchitectureCard } from "./_components/runtime-architecture-card";
+import { VpnEgressCard } from "./_components/vpn-egress-card";
 import {
   initialSystemSettingsPageState,
   type SettingsSwitch,
@@ -314,6 +316,7 @@ export default function SystemSettingsPage() {
           balance-fill by content height. Card spacing uses mb rather than gap — in a multi-column layout
           column-gap only covers the gaps between columns; row spacing must come from the children. */}
       <div className="columns-1 gap-4 md:gap-6 lg:columns-2">
+        <RuntimeArchitectureCard />
         <AutonomyCard />
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
@@ -447,8 +450,14 @@ export default function SystemSettingsPage() {
                 ? t("Configured · all target traffic egresses through this proxy")
                 : t("Not configured · target traffic egresses directly")}
             </p>
+            <p className="text-muted-foreground text-xs">
+              Routes the recording proxy (127.0.0.1:8788), Camoufox browser MCP, and WebFetch; Daytona worker sandboxes
+              route through <code className="font-mono">ARTEX_DAYTONA_EGRESS_PROXY</code>.
+            </p>
           </CardContent>
         </Card>
+
+        <VpnEgressCard />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>

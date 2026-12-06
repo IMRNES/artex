@@ -82,6 +82,7 @@ import type {
   PocSyncRow,
   PromptVar,
   PromptVersion,
+  ProxyPoolEntry,
   RepeaterResult,
   SessionTokenUsage,
   Settings,
@@ -95,6 +96,7 @@ import type {
   SSTask,
   Stats,
   SurveyPlatform,
+  SystemRuntimeStatus,
   TamperDryRunRequest,
   TamperDryRunResult,
   TamperHook,
@@ -133,6 +135,7 @@ import type {
   TrafficStreamPage,
   UpdateCheck,
   UsageStats,
+  VpnRotateResult,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -329,7 +332,7 @@ export const api = {
         modified?: boolean;
       };
       latest_version?: string;
-      isolation?: { mode: "isolated" | "degraded" | "sandboxed"; reason?: string };
+      isolation?: { mode: "isolated" | "degraded" | "sandboxed"; backend?: string; reason?: string };
     }>("/health"),
   targetGatePosture: (signal?: AbortSignal) =>
     http<{
@@ -1139,6 +1142,15 @@ export const api = {
     post<{ ok: boolean; error?: string; latency_ms?: number; ip?: string }>(`/settings/global-proxy/test`, {
       global_proxy,
     }),
+  systemRuntime: () => get<SystemRuntimeStatus>("/system/runtime"),
+  rotateVpnProxy: (input?: { pattern?: string; reason?: string }) =>
+    post<VpnRotateResult>("/system/vpn/rotate", input ?? {}),
+  proxyPool: () => get<{ entries: ProxyPoolEntry[] }>("/proxy-pool"),
+  createProxyPoolEntry: (input: { label: string; address: string; enabled?: boolean }) =>
+    post<ProxyPoolEntry>("/proxy-pool", input),
+  updateProxyPoolEntry: (id: number, input: { label?: string; address?: string; enabled?: boolean }) =>
+    http<ProxyPoolEntry>(`/proxy-pool/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  deleteProxyPoolEntry: (id: number) => http<{ deleted: number }>(`/proxy-pool/${id}`, { method: "DELETE" }),
 
   // ---- Vulnerability IM push ----
   // Channels are multi-instance resources (several bots of the same kind, each with its own
