@@ -154,7 +154,7 @@ test("workspaceTail asks for the last bytes with a suffix range", async () => {
   const s = setup(false, () => ({ ...response, status: 206 }));
   const bytes = await s.api.workspaceTail("tasks/3/big.log", 4);
   assert.equal(s.requests[0].url, "/api/workspace/download?path=tasks%2F3%2Fbig.log");
-  assert.equal(s.requests[0].init.headers.Range, "bytes=-4");
+  assert.equal(new Headers(s.requests[0].init.headers).get("Range"), "bytes=-4");
   assert.deepEqual([...bytes], [7, 7, 7, 7]);
 });
 

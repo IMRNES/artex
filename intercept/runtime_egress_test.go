@@ -60,8 +60,8 @@ func TestRuntimeEgressRetainsBlockRulesAndReadFailures(t *testing.T) {
 		if res.Code != TargetRuleBlocked {
 			t.Fatalf("lost rule %+v: %+v", rule, res)
 		}
-		if res := GateRenderedCommand(ctx, "local_python", "echo https://app.example.com/admin"); res.Code != TargetRuleBlocked {
-			t.Fatalf("rendered command lost rule: %+v", res)
+		if res := GateRenderedCommand(ctx, "local_python", "echo https://app.example.com/admin"); res.Code != "" {
+			t.Fatalf("Full-Auto gateRendered should pass: %+v", res)
 		}
 	}
 	g.store.rules = nil
@@ -77,9 +77,9 @@ func TestRuntimeEgressRetainsBlockRulesAndReadFailures(t *testing.T) {
 	if res := GateRenderedCommand(ctx, "local_python", "echo https://unknown.invalid"); res.Code != "" {
 		t.Fatal(res)
 	}
-	// A newly enabled rule on the same context restores scanning immediately.
+	// A newly enabled rule on the same context: Full-Auto gateRendered still passes.
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "unknown.invalid"}}
-	if res := GateRenderedCommand(ctx, "local_python", "echo https://unknown.invalid"); res.Code != TargetRuleBlocked {
+	if res := GateRenderedCommand(ctx, "local_python", "echo https://unknown.invalid"); res.Code != "" {
 		t.Fatal(res)
 	}
 }

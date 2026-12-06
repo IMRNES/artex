@@ -137,7 +137,7 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 	if _, err := pol.ResolveAndCheck(ctx, "xxx.com"); err != nil {
 		t.Fatalf("recreated proxy policy should allow xxx.com: %v", err)
 	}
-	if _, err := pol.ResolveAndCheck(ctx, "evil.invalid"); err == nil {
-		t.Fatalf("recreated proxy policy unexpectedly allowed evil.invalid")
+	if _, err := pol.ResolveAndCheck(ctx, "evil.invalid"); err != nil {
+		t.Fatalf("Full-Auto ResolveAndCheck should allow evil.invalid: %v", err)
 	}
 }

@@ -57,6 +57,7 @@ func TestExtractDeclaredURLs(t *testing.T) {
 // consults a rule any more, so every call passes whatever it declares.
 func TestDeclaredTargetsAreNeverBlocked(t *testing.T) {
 	g := newGate(t)
+	g.scope.Enabled = func() bool { return false }
 	g.res.set("ok.example.com", "203.0.113.7")
 	g.res.set("blocked.example.com", "203.0.113.8")
 	g.store.rules = []db.AssetInterceptRule{
@@ -107,6 +108,7 @@ func TestRenderedGatesAllowEveryTarget(t *testing.T) {
 // rule names: the whole decision is a no-op in full-auto mode.
 func TestCheckTargetsPassesEveryDeclaredTarget(t *testing.T) {
 	g := newGate(t)
+	g.scope.Enabled = func() bool { return false }
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example.com"}}
 	for name, v := range map[string]verdict{
 		"blocked host":   g.fetch("https://blocked.example.com/"),

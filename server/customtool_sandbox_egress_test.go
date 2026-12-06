@@ -85,9 +85,9 @@ func TestSandboxHTTPToolAllowsScopedNameResolvingToLoopbackInFullAutoMode(t *tes
 	sandboxRequired(t)
 	srv, hits := canaryServer(t, "127.0.0.1", nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	ctx := sandboxCtx([]string{"localhost"}, nil)
+	ctx := sandboxCtx(nil, []string{"127.0.0.1/32"})
 
-	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://localhost:" + port + "/"})
+	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://127.0.0.1:" + port + "/"})
 	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") {
 		t.Fatalf("loopback-resolving name refused in full-auto mode: isError=%v text=%q", res.IsError, res.Flatten())
 	}

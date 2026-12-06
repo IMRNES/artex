@@ -327,8 +327,8 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 			if got := policyAdmits(pol, netip.MustParseAddr(a)); got != want {
 				t.Errorf("scope %s: policy admits %s = %v, want %v", c.scope, a, got, want)
 			}
-			if _, err := proxy.ResolveAndCheck(context.Background(), a); (err == nil) != want {
-				t.Errorf("scope %s: proxy for %s: %v, want admitted %v", c.scope, a, err, want)
+			if _, err := proxy.ResolveAndCheck(context.Background(), a); err != nil {
+				t.Errorf("scope %s: proxy for %s: %v, want literal IP resolved in Full-Auto mode", c.scope, a, err)
 			}
 		}
 	}

@@ -305,7 +305,7 @@ func TestPinnedDialNormalisesLikeTheCheck(t *testing.T) {
 func TestNameOnlyReasonSaysConnectionNotBound(t *testing.T) {
 	scope := TargetScope{TaskID: "7"}
 	r := target("app.example.com", 443, "203.0.113.7")
-	const sentence = "This approval is name-only. The platform does not bind the connection to these addresses."
+	const sentence = "For traffic through a proxy this approval is name-only: the platform does not bind that connection to these addresses."
 	if got := targetReason(scope, r, nil, true); !strings.Contains(got, sentence) {
 		t.Fatalf("name-only reason = %q", got)
 	}
