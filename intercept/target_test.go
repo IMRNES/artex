@@ -330,6 +330,11 @@ func TestExtractUnwrapsExecuteExtraTool(t *testing.T) {
 		return targetsOf("ExecuteExtraTool", map[string]any{"tool_name": tool, "params": params})
 	}
 	wantTargets(t, "mcp tool", call("mcp__browser__navigate", map[string]string{"url": "https://app.example.com/"}), app)
+	wantTargets(t, "browser_navigate query ip ignored",
+		call("mcp__browser__browser_navigate", map[string]string{
+			"url": `https://grafana.uniku.ac.id/api/datasources/proxy/uid/prometheus/api/v1/query?query=mtxrBoardName{instance="172.19.0.1"}`,
+		}),
+		Target{TargetDomain, "grafana.uniku.ac.id", 443})
 	wantTargets(t, "inner WebFetch", call("WebFetch", map[string]string{"url": "https://app.example.com/x"}), app)
 	wantTargets(t, "inner Bash", call("Bash", map[string]string{"command": "nmap 203.0.113.7", "description": "https://app.example.com/"}),
 		Target{TargetIP, "203.0.113.7", 0})

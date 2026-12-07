@@ -835,8 +835,11 @@ func (b *DaytonaBackend) pullDir(ctx context.Context, dt *daytonaTask, remote, l
 	return nil
 }
 
-// errDaytonaNotFound marks a 404 from the toolbox.
+// errDaytonaNotFound marks a 404 from the toolbox or control plane.
 var errDaytonaNotFound = errors.New("daytona: not found")
+
+// errDaytonaConflict marks a transient 409 state-transition conflict.
+var errDaytonaConflict = errors.New("daytona conflict")
 
 // listDir returns a remote directory listing.
 func (b *DaytonaBackend) listDir(ctx context.Context, dt *daytonaTask, dir string) ([]daytonaEntry, error) {
@@ -938,12 +941,32 @@ func (b *DaytonaBackend) downloadFile(ctx context.Context, dt *daytonaTask, remo
 	return io.ReadAll(io.LimitReader(resp.Body, MaxOutputBytes*16))
 }
 
+func retryDaytonaConflict(ctx context.Context, fn func() error) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		err = fn()
+		if err == nil || !errors.Is(err, errDaytonaConflict) {
+			return err
+		}
+		wait := time.Duration(attempt+1) * time.Second
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+	return err
+}
+
 // deleteSandbox deletes a sandbox by id, treating an already-gone sandbox as
 // success so cleanup is retryable.
 func (b *DaytonaBackend) deleteSandbox(ctx context.Context, id string) error {
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 	defer cancel()
-	_, err := b.api(dctx, http.MethodDelete, "/sandbox/"+url.PathEscape(id), nil)
+	err := retryDaytonaConflict(dctx, func() error {
+		_, err := b.api(dctx, http.MethodDelete, "/sandbox/"+url.PathEscape(id), nil)
+		return err
+	})
 	if err != nil && errors.Is(err, errDaytonaNotFound) {
 		return nil
 	}
@@ -954,7 +977,13 @@ func (b *DaytonaBackend) deleteSandbox(ctx context.Context, id string) error {
 func (b *DaytonaBackend) stopSandbox(ctx context.Context, id string) error {
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 	defer cancel()
-	_, err := b.api(sctx, http.MethodPost, "/sandbox/"+url.PathEscape(id)+"/stop", nil)
+	err := retryDaytonaConflict(sctx, func() error {
+		_, err := b.api(sctx, http.MethodPost, "/sandbox/"+url.PathEscape(id)+"/stop", nil)
+		return err
+	})
+	if err != nil && errors.Is(err, errDaytonaNotFound) {
+		return nil
+	}
 	return err
 }
 
@@ -988,6 +1017,9 @@ func (b *DaytonaBackend) api(ctx context.Context, method, p string, body any) ([
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, fmt.Errorf("%w: %s %s", errDaytonaNotFound, method, p)
+	}
+	if resp.StatusCode == http.StatusConflict {
+		return nil, fmt.Errorf("%w: daytona %s %s: HTTP %d: %s", errDaytonaConflict, method, p, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("daytona %s %s: HTTP %d: %s", method, p, resp.StatusCode, strings.TrimSpace(string(raw)))

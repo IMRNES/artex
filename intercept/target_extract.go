@@ -109,7 +109,7 @@ func extractDeclared(toolName string, input []byte) targetList {
 	}
 	var out targetList
 	switch toolName {
-	case "WebFetch", "waf_detect":
+	case "WebFetch", "waf_detect", "mcp__browser__browser_navigate", "mcp__browser__navigate", "browser_navigate":
 		u := declaredFields(input).URL
 		if t, ok := NormalizeTarget(u); ok {
 			out.add(t)

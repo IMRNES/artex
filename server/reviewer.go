@@ -144,11 +144,11 @@ func firstToken(s string) string {
 // covers the two shapes the model actually produces: one metric per line, and
 // every metric crammed onto a single line with tight spacing
 // ("read:partial   write:false   down:false ... av:N   ac:L ...").
-var reviewMetricPattern = regexp.MustCompile(`(?i)(?:^|[\s,;|(\[-])(av|ac|pr|ui|s|c|i|a|read|write|down|cross|dubious)\s*:\s*([^\s,;|\])]+)`)
+var reviewMetricPattern = regexp.MustCompile(`(?i)(?:^|[\s,;|(\[-])(av|ac|pr|ui|s|c|i|a|read|write|down|cross|dubious|doubtful)\s*[:=]\s*([^\s,;|\])]+)`)
 
 // reviewReasonPattern finds the free-text reason: the rest of its line, since the
 // value is a sentence and not a token.
-var reviewReasonPattern = regexp.MustCompile(`(?im)^[\s\-*·•]*(?:reason|rationale)\s*:\s*(.+)$`)
+var reviewReasonPattern = regexp.MustCompile(`(?im)^[\s\-*·•]*(?:reason|rationale)\s*[:=]\s*(.+)$`)
 
 // reviewMetricValues is the legal token set per metric. A single-letter key
 // (`s`, `c`, `i`, `a`) occurs in ordinary prose often enough that the pattern
@@ -204,6 +204,9 @@ func parseReviewVerdict(text string) (v reviewVerdict, ok bool) {
 	seen := make(map[string]bool, len(reviewVerdictFields))
 	for _, m := range reviewMetricPattern.FindAllStringSubmatch(text, -1) {
 		key := strings.ToLower(m[1])
+		if key == "doubtful" {
+			key = "dubious"
+		}
 		if seen[key] {
 			continue
 		}

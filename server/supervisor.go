@@ -346,14 +346,14 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	ctx = llmrec.WithWorker(ctx, supervisorLaneV2)
-	text, err := streamCollectText(ctx, prov, supervisorSystemPrompt, renderSupervisorInput(events, state, cfg), defaultCollectMaxTokens)
+	text, err := streamCollectText(ctx, prov, supervisorSystemPrompt, renderSupervisorInput(events, state, cfg), supervisorMaxTokens)
 	if err != nil {
 		log.Printf("[supervisor] task %s: LLM failed: %v", taskID, err)
 		return
 	}
 	ep, perr := parseSupervisorEpisode(text)
 	if perr != nil {
-		log.Printf("[supervisor] task %s: parse failed: %v", taskID, perr)
+		log.Printf("[supervisor] task %s: parse failed: %v raw=%s", taskID, perr, preview(text, 240))
 		return
 	}
 	// The episode is merged into the rolling state by code (sentinel semantics: the model never rewrites history, it only reports increments)
@@ -407,7 +407,10 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 	log.Printf("[supervisor] task %s: injected %d hints (phase=%s): %s", taskID, len(hints), ep.Phase, ep.Assessment)
 }
 
-const supervisorLaneV2 = "supervisor"
+const (
+	supervisorLaneV2    = "supervisor"
+	supervisorMaxTokens = 2048
+)
 
 func mergeCap(base, add []string, cap int) []string {
 	seen := map[string]bool{}
@@ -476,16 +479,32 @@ func renderSupervisorNote(ep supervisorEpisode) string {
 func parseSupervisorEpisode(text string) (supervisorEpisode, error) {
 	var ep supervisorEpisode
 	s := strings.TrimSpace(text)
-	s = strings.TrimPrefix(s, "```json")
-	s = strings.TrimPrefix(s, "```")
-	s = strings.TrimSuffix(s, "```")
-	if i := strings.Index(s, "{"); i >= 0 {
-		if j := strings.LastIndex(s, "}"); j > i {
-			s = s[i : j+1]
+	if start := strings.Index(s, "```"); start >= 0 {
+		rest := s[start+3:]
+		rest = strings.TrimPrefix(rest, "json")
+		if end := strings.Index(rest, "```"); end >= 0 {
+			s = strings.TrimSpace(rest[:end])
 		}
 	}
-	if err := json.Unmarshal([]byte(s), &ep); err != nil {
-		return ep, err
+	var lastErr error
+	for offset := 0; offset < len(s); {
+		rel := strings.IndexByte(s[offset:], '{')
+		if rel < 0 {
+			break
+		}
+		idx := offset + rel
+		var candidate supervisorEpisode
+		if err := json.NewDecoder(strings.NewReader(s[idx:])).Decode(&candidate); err == nil {
+			ep = candidate
+			lastErr = nil
+			break
+		} else {
+			lastErr = err
+		}
+		offset = idx + 1
+	}
+	if lastErr != nil {
+		return ep, lastErr
 	}
 	if strings.TrimSpace(ep.Assessment) == "" && len(ep.Avoid) == 0 && len(ep.Next) == 0 {
 		return ep, fmt.Errorf("the content is empty")
