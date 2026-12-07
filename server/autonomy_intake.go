@@ -143,7 +143,7 @@ func (s *Server) PlanAutoTask(ctx context.Context, req AutoTaskRequest) (AutoTas
 	lctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	lctx = llmrec.WithWorker(lctx, "autonomy")
-	if text, err := s.llmGenerate(lctx, s.autonomyProfileID(), autoIntakeSystemPrompt, sb.String(), 1024); err == nil {
+	if text, err := s.llmGenerate(lctx, s.autonomyProfileID(), autoIntakeSystemPrompt, sb.String(), 4096); err == nil {
 		if parsed, ok := parseAutoTaskPlanJSON(text); ok {
 			parsed.UsedLLM = true
 			plan = parsed

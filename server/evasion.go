@@ -179,7 +179,7 @@ func (s *Server) c2LoaderGenerateAPI(w http.ResponseWriter, r *http.Request) {
 			skeleton := src[:m[0]] + src[m[1]:]
 			log.Printf("[evasion] AI skeleton %d bytes (data block removed)", len(skeleton))
 			for attempt := 1; attempt <= 2 && !aiApplied; attempt++ {
-				mutated, err := s.llmGenerate(r.Context(), b.LLMProfile, aiSys, skeleton, 8000)
+				mutated, err := s.llmGenerate(r.Context(), b.LLMProfile, aiSys, skeleton, 16384)
 				if err != nil {
 					log.Printf("[evasion] AI mutation attempt %d generation failed: %v", attempt, err)
 					break

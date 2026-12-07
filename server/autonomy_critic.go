@@ -129,7 +129,7 @@ func (s *Server) CritiqueTaskPlan(ctx context.Context, t *Task) (PlanCritique, e
 	lctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	lctx = llmrec.WithWorker(lctx, "autonomy")
-	text, err := s.llmGenerate(lctx, s.autonomyProfileID(), critiqueSystemPrompt, sb.String(), 600)
+	text, err := s.llmGenerate(lctx, s.autonomyProfileID(), critiqueSystemPrompt, sb.String(), 2048)
 	if err == nil {
 		if parsed, ok := parsePlanCritique(text); ok {
 			parsed.UsedLLM = true

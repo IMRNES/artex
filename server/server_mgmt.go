@@ -3037,24 +3037,17 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			lastErr = fmt.Sprintf("API returned %d %s (the response body is not shown)", resp.StatusCode, http.StatusText(resp.StatusCode))
 			continue
 		}
-		// Both OpenAI and Anthropic return {"data": [{"id": "..."},...]}.
-		var parsed struct {
-			Data []struct {
-				ID string `json:"id"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(body, &parsed); err != nil {
+		models, modelLimits, err := parseModelListPayload(body)
+		if err != nil {
 			lastErr = "failed to parse response: " + err.Error()
 			continue
 		}
-		models := make([]string, 0, len(parsed.Data))
-		for _, m := range parsed.Data {
-			if m.ID != "" {
-				models = append(models, m.ID)
-			}
-		}
 		if len(models) > 0 {
-			writeJSON(w, 200, map[string]any{"ok": true, "models": models})
+			respMap := map[string]any{"ok": true, "models": models}
+			if len(modelLimits) > 0 {
+				respMap["model_limits"] = modelLimits
+			}
+			writeJSON(w, 200, respMap)
 			return
 		}
 		emptyOK = true // 200 but no model ids — keep trying other candidates
@@ -3067,6 +3060,95 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		lastErr = "no model list received"
 	}
 	writeJSON(w, 200, map[string]any{"ok": false, "error": lastErr})
+}
+
+type llmModelLimits struct {
+	ContextLength  int `json:"context_length,omitempty"`
+	ContextWindowK int `json:"context_window_k,omitempty"`
+	MaxTokens      int `json:"max_tokens,omitempty"`
+}
+
+func firstPositiveInt(vals ...int) int {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func parseModelListPayload(body []byte) ([]string, map[string]llmModelLimits, error) {
+	var parsed struct {
+		Data []struct {
+			ID                  string `json:"id"`
+			ContextLength       int    `json:"context_length"`
+			ContextWindow       int    `json:"context_window"`
+			InputTokenLimit     int    `json:"input_token_limit"`
+			MaxContextLength    int    `json:"max_context_length"`
+			MaxCompletionTokens int    `json:"max_completion_tokens"`
+			MaxOutputTokens     int    `json:"max_output_tokens"`
+			MaxTokens           int    `json:"max_tokens"`
+			OutputTokenLimit    int    `json:"output_token_limit"`
+			Capabilities        struct {
+				ContextWindow   int `json:"contextWindow"`
+				ContextWindowSn int `json:"context_window"`
+				MaxOutput       int `json:"maxOutput"`
+				MaxOutputSn     int `json:"max_output_tokens"`
+			} `json:"capabilities"`
+			TopProvider struct {
+				MaxCompletionTokens int `json:"max_completion_tokens"`
+			} `json:"top_provider"`
+			Limits struct {
+				Context int `json:"context"`
+				Output  int `json:"output"`
+			} `json:"limits"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, nil, err
+	}
+	models := make([]string, 0, len(parsed.Data))
+	limits := make(map[string]llmModelLimits)
+	for _, m := range parsed.Data {
+		if m.ID == "" {
+			continue
+		}
+		models = append(models, m.ID)
+		ctxLen := firstPositiveInt(
+			m.ContextLength,
+			m.ContextWindow,
+			m.InputTokenLimit,
+			m.MaxContextLength,
+			m.Capabilities.ContextWindow,
+			m.Capabilities.ContextWindowSn,
+			m.Limits.Context,
+		)
+		maxOut := firstPositiveInt(
+			m.MaxCompletionTokens,
+			m.MaxOutputTokens,
+			m.MaxTokens,
+			m.OutputTokenLimit,
+			m.Capabilities.MaxOutput,
+			m.Capabilities.MaxOutputSn,
+			m.TopProvider.MaxCompletionTokens,
+			m.Limits.Output,
+		)
+		if ctxLen > 0 || maxOut > 0 {
+			var cwK int
+			if ctxLen >= 1000 {
+				cwK = ctxLen / 1000
+				if cwK > 2000 {
+					cwK = 2000
+				}
+			}
+			limits[m.ID] = llmModelLimits{
+				ContextLength:  ctxLen,
+				ContextWindowK: cwK,
+				MaxTokens:      maxOut,
+			}
+		}
+	}
+	return models, limits, nil
 }
 
 // --- prompt template helpers (Go text/template + catalog whitelist) ---

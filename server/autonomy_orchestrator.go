@@ -204,7 +204,7 @@ func (s *Server) evaluateFollowUpForTask(ctx context.Context, taskID int64, desc
 	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	lctx = llmrec.WithWorker(lctx, "autonomy")
-	text, err := s.llmGenerate(lctx, s.autonomyProfileID(), orchestratorFollowUpPrompt, sb.String(), 512)
+	text, err := s.llmGenerate(lctx, s.autonomyProfileID(), orchestratorFollowUpPrompt, sb.String(), 2048)
 	if err != nil {
 		return
 	}

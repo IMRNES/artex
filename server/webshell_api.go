@@ -53,7 +53,7 @@ func (s *Server) webshellGenerateAIAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	user := fmt.Sprintf("Language: %s\nPassword parameter value: %s\nExtra features: %s\nPlease generate.",
 		b.ScriptType, b.Password, strings.TrimSpace(b.Features))
-	code, err := s.llmGenerate(r.Context(), b.LLMProfile, webshellAIGenSystem, user, 4000)
+	code, err := s.llmGenerate(r.Context(), b.LLMProfile, webshellAIGenSystem, user, 16384)
 	if err != nil {
 		writeErr(w, 502, "AI generation failed: "+err.Error())
 		return

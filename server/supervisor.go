@@ -409,7 +409,7 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 
 const (
 	supervisorLaneV2    = "supervisor"
-	supervisorMaxTokens = 2048
+	supervisorMaxTokens = 4096
 )
 
 func mergeCap(base, add []string, cap int) []string {

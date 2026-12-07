@@ -107,13 +107,12 @@ func (s *Server) wireInterceptReviewer() {
 
 // closedJudgeMaxTokens bounds the closed-question reply: eight short answers
 // with one evidence line of at most 200 characters each.
-const closedJudgeMaxTokens = 1536
+const closedJudgeMaxTokens = 4096
 
 // defaultCollectMaxTokens is the output budget for the auxiliary single-shot
 // completions (C2 planning/reporting, knowledge distillation, finding review,
-// supervisor). It matches the implicit 1024 these call sites used before
-// streamCollectText took an explicit budget.
-const defaultCollectMaxTokens = 1024
+// supervisor).
+const defaultCollectMaxTokens = 4096
 
 // judgeProvider resolves the judge profile (0 → active/default) to a provider.
 func (s *Server) judgeProvider(profileID int64) (llm.Provider, int64, error) {
@@ -137,7 +136,7 @@ func reviewCompletion(ctx context.Context, prov llm.Provider, prompt string, inp
 	if err != nil {
 		return "", err
 	}
-	return streamCollectText(ctx, prov, prompt, string(user), 1024)
+	return streamCollectText(ctx, prov, prompt, string(user), 4096)
 }
 
 // streamCollectText runs a single non-streaming-style completion (thinking off,

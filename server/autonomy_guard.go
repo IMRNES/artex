@@ -471,7 +471,7 @@ func (s *Server) resolveAutonomousOperatorQuestion(ctx context.Context, t *Task,
 	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	lctx = llmrec.WithWorker(lctx, "autonomy")
-	answer, err := s.llmGenerate(lctx, s.autonomyProfileID(), autonomousOperatorSystemPrompt, sb.String(), 512)
+	answer, err := s.llmGenerate(lctx, s.autonomyProfileID(), autonomousOperatorSystemPrompt, sb.String(), 2048)
 	if err != nil || strings.TrimSpace(answer) == "" {
 		answer = "Proceed autonomously without human input: if this step requires interactive human-only verification (CAPTCHA/OTP/2FA), record it as a fact and pivot immediately to alternative in-scope endpoints, APIs, or non-destructive verification paths."
 	}

@@ -201,7 +201,7 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 // and states what holds, what is missing, and what to verify next.
 func (s *Server) mentorWrap(ctx context.Context, taskID string, res actool.Result) (actool.Result, error) {
 	analysis, err := s.llmGenerate(ctx, 0, `You are a senior pentest mentor reviewing a tool result from an autonomous agent.
-Return only a compact mentor_analysis JSON object with keys: holds (what the output establishes), gaps (what is missing or unproven), verify_next (concrete next check). No markdown fences.`, `Tool result to review:\n`+res.Flatten(), 2000)
+Return only a compact mentor_analysis JSON object with keys: holds (what the output establishes), gaps (what is missing or unproven), verify_next (concrete next check). No markdown fences.`, `Tool result to review:\n`+res.Flatten(), 4096)
 	if err != nil {
 		// Never block the flow on mentor failure: return the raw result.
 		return res, nil

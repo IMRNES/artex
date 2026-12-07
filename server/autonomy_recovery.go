@@ -391,7 +391,7 @@ func (s *Server) decidePlannerRecovery(ctx context.Context, t *Task, progress db
 	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	lctx = llmrec.WithWorker(lctx, "autonomy")
-	text, err := s.llmGenerate(lctx, s.autonomyProfileID(), plannerRecoverySystemPrompt, sb.String(), 768)
+	text, err := s.llmGenerate(lctx, s.autonomyProfileID(), plannerRecoverySystemPrompt, sb.String(), 4096)
 	if err != nil {
 		return fallback
 	}

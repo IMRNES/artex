@@ -425,6 +425,9 @@ function ProfileSheet({
     retry,
   } = form;
   const { items: models, open: modelsOpen, query: modelQuery } = state.models;
+  const [modelLimits, setModelLimits] = React.useState<
+    Record<string, { context_length?: number; context_window_k?: number; max_tokens?: number }>
+  >({});
   const testing = state.requests.test.pending;
   const saving = state.requests.save.pending;
   const loadingModels = state.requests.models.pending;
@@ -454,7 +457,20 @@ function ProfileSheet({
     try {
       const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId);
       if (r.ok && r.models && r.models.length > 0) {
+        const limits = r.model_limits ?? {};
+        setModelLimits(limits);
         dispatch({ type: "modelsLoaded", models: r.models });
+        const cur = limits[model];
+        if (cur) {
+          const patch: { cw?: string; maxTokens?: string } = {};
+          if (Number(cw) <= 0 && cur.context_window_k && cur.context_window_k > 0) {
+            patch.cw = String(cur.context_window_k);
+          }
+          if (Number(maxTokens) <= 0 && cur.max_tokens && cur.max_tokens > 0) {
+            patch.maxTokens = String(cur.max_tokens);
+          }
+          if (Object.keys(patch).length > 0) setField(patch);
+        }
         toast.success(t("Loaded {count} models", { count: r.models.length }));
       } else {
         toast.error(t("Failed to load models: {error}", { error: r.error ?? t("no models returned") }));
@@ -690,7 +706,20 @@ function ProfileSheet({
                             key={m}
                             type="button"
                             className="w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
-                            onClick={() => dispatch({ type: "modelPicked", model: m })}
+                            onClick={() => {
+                              dispatch({ type: "modelPicked", model: m });
+                              const lim = modelLimits[m];
+                              if (lim) {
+                                const patch: { cw?: string; maxTokens?: string } = {};
+                                if (lim.context_window_k && lim.context_window_k > 0) {
+                                  patch.cw = String(lim.context_window_k);
+                                }
+                                if (lim.max_tokens && lim.max_tokens > 0) {
+                                  patch.maxTokens = String(lim.max_tokens);
+                                }
+                                if (Object.keys(patch).length > 0) setField(patch);
+                              }
+                            }}
                           >
                             {m}
                           </button>
@@ -836,7 +865,7 @@ function ProfileSheet({
                 id="p-cw"
                 type="number"
                 min={0}
-                max={1000}
+                max={2000}
                 value={cw}
                 onChange={(e) => setField({ cw: e.target.value })}
                 placeholder="200"

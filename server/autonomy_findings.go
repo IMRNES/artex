@@ -130,7 +130,7 @@ func (s *Server) decidePostFindingAction(ctx context.Context, f *db.DBFinding, r
 	lctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	lctx = llmrec.WithWorker(lctx, "autonomy")
-	text, err := s.llmGenerate(lctx, s.autonomyProfileID(), postFindingSystemPrompt, sb.String(), 512)
+	text, err := s.llmGenerate(lctx, s.autonomyProfileID(), postFindingSystemPrompt, sb.String(), 2048)
 	if err != nil {
 		return fallback
 	}
