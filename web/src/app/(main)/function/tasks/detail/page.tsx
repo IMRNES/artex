@@ -52,6 +52,7 @@ import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import type { LLMProfile, Task } from "@/lib/types";
 
+import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -151,10 +152,6 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
     if (next) syncDraft();
   };
 
-  const handleProfileIDsChange = (next: string[]) => {
-    dispatch({ type: "profileIDsChanged", profileIDs: next });
-  };
-
   const save = async () => {
     dispatch({ type: "request/started", key: "save" });
     try {
@@ -222,7 +219,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
           value={profileIDs}
           rotate={llmRotate}
           onRotateChange={(rotate) => dispatch({ type: "rotateChanged", rotate })}
-          onValueChange={handleProfileIDsChange}
+          onValueChange={(profileIDs) => dispatch({ type: "profileIDsChanged", profileIDs })}
           activeProfileId={activeProfileID}
           onActiveProfileChange={(next) => dispatch({ type: "activeProfileChanged", activeProfileID: next })}
           inputId="task-llm-profiles"
@@ -595,7 +592,8 @@ function TaskDetailInner() {
             {controlLabel}
           </Button>
         </div>
-        <p className="truncate text-muted-foreground text-xs">{task.goal}</p>
+        <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        <ScopeApprovalBanner taskId={id} />
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">

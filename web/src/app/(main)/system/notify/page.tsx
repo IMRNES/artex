@@ -95,17 +95,6 @@ export default function NotifyPage() {
   function setF(patch: Partial<ChannelForm>) {
     dispatch({ type: "formFieldChanged", patch });
   }
-  function setCfg(key: string, value: unknown) {
-    dispatch({ type: "formConfigChanged", key, value });
-  }
-
-  function openAdd() {
-    dispatch({ type: "newChannelOpened", form: emptyForm(meta?.kinds[0]?.kind ?? "dingtalk") });
-  }
-
-  function openEdit(ch: NotificationChannel) {
-    dispatch({ type: "editChannelOpened", channel: ch });
-  }
 
   // buildConfig turns form state into the channel config.
   //
@@ -409,8 +398,10 @@ export default function NotifyPage() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <button
               type="button"
-              onClick={openAdd}
-              className="flex min-h-[130px] flex-col items-center justify-center gap-2 rounded-xl border border-foreground/70 border-dashed text-foreground/70 transition hover:bg-muted/60 hover:shadow-sm"
+              onClick={() =>
+                dispatch({ type: "newChannelOpened", form: emptyForm(meta?.kinds[0]?.kind ?? "dingtalk") })
+              }
+              className="text-foreground/70 border-foreground/70 hover:bg-muted/60 hover:shadow-sm flex min-h-[130px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed transition"
             >
               <PlusIcon className="size-6" />
               <span className="text-sm">{t("Add channel")}</span>
@@ -419,8 +410,8 @@ export default function NotifyPage() {
             {channels.map((ch) => (
               <Card
                 key={ch.id}
-                onClick={() => openEdit(ch)}
-                className="cursor-pointer gap-3 transition hover:border-primary/60 hover:shadow-sm"
+                onClick={() => dispatch({ type: "editChannelOpened", channel: ch })}
+                className="hover:border-primary/60 cursor-pointer gap-3 transition hover:shadow-sm"
               >
                 <CardHeader>
                   <div className="flex items-center gap-2">
@@ -537,7 +528,7 @@ export default function NotifyPage() {
                     def={d}
                     value={form.config[d.key]}
                     isSecret={secretKeys.has(d.key)}
-                    onChange={(v) => setCfg(d.key, v)}
+                    onChange={(v) => dispatch({ type: "formConfigChanged", key: d.key, value: v })}
                   />
                 ))
               )}

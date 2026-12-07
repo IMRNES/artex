@@ -25,8 +25,16 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
    allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata
    endpoints `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`,
-   and IPv6 unless explicitly in `ARTEX_SCOPE_CIDRS`) on both HTTP/HTTPS CONNECT
+   and non-public/special-use IPv6 outside global unicast `2000::/3` unless explicitly in `ARTEX_SCOPE_CIDRS`) on both HTTP/HTTPS CONNECT
    (`:3128`) and SOCKS5 (`:1080`) with DNS pinning (no rebinding window).
+   No scope opens loopback, the unspecified addresses, link-local
+   (`169.254.0.0/16`, `fe80::/10`), `168.63.129.16`, `100.100.100.200`,
+   `fd00:ec2::254`, `fd20:ce::254`, the subnets of `egress-net` (every task's
+   proxy is on it) and of the task network, the gateway of every bridge network
+   (an address of the Docker host), or the NAT64 forms of the denied IPv4
+   ranges: the runner reads the networks when it creates the proxy and passes
+   the list as `ARTEX_NEVER_CIDRS`. The host's other addresses (LAN, public)
+   stay reachable when a scope covers them.
    `ARTEX_TASK_DNS` can pin the proxy's resolver; the worker never resolves
    names. Logs one JSON line per connection to `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
 
@@ -172,6 +180,30 @@ nuclei/httpx/naabu/dnsx/tlsx/kiterunner JSONL, ffuf JSON, gau URL lists, arjun
 JSON, graphql-cop, gitleaks, syft, osv-scanner and semgrep JSON) or `ingest_bbot`
 for bbot's own output, rather than being read into the model as raw text.
 
+`nmap` on the worker PATH is a TCP connect scan through the task proxy
+([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The
+worker has no default route and stock nmap ignores `ALL_PROXY`, so
+`/usr/bin/nmap` reports every port of an approved target `filtered
+(net-unreach)`. The shim makes one SOCKS5 CONNECT through the task proxy per
+target and port, so the proxy's scope, never-list and audit log decide every
+connection. A port is `open` only when the proxy made the connection. Every
+other port is `inconclusive`, because the proxy refuses an out-of-scope or
+denylisted address, a closed port, a filtered port and an unreachable host
+alike; a scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
+-6 -p -oN -oX --open --reason -v -d -T --max-rate --max-retries
+--unprivileged` and single IP address or host name targets, refuses raw SYN,
+UDP, ICMP and other raw-packet modes, and is bounded to 1024 connections per
+run, 16 in flight (1 at `-T0` to `-T2`), 10 seconds per connection and 5
+minutes per run. Version detection (`-sV`), default scripts (`-sC`) and other
+script options (`--script`) are not supported and are refused with the list of
+supported options; OS detection (`-O`) and `-A` are refused as raw-packet
+modes. Results of the stock `/usr/bin/nmap` in the worker, `filtered` or
+`net-unreach`, are inconclusive, not evidence that a port is closed or
+filtered. Without `-p` it scans
+the 1000 most frequent ports of nmap's services file. The proxy resolves a host
+name target, so the `-oX` output of such a scan has no address and
+`ingest_scan_output` skips it: scan the address to ingest the result.
+
 In required mode, a finding retest gets its own worker, egress proxy and
 workspace at `tasks/retest-<conversation-id>`. Bash and the confined file tools
 share that workspace. The first retest turn inherits the source task's current
@@ -267,6 +299,10 @@ In `ARTEX_SANDBOX=required` mode, **target-gate approval only clears the tool-ca
 This behavior is surfaced explicitly rather than failing silently:
 - Approving a pending target-gate request via `POST /api/intercept/pending/{id}/decide` or `POST /api/intercept/pending/batch-decide` includes `sandbox_egress_note` in the JSON response when `ARTEX_SANDBOX=required`.
 - Every sandbox egress denial from the per-task proxy (`HTTP 403`), `WebFetch`, and the shared browser states verbatim that target-gate approval only clears the tool gate and directs the operator to approve the target in Task Scope.
+
+### Reading the Enforced Egress View
+
+`GET /api/tasks/{id}/egress` (operator auth) returns what the per-task proxy was started with and what it decided lately, so an operator can tell a blocked host from a host nothing approved: the sandbox mode, the allowlist as it was handed to `artex-egress-<id>` (`domains` and `cidrs`, derived exactly as the proxy derives them — operator-approved task scope, frozen company grants and operator task allow rules), the count of task allow rules that also grant egress, whether `/app/data/egress-audit/<id>/egress.jsonl` exists (`audit_written`, with `audit_size` and `audit_mtime`), and the most recent decision lines from it (`entries`: task, time, host, port, resolved address, protocol, decision, bytes), with `entries_truncated` when older lines were cut. Degraded reads stay `200`: an audit file that does not exist yet returns `audit_written=false` with no entries, and an unavailable PostgreSQL scope read returns a non-empty `scope_error` instead of failing the request. The task Overview tab renders this in its `Task egress` card.
 
 ### Upgrade Notes (Migration `0023`)
 

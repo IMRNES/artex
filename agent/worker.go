@@ -624,6 +624,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// The guard reads this for the cleanup-task downgrade path; the judge reads
 	// it to attach the task's authorization scope to its review input.
 	ctx = intercept.WithTaskID(ctx, taskID)
+	// Worker-only loop guards: the failure-loop guard pauses the intent for
+	// operator input after three identical deterministic tool failures (#894);
+	// the engine's settle path handles ErrFailLoopDetected for this run.
+	ctx = WithFailLoopGuard(ctx)
 	gateTraffic := w.gateTraffic
 	ctx = WithGateConstantHooks(ctx, GateConstantHooks{
 		Traffic: gateTraffic,

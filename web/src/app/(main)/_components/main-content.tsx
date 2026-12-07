@@ -9,16 +9,12 @@ import { X } from "lucide-react";
 
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { cn } from "@/lib/utils";
 
-import { AccountSwitcher } from "./sidebar/account-switcher";
-import { LayoutControls } from "./sidebar/layout-controls";
 import { SearchDialog } from "./sidebar/search-dialog";
-import { ThemeSwitcher } from "./sidebar/theme-switcher";
 import { TargetGatePostureBanner } from "./target-gate-posture-banner";
 
 // Task detail pages stay as-is: they bring their own header/Tabs and padding, so no extra global header or padding is stacked here.
@@ -40,7 +36,6 @@ const RELEASES_URL = "https://github.com/IMRNES/artex/releases";
 const UPDATE_DISMISSED_KEY = "artex-update-dismissed";
 
 export function MainContent({ children }: { children: ReactNode }) {
-  const currentUser = useCurrentUser();
   const pathname = usePathname();
   const [version, setVersion] = useState("");
   // Only set when the backend has the opt-in update check on (ARTEX_UPDATE_CHECK) and found a newer release.
@@ -146,9 +141,6 @@ export function MainContent({ children }: { children: ReactNode }) {
                 {t("Version · {version}", { version })}
               </span>
             )}
-            <LayoutControls />
-            <ThemeSwitcher />
-            <AccountSwitcher users={[currentUser]} />
           </div>
         </div>
       </header>

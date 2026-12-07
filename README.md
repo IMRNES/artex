@@ -437,7 +437,13 @@ spaces. In `.env`, quote a value that contains `#`, and write `$$` for a literal
 `ARTEX_PG_*` variables take the password raw; quote it in a shell.
 
 The image includes a scanner toolchain (`nmap`, `nuclei`, `httpx`, `katana`, `ffuf`, `dalfox`,
-`sqlmap`, `ripgrep`, `curl`, `npm`, …) and built-in `/app/skills`.
+`sqlmap`, `ripgrep`, `curl`, `npm`, …), baked nuclei templates
+(`$NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates`), bundled ffuf wordlists
+(`$WORDLISTS_DIR=/opt/wordlists`: `common.txt`, `api.txt`, `subdomains.txt`,
+`params.txt` — see `wordlists/README.md`; bigger upstream sets via
+`wordlists/fetch-seclists.sh`) and built-in `/app/skills`. The GHCR Compose file below
+persists `./keys` and `./data`; it does not mount a host `skills/` directory, so the image's
+built-in skills are used.
 
 #### Docker Desktop on Windows and macOS
 
@@ -603,10 +609,8 @@ runtime supports it.
 needed. Create a profile with format **OpenAI**, set **Base URL** to the gateway's `/v1`
 root, paste the key, then click the **↻** button next to *Model* to load the provider's
 catalog (`GET /v1/models`) and pick a model; models the provider adds later appear on the
-next refresh. For example, [NotHoly](https://notholy.com) (offensive-security models) uses
-base URL `https://api.notholy.com/v1` with an API key from its console.
-Likewise, [Morse](https://trymorse.ai/inference) (private, uncensored open-weight models) uses
-base URL `https://inference.trymorse.ai/v1` with an API key from `https://console.trymorse.ai`.
+next refresh. For example, a gateway at `https://api.example.com/v1` uses an API key from its
+console.
 
 **Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
 exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
@@ -979,7 +983,12 @@ so this needs no rebuild.
 
 If running the container directly instead of through Compose, pull the new tag (`docker pull
 ghcr.io/imrnes/artex:latest` or a pinned one) and recreate the container with the same
-`/app/data` and `/app/keys` mounts.
+`/app/data` and `/app/keys` mounts. If you run the prebuilt Compose stack, the update is:
+
+```bash
+docker compose -f docker-compose.ghcr.yml --profile build-only pull
+docker compose -f docker-compose.ghcr.yml up -d
+```
 
 #### Option 3: prebuilt binaries
 

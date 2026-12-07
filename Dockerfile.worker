@@ -14,9 +14,11 @@ FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
+COPY cmd/artex-nmap/ ./cmd/artex-nmap/
 ARG TARGETOS=linux
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
 
 # ------------------------------------------------------- third-party tools ---
 # Every archive is verified against a SHA-256 written down here, per asset and
@@ -273,6 +275,13 @@ RUN set -eux; \
 
 # Pinned, checksum-verified recon binaries, the sqlmap and graphql-cop checkouts
 # and the baked nuclei template set (docs/REDAMON_Research.md P0/P1).
+
+# artex-runner sets PYTHONPYCACHEPREFIX to this directory so Python never reads
+# a __pycache__ shipped inside /workspace. Prebuilding the system modules here
+# keeps imports from recompiling the stdlib on every run.
+RUN python3 -X pycache_prefix=/usr/local/lib/artex-pycache -m compileall -q -j0 \
+      "$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" /usr/lib/python3/dist-packages
+
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
 COPY --from=tools /out/ /usr/local/bin/
 COPY --from=tools /opt/sqlmap /opt/sqlmap
@@ -410,9 +419,20 @@ RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 # worker container has no skills mount of its own.
 COPY skills/ /app/skills/
 
+# nmap on the worker PATH is the task-proxy TCP connect scan (cmd/artex-nmap):
+# /usr/local/bin comes before /usr/bin, and the stock /usr/bin/nmap has no route.
+COPY --from=wrap-build /out/artex-nmap /usr/local/bin/nmap
+RUN chmod 0755 /usr/local/bin/nmap
+
+# Bundled ffuf wordlists: the agent runs in this image, not in the panel.
+COPY wordlists/ /opt/wordlists/
+RUN chmod -R a+rX /opt/wordlists
+
 USER 10001:10001
 WORKDIR /workspace
 ENV HOME=/home/exec \
     LANG=C.UTF-8 \
-    TERM=xterm
+    TERM=xterm \
+    WORDLISTS_DIR=/opt/wordlists \
+    FFUF_WORDLISTS_DIR=/opt/wordlists
 CMD ["sleep", "infinity"]

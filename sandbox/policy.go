@@ -174,6 +174,11 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	return true
 }
 
+// AllowsDomain reports whether host matches the scope domains, the check
+// ResolveAndCheck makes on a name before it resolves it. It resolves nothing.
+// In full-auto mode every domain is allowed, so this reports true.
+func (p *EgressPolicy) AllowsDomain(host string) bool { return p.domainAllowed(host) }
+
 func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	return false
 }
