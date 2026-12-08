@@ -428,6 +428,14 @@ RUN chmod 0755 /usr/local/bin/nmap
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
+# The build steps above run as root, so the directories they left in the executor's
+# home (/home/exec/.config, .cache, .ansible, .npm) belong to root. The executor
+# cannot create anything under a root-owned .config, and every tool that keeps its
+# state there fails at task time: nuclei aborts with "failed to create config
+# directory at /home/exec/.config/nuclei: permission denied" and never runs a
+# template. The home is the executor's, so the whole tree is handed back to it.
+RUN chown -R 10001:10001 /home/exec
+
 USER 10001:10001
 WORKDIR /workspace
 ENV HOME=/home/exec \
