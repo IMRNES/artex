@@ -143,6 +143,74 @@ test("expanded has no effect on the approval list", () => {
   assert.deepEqual(expanded, base);
 });
 
+test("an approved cidr row clears the same address stored as an auto ip row", () => {
+  // The exact rows task 38 held on production: insert_assets wrote kind='ip'
+  // for each address it discovered, the operator approval wrote kind='cidr' for
+  // the same address, and the banner kept listing all four as unapproved.
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "kabarjagad.id", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "172.67.173.84/32", source: "auto" }),
+      row({ id: 3, kind: "ip", net: "104.21.80.22/32", source: "auto" }),
+      row({ id: 4, kind: "ip", net: "202.10.43.104/32", source: "auto" }),
+      row({ id: 5, kind: "ip", net: "10.0.0.1/32", source: "auto" }),
+      row({ id: 6, kind: "cidr", net: "172.67.173.84/32", approved_by_operator: true, source: "manual" }),
+      row({ id: 7, kind: "cidr", net: "104.21.80.22/32", approved_by_operator: true, source: "manual" }),
+      row({ id: 8, kind: "cidr", net: "202.10.43.104/32", approved_by_operator: true, source: "manual" }),
+      row({ id: 9, kind: "cidr", net: "10.0.0.1/32", approved_by_operator: true, source: "manual" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
+
+test("ip and cidr share one key, so a duplicate is listed once", () => {
+  const pending = pendingScopeApprovals(
+    [row({ id: 1, kind: "ip", net: "203.0.113.7/32" }), row({ id: 2, kind: "cidr", net: "203.0.113.7/32" })],
+    "7",
+  );
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].key, "cidr:203.0.113.7");
+});
+
+test("an unapproved ip row is still pending when only a different cidr is approved", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "ip", net: "203.0.113.7/32" }),
+      row({ id: 2, kind: "cidr", net: "198.51.100.0/24", approved_by_operator: true }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["203.0.113.7"],
+  );
+});
+
+test("approving an ip row names the bare address so it promotes that row", () => {
+  // AddOperatorScope sets kind='cidr' for a value carrying a prefix, and the unique
+  // index keys on kind: sending '/32' back would write a second row and leave the
+  // original unapproved. The bare address keeps kind='ip' and promotes in place.
+  const pending = pendingScopeApprovals([row({ id: 1, kind: "ip", net: "203.0.113.7/32" })], "7");
+  assert.deepEqual({ kind: pending[0].kind, value: pending[0].value }, { kind: "ip", value: "203.0.113.7" });
+});
+
+test("a real range keeps its prefix and its cidr kind", () => {
+  const pending = pendingScopeApprovals([row({ id: 1, kind: "cidr", net: "198.51.100.0/24" })], "7");
+  assert.deepEqual({ kind: pending[0].kind, value: pending[0].value }, { kind: "cidr", value: "198.51.100.0/24" });
+});
+
+test("an IPv6 host prefix is stripped and its /128 sibling dedupes", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "ip", net: "2001:db8::1/128" }),
+      row({ id: 2, kind: "cidr", net: "2001:db8::1/128", approved_by_operator: true }),
+    ],
+    "7",
+  );
+  assert.deepEqual(pending, []);
+});
+
 test("label prefers the kind's own field", () => {
   const labels = pendingScopeApprovals(
     [

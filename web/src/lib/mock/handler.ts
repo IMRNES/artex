@@ -1573,17 +1573,50 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "tasks" && seg[2] === "scope" && seg.length === 3 && m === "POST") {
     const current = mockTaskScopes.get(seg[1]) ?? [];
     const kind = String(b.kind ?? "") as TaskScopeRow["kind"];
-    const value = String(b.value ?? "").trim();
+    // AddOperatorScope (db/task_scope.go) derives the stored kind from the value: a
+    // value carrying a prefix is kind='cidr', a bare address is kind='ip' with the host
+    // prefix restored. Mirror that, or the mock stores a different row shape than prod.
+    let storedKind = kind;
+    let storedValue = String(b.value ?? "").trim();
+    if (kind === "ip" || kind === "cidr") {
+      if (storedValue.includes("/")) {
+        storedKind = "cidr";
+      } else {
+        storedKind = "ip";
+        storedValue = `${storedValue}/${storedValue.includes(":") ? 128 : 32}`;
+      }
+    }
+    const field = (row: TaskScopeRow) =>
+      storedKind === "company"
+        ? String(row.company_id ?? 0)
+        : ((storedKind === "root_domain" || storedKind === "subdomain" ? row.domain : row.net) ?? "");
+    // uq_task_scope_v2 keys on (task, kind, domain, net, company, value): an operator
+    // approval of a row that already exists promotes it in place (approved_by_operator
+    // = TRUE, source 'manual'), it does not append a second row.
+    const existing = current.find((row) => row.kind === storedKind && field(row) === storedValue);
+    if (existing) {
+      const promoted: TaskScopeRow = {
+        ...existing,
+        approved_by_operator: true,
+        source: "manual",
+        expanded: false,
+      };
+      mockTaskScopes.set(
+        seg[1],
+        current.map((row) => (row === existing ? promoted : row)),
+      );
+      return promoted;
+    }
     const row: TaskScopeRow = {
       id: Date.now(),
       task_id: mockTaskAssetID(seg[1]) ?? Number(seg[1]),
-      kind,
+      kind: storedKind,
       source: "manual",
       approved_by_operator: true,
     };
-    if (kind === "root_domain" || kind === "subdomain") row.domain = value;
-    else if (kind === "ip" || kind === "cidr") row.net = value;
-    else row.value = value;
+    if (storedKind === "root_domain" || storedKind === "subdomain") row.domain = storedValue;
+    else if (storedKind === "ip" || storedKind === "cidr") row.net = storedValue;
+    else row.value = storedValue;
     mockTaskScopes.set(seg[1], [...current, row]);
     return row;
   }
