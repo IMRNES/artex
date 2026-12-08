@@ -12,6 +12,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"syscall"
 )
 
@@ -67,10 +69,16 @@ func openExecPermissionCache(dataDir string) (*execPermissionCache, error) {
 	return &execPermissionCache{root: root, dataDir: dataDir}, nil
 }
 
-// share checks only the directory itself on a warm start. Changed/replaced roots,
-// a changed executor identity, missing/invalid records or a new policy version take
-// the original no-follow recursive path. Direct additions/removals invalidate the
-// directory mtime too. Restores bypass the cache entirely.
+// share checks only the directory itself and the names directly inside it on a
+// warm start. Changed/replaced roots, a changed executor identity, missing or
+// invalid records, a new policy version, or a changed set of child names take
+// the original no-follow recursive path.
+//
+// The child names are part of the signature because the directory mtime alone is
+// not a reliable change signal: a file added within the same timestamp tick
+// leaves the mtime untouched, and filesystems quantize that tick (this host's
+// /tmp reports ~20 ms), so an entry added right after a recorded walk would be
+// served from the cache and never shared with the executor group.
 func (c *execPermissionCache) share(path string, gid int, migrate func() error) error {
 	if c == nil {
 		err := migrate()
@@ -79,11 +87,11 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 		}
 		return err
 	}
-	before, signature, err := execPermissionSignature(path)
+	before, beforeSignature, err := execPermissionSignature(path)
 	if err != nil {
 		return err
 	}
-	if signature == "" { // Files and links immediately inside old task roots.
+	if beforeSignature == "" { // Files and links immediately inside old task roots.
 		return migrate()
 	}
 	rel, err := filepath.Rel(c.dataDir, path)
@@ -91,7 +99,7 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 		return fmt.Errorf("permission migration path %s is outside %s", path, c.dataDir)
 	}
 	name := fmt.Sprintf("%x", sha256.Sum256([]byte(rel)))
-	if c.matches(name, fmt.Sprintf("%d %d\n%s", c.uid, gid, signature)) {
+	if c.matches(name, fmt.Sprintf("%d %d\n%s", c.uid, gid, beforeSignature)) {
 		c.reused++
 		return nil
 	}
@@ -113,9 +121,18 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 	if signature == "" || !os.SameFile(before, after) {
 		return fmt.Errorf("permission migration directory changed: %s", path)
 	}
+	// The walk rewrites the modes the signature carries, so the recorded
+	// signature is the post-walk one by design. What must not have changed is the
+	// set of names it covered, or the mtime that says nothing was added while it
+	// ran: otherwise an entry created after the walk's directory snapshot is
+	// missing from the migration, and certifying the post-walk signature would
+	// leave it unshared forever (the mtime alone does not catch it — a filesystem
+	// quantizes that tick to milliseconds, this host's /tmp to ~20 ms).
+	if beforeNames := execPermissionNamesFromSignature(beforeSignature); beforeNames != execPermissionNamesFromSignature(signature) {
+		return nil
+	}
 	if !before.ModTime().Equal(after.ModTime()) {
-		// The walk may have missed entries added after ReadDir. Do not certify
-		// that newer directory snapshot; retry on the next start instead.
+		// Do not certify that newer directory snapshot; retry on the next start.
 		return nil
 	}
 	// Publish only a complete record, never write through a pre-existing name.
@@ -138,6 +155,16 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 	return nil
 }
 
+// execPermissionSignature returns the directory's change signature: identity,
+// owner, mode, mtime, and the sorted names directly inside it.
+//
+// The names are what makes a warm start safe. A directory's mtime is not a
+// reliable "a child was added" signal: an entry created within the same
+// timestamp tick leaves it unchanged, and filesystems quantize that tick (this
+// host's /tmp resolves to ~20 ms), so a file added just after a recorded walk
+// would match the old signature and never be shared with the executor group.
+// The names are of the children only; their own modes are covered by each
+// child's own record.
 func execPermissionSignature(path string) (os.FileInfo, string, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.IsDir() {
@@ -147,7 +174,40 @@ func execPermissionSignature(path string) (os.FileInfo, string, error) {
 	if !ok {
 		return info, "", fmt.Errorf("no ownership information for %s", path)
 	}
-	return info, fmt.Sprintf("%d %d %d %d %o %d\n", st.Dev, st.Ino, st.Uid, st.Gid, info.Mode(), info.ModTime().UnixNano()), nil
+	names, err := execPermissionChildNames(path)
+	if err != nil {
+		return info, "", err
+	}
+	return info, fmt.Sprintf("%d %d %d %d %o %d %s\n", st.Dev, st.Ino, st.Uid, st.Gid,
+		info.Mode(), info.ModTime().UnixNano(), names), nil
+}
+
+// execPermissionChildNames is a stable digest of the entry names directly inside
+// path, so adding, removing or renaming one changes the signature even when the
+// directory mtime does not move.
+func execPermissionChildNames(path string) (string, error) {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return "", err
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	sum := sha256.Sum256([]byte(strings.Join(names, "\x00")))
+	return fmt.Sprintf("%x", sum), nil
+}
+
+// execPermissionNamesFromSignature returns the child-name digest a signature
+// carries, so a walk can tell whether the set of names it covered is still the
+// set on disk.
+func execPermissionNamesFromSignature(signature string) string {
+	fields := strings.Fields(signature)
+	if len(fields) < 7 {
+		return ""
+	}
+	return fields[6]
 }
 
 func (c *execPermissionCache) matches(name, signature string) bool {
