@@ -165,8 +165,14 @@ func parsePocTemplate(body string) (*pocTemplate, error) {
 //
 // When nothing survives the filter, the metadata vendor/product/framework names
 // are used, then metadata.tags (a template may carry its tags only there), and
-// only then the raw tag list: an empty component means the row can never match,
-// which would silently drop a real template.
+// only then the template id.
+//
+// The raw tag list is never used as the fingerprint: it is reached only when every
+// tag is generic, so it would be a string like "misconfig,http,cookie,generic,vuln"
+// that matches every asset and identifies nothing. Such a template has no product
+// identity at all — a check that applies to any HTTP host — and its id is the only
+// honest name for it. An empty component means the row can never match, which
+// would silently drop a real template, so the id is the last resort.
 func pocComponent(t *pocTemplate) string {
 	if keep := pocFingerprintTags(t.Info.Tags); keep != "" {
 		return keep
@@ -183,10 +189,7 @@ func pocComponent(t *pocTemplate) string {
 	if keep := pocFingerprintTags(t.Info.Meta.Tags); keep != "" {
 		return keep
 	}
-	if v := strings.ToLower(strings.TrimSpace(t.Info.Tags)); v != "" {
-		return v
-	}
-	return strings.ToLower(strings.TrimSpace(t.Info.Meta.Tags))
+	return strings.ToLower(strings.TrimSpace(t.ID))
 }
 
 // pocFingerprintTags drops the tags that describe a category or a response
@@ -239,6 +242,10 @@ var pocGenericTags = map[string]bool{
 	"ai": true, "malware": true, "osint-social": true, "top-200": true,
 	"top-100": true, "top-50": true, "top-25": true, "top-10": true,
 	"gcp-cloud-config": true, "aws-cloud-config": true, "azure-cloud-config": true,
+	// Protocol tags: they name the transport a template speaks, not a product.
+	// Without them a template whose only tags are `http,cookie` is filed under
+	// "http,cookie", which matches every HTTP template.
+	"http": true, "https": true, "cookie": true, "cookies": true,
 }
 
 var pocYearTagRe = regexp.MustCompile(`^cve\d{4}$`)
@@ -513,11 +520,17 @@ func (s *Server) ReindexPocTemplates() (int, error) {
 // is never rewritten: the pass is skipped once it has run, so a later manual edit
 // of a row's component is not undone on the next boot.
 //
-// v2 adds the removal of the workflow rows the first pass left behind: v1
+// v2 added the removal of the workflow rows the first pass left behind: v1
 // re-derived their component from a body that is not a runnable template at all,
 // so 207 rows kept a fingerprint taken from the `workflows:` list ("template:",
 // "tags:", a gitbook URL) and stayed in the library where nothing can run them.
-const pocReindexSetting = "poc_reindex_v2"
+//
+// v3 re-derives the component of the rows whose every tag is generic. v2 fell
+// back to the raw tag list for those, so 2 rows were filed under "http,cookie"
+// and "http,https" — a fingerprint that matches every HTTP host. The component is
+// now the template id for such a row, and the protocol tags (http, https, cookie)
+// joined the generic set so they cannot reach the fingerprint in the first place.
+const pocReindexSetting = "poc_reindex_v3"
 
 // startPocReindexOnce repairs the POC library once after an importer fix.
 //

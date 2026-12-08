@@ -88,6 +88,28 @@ info:
 	}
 }
 
+// TestPocComponentNeverUsesTheRawTagList pins the shape that made matching
+// useless for a template with no product identity: when every tag is generic the
+// raw list is a string like "misconfig,http,cookie,generic,vuln", which matches
+// every HTTP host. The id is the only honest name for such a template.
+func TestPocComponentNeverUsesTheRawTagList(t *testing.T) {
+	const body = `id: cookies-without-secure
+
+info:
+  name: Cookies without Secure attribute - Detect
+  author: vthiery
+  severity: info
+  tags: misconfig,http,cookie,generic,vuln
+`
+	tpl, err := parsePocTemplate(body)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if got := pocComponent(tpl); got != "cookies-without-secure" {
+		t.Errorf("component = %q, want the template id", got)
+	}
+}
+
 // TestParsePocTemplateRejectsDuplicateAuthor pins the bug that made every stored
 // template unusable: the importer injected `author: artex` under `info:` without
 // checking whether the template already had one, so nuclei refused the file with
