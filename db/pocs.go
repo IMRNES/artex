@@ -120,6 +120,22 @@ func (s *PocStore) DeletePoc(id int64) error {
 	return err
 }
 
+// DeletePocs removes many rows in one statement, for the one-time repair that
+// drops the stored workflow files: they are not runnable templates.
+func (s *PocStore) DeletePocs(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "$" + strconv.Itoa(i+1)
+		args[i] = id
+	}
+	_, err := s.db.Exec(`DELETE FROM pocs WHERE id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	return err
+}
+
 // GetPoc fetches one POC, template body included.
 func (s *PocStore) GetPoc(id int64) (*Poc, error) {
 	row := s.db.QueryRow(`SELECT `+pocCols+` FROM pocs WHERE id=$1`, id)

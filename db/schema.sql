@@ -2023,6 +2023,11 @@ CREATE TABLE IF NOT EXISTS task_guides (
 );
 CREATE INDEX IF NOT EXISTS idx_task_guides_task ON task_guides(task_id);
 ALTER TABLE pocs ADD COLUMN IF NOT EXISTS template_id TEXT NOT NULL DEFAULT '';
+-- The subscription importer upserts on template_id, so the index it conflicts on
+-- has to exist in every database the schema builds, not only in the one where it
+-- was created by hand. A template_id of '' is a manually added POC and is not
+-- unique.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pocs_template_id ON pocs(template_id) WHERE template_id <> '';
 ALTER TABLE webshell_targets ADD COLUMN IF NOT EXISTS task_id BIGINT REFERENCES tasks(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS idx_ws_targets_task ON webshell_targets(task_id) WHERE task_id IS NOT NULL;
 ALTER TABLE webshell_targets ADD COLUMN IF NOT EXISTS carrier TEXT NOT NULL DEFAULT '';

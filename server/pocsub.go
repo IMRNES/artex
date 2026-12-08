@@ -447,13 +447,19 @@ func parsePocZip(body []byte) (rows []db.PocUpsertRow, skipped int, err error) {
 }
 
 // ReindexPocTemplates re-derives component / cve / severity for every stored
-// row from its own template body.
+// row from its own template body, and deletes the rows whose body is not a
+// runnable template at all.
 //
 // Rows written before the importer parsed YAML carry a component taken from an
 // arbitrary list item and an empty cve. A sync alone does not repair them: the
 // upsert only rewrites a row whose template body changed, and the body of an
 // already-imported template does not change. This runs once at startup, gated on
 // a settings flag so it is not a full-table pass on every boot.
+//
+// A workflow row is deleted, not re-indexed: a `workflows:` file orchestrates
+// other templates and nuclei refuses to run it as one, so the row could never
+// verify. The importer already skips such files; these are the ones an older
+// importer stored.
 func (s *Server) ReindexPocTemplates() (int, error) {
 	if s.m.pg == nil {
 		return 0, errors.New("database unavailable")
@@ -463,9 +469,14 @@ func (s *Server) ReindexPocTemplates() (int, error) {
 		return 0, err
 	}
 	var fixes []db.PocUpsertRow
+	var drop []int64
 	for _, r := range rows {
 		tpl, perr := parsePocTemplate(r.Template)
-		if perr != nil || tpl.Workflows != nil {
+		if perr != nil {
+			continue
+		}
+		if tpl.Workflows != nil {
+			drop = append(drop, r.ID)
 			continue
 		}
 		id := strings.TrimSpace(tpl.ID)
@@ -483,6 +494,12 @@ func (s *Server) ReindexPocTemplates() (int, error) {
 			Template: r.Template, Source: "subscription",
 		})
 	}
+	if len(drop) > 0 {
+		if err := s.m.pg.Pocs().DeletePocs(drop); err != nil {
+			return 0, err
+		}
+		log.Printf("[pocsub] removed %d workflow rows: a workflow is not a runnable POC", len(drop))
+	}
 	if len(fixes) == 0 {
 		return 0, nil
 	}
@@ -492,10 +509,15 @@ func (s *Server) ReindexPocTemplates() (int, error) {
 	return len(fixes), nil
 }
 
-// pocReindexSetting gates the one-time reindex below. A published setting value
+// pocReindexSetting gates the one-time repair below. A published setting value
 // is never rewritten: the pass is skipped once it has run, so a later manual edit
 // of a row's component is not undone on the next boot.
-const pocReindexSetting = "poc_reindex_v1"
+//
+// v2 adds the removal of the workflow rows the first pass left behind: v1
+// re-derived their component from a body that is not a runnable template at all,
+// so 207 rows kept a fingerprint taken from the `workflows:` list ("template:",
+// "tags:", a gitbook URL) and stayed in the library where nothing can run them.
+const pocReindexSetting = "poc_reindex_v2"
 
 // startPocReindexOnce repairs the POC library once after an importer fix.
 //
