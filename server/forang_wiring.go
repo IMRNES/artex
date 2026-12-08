@@ -158,6 +158,7 @@ func (s *Server) startPortedLoops() {
 	s.wireDoctrineResolver()          // command doctrine doc:<id> reuses the preset pipeline
 	s.startKBDistillLoop()            // knowledge distillation of terminal tasks
 	s.startPocSubLoop()               // POC subscription sync
+	s.startPocReindexOnce()           // repair rows the old importer indexed from the wrong YAML field
 	s.startNotifyHealthLoop()         // notification channel health probe (every 6h)
 	s.StartProxySubscriptionLoop()    // egress proxy subscription polling
 	s.startAutonomyOrchestratorLoop() // autonomous multi-task follow-up orchestrator

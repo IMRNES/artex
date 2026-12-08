@@ -3,17 +3,24 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server/perm"
 )
 
@@ -42,22 +49,58 @@ func (s *Server) pocStore() *pgdb.PocStore {
 	return pg.Pocs()
 }
 
-// GET /api/pocs
+// GET /api/pocs?q=&limit=&offset=
+//
+// The response carries the page plus the total row count, so the UI can paginate
+// instead of silently showing a truncated library. Bodies are not included: see
+// PocSummary.
 func (s *Server) pocList(w http.ResponseWriter, r *http.Request) {
 	ps := s.pocStore()
 	if ps == nil {
 		writeErr(w, 503, "database unavailable")
 		return
 	}
-	pocs, err := ps.ListPocs()
+	q := r.URL.Query().Get("q")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	pocs, total, err := ps.ListPocs(q, limit, offset)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if pocs == nil {
-		pocs = []pgdb.Poc{}
+	writeJSON(w, 200, map[string]any{"pocs": pocs, "total": total, "limit": limit, "offset": offset})
+}
+
+// GET /api/pocs/{id} — one POC with its template body. The list endpoint omits
+// the body (14708 nuclei YAML documents is 27 MB), so the editor and the
+// verifier fetch the single row they need.
+func (s *Server) pocGet(w http.ResponseWriter, r *http.Request) {
+	ps := s.pocStore()
+	if ps == nil {
+		writeErr(w, 503, "database unavailable")
+		return
 	}
-	writeJSON(w, 200, map[string]any{"pocs": pocs})
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	p, err := ps.GetPoc(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if p == nil {
+		writeErr(w, 404, "POC not found")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"poc": p})
 }
 
 // POST /api/pocs {title,component,cve,severity,template,source}
@@ -168,15 +211,24 @@ func (s *Server) pocMatch(w http.ResponseWriter, r *http.Request) {
 	if len(body.Assets) > 2000 {
 		body.Assets = body.Assets[:2000]
 	}
-	matches, err := ps.MatchPocs(body.Assets)
+	matches, total, err := ps.MatchPocs(body.Assets)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"matches": matches, "total": len(matches)})
+	writeJSON(w, 200, map[string]any{"matches": matches, "total": total, "returned": len(matches), "limit": pgdb.PocMatchLimit})
 }
 
 // POST /api/pocs/{id}/verify {target}
+//
+// nuclei lives in the task worker image, not on the panel host: ARTEX_SANDBOX=
+// required is the default, and the host has no nuclei at all. So the run happens
+// in a sandbox. The panel writes the template into a scratch workspace, the
+// runner creates a one-shot sandbox for that workspace, runs nuclei inside it
+// with the target as its only egress scope, and the sandbox is deleted after.
+//
+// A host that does have nuclei and no runner (sandbox=off) still runs it
+// locally; that path is unchanged.
 func (s *Server) pocVerify(w http.ResponseWriter, r *http.Request) {
 	ps := s.pocStore()
 	if ps == nil {
@@ -213,9 +265,23 @@ func (s *Server) pocVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 422, "POC template is empty")
 		return
 	}
+	tpl := ensureNucleiAuthor(p.Template)
+
+	// Sandbox first: in the default deployment it is the only place nuclei exists.
+	if s.sandboxMode == sandbox.ModeRequired {
+		matched, res, runErr := s.verifyPocInSandbox(r.Context(), tpl, body.Target)
+		if runErr != nil {
+			writeErr(w, 503, runErr.Error())
+			return
+		}
+		_ = ps.RecordVerifyResult(id, body.Target, res, matched)
+		writeJSON(w, 200, map[string]any{"matched": matched, "result": res})
+		return
+	}
+
 	nuclei, err := exec.LookPath("nuclei")
 	if err != nil {
-		writeErr(w, 503, "nuclei is not installed on the host; install it first (go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest)")
+		writeErr(w, 503, "nuclei is not installed on this host and the sandbox is off (ARTEX_SANDBOX=off); enable the sandbox or install nuclei")
 		return
 	}
 	tmp, err := os.CreateTemp("", "artex-poc-*.yaml")
@@ -224,7 +290,7 @@ func (s *Server) pocVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(ensureNucleiAuthor(p.Template)); err != nil {
+	if _, err := tmp.WriteString(tpl); err != nil {
 		tmp.Close()
 		writeErr(w, 500, err.Error())
 		return
@@ -257,10 +323,87 @@ func (s *Server) pocVerify(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"matched": false, "result": res})
 }
 
+// verifyPocInSandbox runs one nuclei template against one target inside a
+// throwaway sandbox and returns whether it hit.
+//
+// The sandbox gets its own task identity ("poc-verify-<random>") and workspace so
+// it never touches a running task's container or files, and its egress scope is
+// the target's host alone — a verify run is not a task, so it has no approved
+// scope to inherit.
+func (s *Server) verifyPocInSandbox(ctx context.Context, tpl, target string) (matched bool, result string, err error) {
+	if s.sandboxClient == nil {
+		return false, "", fmt.Errorf("sandbox is required but no runner client is configured (set ARTEX_RUNNER_URL and ARTEX_RUNNER_TOKEN)")
+	}
+	if err := s.checkSandboxReady(ctx); err != nil {
+		return false, "", err
+	}
+	var nonce [8]byte
+	if _, rerr := rand.Read(nonce[:]); rerr != nil {
+		return false, "", fmt.Errorf("generate verify id: %w", rerr)
+	}
+	taskID := "poc-verify-" + hex.EncodeToString(nonce[:])
+	taskDir := filepath.Join(s.m.dir, "tasks", taskID)
+	if err := os.MkdirAll(taskDir, 0o775); err != nil {
+		return false, "", fmt.Errorf("create verify workspace: %w", err)
+	}
+	defer os.RemoveAll(taskDir)
+
+	tplName := "poc.yaml"
+	if err := os.WriteFile(filepath.Join(taskDir, tplName), []byte(tpl), 0o644); err != nil {
+		return false, "", fmt.Errorf("stage template: %w", err)
+	}
+
+	scopeDomain := ""
+	if u, perr := url.Parse(target); perr == nil {
+		scopeDomain = u.Hostname()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 150*time.Second)
+	defer cancel()
+	resp, execErr := s.sandboxClient.Exec(runCtx, taskID, sandbox.ExecRequest{
+		Argv:         []string{"nuclei", "-u", target, "-t", "/workspace/" + tplName, "-silent", "-duc"},
+		Workdir:      "/workspace",
+		TimeoutMS:    120000,
+		ScopeDomains: []string{scopeDomain},
+	})
+	// The workspace and the sandbox are per-verify scratch space; neither may
+	// outlive the request. Delete runs on its own deadline because runCtx may
+	// already be cancelled by a timeout.
+	stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer stopCancel()
+	if _, derr := s.sandboxClient.Delete(stopCtx, taskID); derr != nil && !errors.Is(derr, sandbox.ErrNotFound) {
+		log.Printf("[poc] verify sandbox %s cleanup: %v", taskID, derr)
+	}
+	if execErr != nil {
+		return false, "", fmt.Errorf("sandbox exec failed: %w", execErr)
+	}
+	out := strings.TrimSpace(resp.Stdout)
+	if resp.TimedOut {
+		return false, "error: nuclei run timed out in the sandbox", nil
+	}
+	if out != "" {
+		return true, truncateStr("matched: "+out, 4000), nil
+	}
+	if resp.ExitCode != 0 {
+		stderr := strings.TrimSpace(resp.Stderr)
+		if strings.Contains(stderr, "no templates provided") {
+			return false, "error: nuclei rejected the template (it is not a valid runnable template)", nil
+		}
+		return false, truncateStr(fmt.Sprintf("error: nuclei exited %d: %s", resp.ExitCode, stderr), 2000), nil
+	}
+	return false, "not_matched", nil
+}
+
 // ensureNucleiAuthor injects `author` into the info block when missing —
 // nuclei v3 refuses to load templates without it ("no templates provided").
+//
+// The check is anchored to an indented key inside info: matching a bare
+// `^author:` anywhere in the file reported "already present" for the `author:`
+// of a top-level block, and — worse — injected a second `author:` into every
+// template that already had one, producing YAML nuclei rejects outright with
+// `mapping key "author" already defined`. It now looks for the key at the
+// indentation a child of info: actually uses.
 func ensureNucleiAuthor(tpl string) string {
-	if strings.Contains(tpl, "author:") {
+	if nucleiAuthorRe.MatchString(tpl) {
 		return tpl
 	}
 	idx := strings.Index(tpl, "info:")
@@ -275,8 +418,13 @@ func ensureNucleiAuthor(tpl string) string {
 	return tpl[:idx+len("info:")+nl+1] + "  author: artex\n" + rest[nl+1:]
 }
 
+// nucleiAuthorRe matches an `author:` key indented at least one level, i.e. a
+// field of info: rather than a top-level key.
+var nucleiAuthorRe = regexp.MustCompile(`(?m)^[ 	]+author:`)
+
 func (s *Server) registerPocRoutes(mux *apiMux) {
 	s.handle(mux, "GET /api/pocs", perm.Authenticated, s.pocList)
+	s.handle(mux, "GET /api/pocs/{id}", perm.Authenticated, s.pocGet)
 	s.handle(mux, "POST /api/pocs", perm.Authenticated, s.pocCreate)
 	s.handle(mux, "PUT /api/pocs/{id}", perm.Authenticated, s.pocUpdate)
 	s.handle(mux, "DELETE /api/pocs/{id}", perm.Authenticated, s.pocDelete)

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -61,7 +62,7 @@ func (t *ToolSet) matchPocTool() actool.CoreTool {
 			if len(a.Assets) > 500 {
 				a.Assets = a.Assets[:500]
 			}
-			matches, err := t.pocs.MatchPocs(a.Assets)
+			matches, total, err := t.pocs.MatchPocs(a.Assets)
 			if err != nil {
 				return actool.Errorf(fmt.Sprintf("POC matching failed: %v", err)), nil
 			}
@@ -77,6 +78,9 @@ func (t *ToolSet) matchPocTool() actool.CoreTool {
 				})
 			}
 			b, _ := json.Marshal(out)
+			if total > len(matches) {
+				return actool.Text(fmt.Sprintf("(%d candidates, showing the first %d) %s", total, len(matches), string(b))), nil
+			}
 			return actool.Text(string(b)), nil
 		}))
 }
@@ -185,8 +189,15 @@ func (t *ToolSet) savePocTool() actool.CoreTool {
 }
 
 // ensureNucleiAuthor injects `author` into the info block when missing.
+//
+// The guard has to match an indented key: a bare `strings.Contains(tpl,
+// "author:")` also hits the `author:` of any other block, and — the actual bug —
+// it treated a template that already had `  author: r3Y3r53` as "already
+// present" only when written that way, while a template whose info block starts
+// with anything else got a second `author:` inserted. nuclei then refuses the
+// file with `mapping key "author" already defined`.
 func ensureNucleiAuthor(tpl string) string {
-	if strings.Contains(tpl, "author:") {
+	if nucleiAuthorKeyRe.MatchString(tpl) {
 		return tpl
 	}
 	idx := strings.Index(tpl, "info:")
@@ -200,6 +211,10 @@ func ensureNucleiAuthor(tpl string) string {
 	}
 	return tpl[:idx+len("info:")+nl+1] + "  author: artex\n" + rest[nl+1:]
 }
+
+// nucleiAuthorKeyRe matches an `author:` key indented at least one level, i.e. a
+// field of info: rather than a top-level key.
+var nucleiAuthorKeyRe = regexp.MustCompile(`(?m)^[ 	]+author:`)
 
 func osCreateTempFile(pattern, content string) (*os.File, error) {
 	f, err := os.CreateTemp("", pattern)

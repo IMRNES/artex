@@ -2950,5 +2950,9 @@
   "decisions from egress.jsonl": "egress.jsonl 中的决策",
   "The per-task audit file is not being written yet.": "任务的审计文件尚未写入。",
   "No decisions recorded yet.": "尚未记录任何决策。",
-  "Older entries are not shown.": "更早的条目未显示。"
+  "Older entries are not shown.": "更早的条目未显示。",
+  "Search title, fingerprint, CVE or template id": "搜索标题、指纹、CVE 或模板 ID",
+  "Showing {from}–{to} of {total}": "显示第 {from}–{to} 条，共 {total} 条",
+  "Edit POC": "编辑 POC",
+  "Loading template…": "正在加载模板…"
 }

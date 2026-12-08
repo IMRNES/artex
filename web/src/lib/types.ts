@@ -2327,6 +2327,23 @@ export interface PocSourceRow {
   last_sync: string;
 }
 
+// One row of GET /api/pocs. The list endpoint omits the template body (14708
+// nuclei YAML documents is 27 MB); the editor and the verifier fetch a single
+// row through /api/pocs/{id} when they need it.
+export interface PocSummary {
+  id: number;
+  title: string;
+  component: string;
+  cve: string;
+  severity: string;
+  source: string;
+  verified: boolean;
+  last_target: string;
+  last_result: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface SurveyPlatform {
   enabled: boolean;
   has_key: boolean;

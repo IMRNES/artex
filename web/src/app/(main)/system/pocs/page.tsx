@@ -4,7 +4,7 @@
 // The agent-side match_poc / run_poc_verify / save_poc tools use the same table.
 import * as React from "react";
 
-import { FlaskConicalIcon, PlayIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
+import { FlaskConicalIcon, PlayIcon, PlusIcon, RefreshCwIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -14,38 +14,46 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import type { PocSummary } from "@/lib/types";
 
 import { PocSourcesCard } from "./_components/poc-sources-card";
 
-interface Poc {
-  id: number;
-  title: string;
-  component: string;
-  cve: string;
-  severity: string;
-  template: string;
-  source: string;
-  verified: boolean;
-  last_target: string;
-  last_result: string;
-}
-
 const SEVERITIES = ["info", "low", "medium", "high", "critical"];
+const PAGE_SIZE = 50;
+
+// The row the editor works on. The list endpoint omits the template body, so the
+// editor loads one row through /pocs/{id} before it can show the YAML.
+type PocRow = PocSummary;
 
 export default function PocsPage() {
-  const [pocs, setPocs] = React.useState<Poc[]>([]);
-  const [editing, setEditing] = React.useState<Poc | null>(null);
+  const [pocs, setPocs] = React.useState<PocRow[]>([]);
+  const [total, setTotal] = React.useState(0);
+  const [offset, setOffset] = React.useState(0);
+  const [query, setQuery] = React.useState("");
+  const [search, setSearch] = React.useState("");
+  const [loading, setLoading] = React.useState(false);
+  const [editing, setEditing] = React.useState<number | null>(null);
   const [creating, setCreating] = React.useState(false);
   const [verifyTarget, setVerifyTarget] = React.useState<Record<number, string>>({});
   const [verifying, setVerifying] = React.useState<number | null>(null);
 
-  const load = React.useCallback(() => {
-    api
-      .pocList()
-      .then((r) => setPocs((r.pocs ?? []) as Poc[]))
-      .catch((e) => toast.error(`Failed to load POCs: ${e.message}`));
-  }, []);
+  const load = React.useCallback(
+    (nextOffset = offset, nextSearch = search) => {
+      setLoading(true);
+      api
+        .pocList({ q: nextSearch, limit: PAGE_SIZE, offset: nextOffset })
+        .then((r) => {
+          setPocs(r.pocs ?? []);
+          setTotal(r.total ?? 0);
+          setOffset(r.offset ?? nextOffset);
+        })
+        .catch((e) => toast.error(`Failed to load POCs: ${e.message}`))
+        .finally(() => setLoading(false));
+    },
+    [offset, search],
+  );
 
   React.useEffect(() => {
     load();
@@ -72,6 +80,11 @@ export default function PocsPage() {
     [verifyTarget, load],
   );
 
+  const pageStart = total === 0 ? 0 : offset + 1;
+  const pageEnd = Math.min(offset + PAGE_SIZE, total);
+  const canPrev = offset > 0;
+  const canNext = offset + PAGE_SIZE < total;
+
   return (
     <div className="flex min-w-0 flex-1 flex-col p-4 sm:p-6">
       <div className="mb-4 flex items-center justify-between">
@@ -84,7 +97,7 @@ export default function PocsPage() {
           </p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={load}>
+          <Button variant="outline" size="sm" disabled={loading} onClick={() => load()}>
             <RefreshCwIcon className="size-4" /> Refresh
           </Button>
           <Button size="sm" onClick={() => setCreating((v) => !v)}>
@@ -92,11 +105,11 @@ export default function PocsPage() {
           </Button>
         </div>
       </div>
-      <PocSourcesCard onChanged={load} />
+      <PocSourcesCard onChanged={() => load()} />
 
-      {(creating || editing) && (
+      {(creating || editing !== null) && (
         <PocEditor
-          initial={editing}
+          pocId={editing}
           onDone={() => {
             setCreating(false);
             setEditing(null);
@@ -112,10 +125,44 @@ export default function PocsPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
-            <FlaskConicalIcon className="mr-1 inline size-4" /> POC Library ({pocs.length})
+            <FlaskConicalIcon className="mr-1 inline size-4" /> POC Library ({total})
           </CardTitle>
         </CardHeader>
         <CardContent>
+          <form
+            className="mb-3 flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setSearch(query.trim());
+              setOffset(0);
+              load(0, query.trim());
+            }}
+          >
+            <Input
+              className="h-8 max-w-sm"
+              placeholder={t("Search title, fingerprint, CVE or template id")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <Button size="sm" variant="outline" type="submit" disabled={loading}>
+              <SearchIcon className="size-4" /> {t("Search")}
+            </Button>
+            {search && (
+              <Button
+                size="sm"
+                variant="ghost"
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  setSearch("");
+                  setOffset(0);
+                  load(0, "");
+                }}
+              >
+                {t("Clear")}
+              </Button>
+            )}
+          </form>
           <Table>
             <TableHeader>
               <TableRow>
@@ -133,8 +180,9 @@ export default function PocsPage() {
               {pocs.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={8} className="text-center text-muted-foreground">
-                    The POC library is empty. Create a POC manually, or have the agent verify one successfully during a
-                    penetration test to add it automatically (save_poc).
+                    {total === 0 && !search
+                      ? "The POC library is empty. Create a POC manually, or have the agent verify one successfully during a penetration test to add it automatically (save_poc)."
+                      : "No POC matches this search."}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -148,7 +196,7 @@ export default function PocsPage() {
                         </Badge>
                       ) : null}
                     </TableCell>
-                    <TableCell className="font-mono text-xs">{p.component}</TableCell>
+                    <TableCell className="max-w-[260px] truncate font-mono text-xs">{p.component}</TableCell>
                     <TableCell className="font-mono text-xs">{p.cve || "-"}</TableCell>
                     <TableCell>
                       <Badge variant="outline">{p.severity || "info"}</Badge>
@@ -175,7 +223,7 @@ export default function PocsPage() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-1">
-                        <Button size="sm" variant="ghost" onClick={() => setEditing(p)}>
+                        <Button size="sm" variant="ghost" onClick={() => setEditing(p.id)}>
                           Edit
                         </Button>
                         <Button
@@ -185,7 +233,7 @@ export default function PocsPage() {
                             if (!confirm(`Delete POC "${p.title}"?`)) return;
                             api
                               .pocDelete(p.id)
-                              .then(load)
+                              .then(() => load())
                               .catch((e) => toast.error(`Failed to delete: ${e.message}`));
                           }}
                         >
@@ -198,6 +246,27 @@ export default function PocsPage() {
               )}
             </TableBody>
           </Table>
+          <div className="mt-3 flex items-center justify-between text-muted-foreground text-xs">
+            <span>{t("Showing {from}–{to} of {total}", { from: pageStart, to: pageEnd, total })}</span>
+            <div className="flex gap-1">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!canPrev || loading}
+                onClick={() => load(Math.max(0, offset - PAGE_SIZE))}
+              >
+                {t("Previous")}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!canNext || loading}
+                onClick={() => load(offset + PAGE_SIZE)}
+              >
+                {t("Next")}
+              </Button>
+            </div>
+          </div>
         </CardContent>
       </Card>
     </div>
@@ -205,25 +274,59 @@ export default function PocsPage() {
 }
 
 function PocEditor({
-  initial,
+  pocId,
   onDone,
   onCancel: _onCancel,
 }: {
-  initial: Poc | null;
+  pocId: number | null;
   onDone: () => void;
   onCancel: () => void;
 }) {
-  const [title, setTitle] = React.useState(initial?.title || "");
-  const [component, setComponent] = React.useState(initial?.component || "");
-  const [cve, setCve] = React.useState(initial?.cve || "");
-  const [severity, setSeverity] = React.useState(initial?.severity || "info");
-  const [template, setTemplate] = React.useState(initial?.template || "");
+  const [title, setTitle] = React.useState("");
+  const [component, setComponent] = React.useState("");
+  const [cve, setCve] = React.useState("");
+  const [severity, setSeverity] = React.useState("info");
+  const [template, setTemplate] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [loadingBody, setLoadingBody] = React.useState(pocId !== null);
+  const [loadError, setLoadError] = React.useState("");
+
+  // The list row has no template body, so an edit fetches the single row. A
+  // failure here is surfaced instead of leaving an empty editor that would save
+  // an empty template over the stored one.
+  React.useEffect(() => {
+    if (pocId === null) return;
+    setLoadingBody(true);
+    api
+      .pocGet(pocId)
+      .then((r) => {
+        setTitle(r.poc.title);
+        setComponent(r.poc.component);
+        setCve(r.poc.cve);
+        setSeverity(r.poc.severity || "info");
+        setTemplate(r.poc.template);
+      })
+      .catch((e) => setLoadError(`Failed to load POC #${pocId}: ${e.message}`))
+      .finally(() => setLoadingBody(false));
+  }, [pocId]);
+
+  if (loadError) {
+    return (
+      <Card className="mb-4">
+        <CardHeader>
+          <CardTitle className="text-base">{t("Edit POC")}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <p className="text-destructive text-sm">{loadError}</p>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <Card className="mb-4">
       <CardHeader>
-        <CardTitle className="text-base">{initial ? `Edit POC #${initial.id}` : "New POC"}</CardTitle>
+        <CardTitle className="text-base">{pocId !== null ? `Edit POC #${pocId}` : "New POC"}</CardTitle>
       </CardHeader>
       <CardContent>
         <div className="grid gap-3 md:grid-cols-4">
@@ -265,20 +368,22 @@ function PocEditor({
             rows={10}
             className="font-mono text-xs"
             value={template}
+            disabled={loadingBody}
+            placeholder={loadingBody ? t("Loading template…") : undefined}
             onChange={(e) => setTemplate(e.target.value)}
           />
         </div>
         <div className="mt-3">
           <Button
             size="sm"
-            disabled={busy}
+            disabled={busy || loadingBody}
             onClick={() => {
               setBusy(true);
               const payload = { title, component, cve, severity, template };
-              const call = initial ? api.pocUpdate(initial.id, payload) : api.pocCreate(payload);
+              const call = pocId !== null ? api.pocUpdate(pocId, payload) : api.pocCreate(payload);
               call
                 .then(() => {
-                  toast.success(initial ? "Updated" : "Created");
+                  toast.success(pocId !== null ? "Updated" : "Created");
                   onDone();
                 })
                 .catch((e) => toast.error(`Failed to save: ${e.message}`))

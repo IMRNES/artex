@@ -43,6 +43,89 @@ const mockInterceptHistory = structuredClone(D.interceptHistory);
 const mockInterceptPending = structuredClone(D.interceptPending);
 const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
+// POC library rows for the demo. The template body is kept here so the editor's
+// GET /pocs/{id} returns one; the list route strips it.
+type MockPoc = {
+  id: number;
+  title: string;
+  component: string;
+  cve: string;
+  severity: string;
+  template_id: string;
+  source: string;
+  verified: boolean;
+  last_target: string;
+  last_result: string;
+  created_at: string;
+  updated_at: string;
+  template: string;
+};
+const mockPocs: MockPoc[] = [
+  {
+    id: 1,
+    title: "WordPress - Exposed wp-config backup",
+    component: "wordpress,wp-plugin",
+    cve: "",
+    severity: "medium",
+    template_id: "wordpress-config-backup",
+    source: "subscription",
+    verified: false,
+    last_target: "",
+    last_result: "",
+    created_at: "2026-01-04T09:00:00Z",
+    updated_at: "2026-01-04T09:00:00Z",
+    template: `id: wordpress-config-backup
+
+info:
+  name: WordPress - Exposed wp-config backup
+  author: artex
+  severity: medium
+  tags: wordpress,wp-plugin,exposure
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/wp-config.php.bak"
+    matchers:
+      - type: word
+        words:
+          - "DB_PASSWORD"
+`,
+  },
+  {
+    id: 2,
+    title: "LiteLLM - Custom guardrail code execution",
+    component: "litellm",
+    cve: "CVE-2026-40217",
+    severity: "high",
+    template_id: "CVE-2026-40217",
+    source: "subscription",
+    verified: false,
+    last_target: "",
+    last_result: "",
+    created_at: "2026-01-05T11:30:00Z",
+    updated_at: "2026-01-05T11:30:00Z",
+    template: `id: CVE-2026-40217
+
+info:
+  name: LiteLLM - Custom guardrail code execution
+  author: artex
+  severity: high
+  classification:
+    cve-id: CVE-2026-40217
+  tags: cve,cve2026,litellm,guardrail,rce
+
+http:
+  - method: POST
+    path:
+      - "{{BaseURL}}/guardrails/test_custom_code"
+    matchers:
+      - type: status
+        status:
+          - 200
+`,
+  },
+];
 
 export function getMockTargetGatePosture(
   tasks: readonly (Pick<Task, "status" | "target_gate"> & { target_gate_opt_out?: boolean })[],
@@ -2734,6 +2817,26 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       cache_write_tokens: 0,
       daily: [],
     };
+
+  // ── POC library: the demo has two rows, and the list omits the template body
+  // (the real endpoint does too: 14708 nuclei YAML documents is 27 MB).
+  if (path === "/pocs" && m === "GET") {
+    const query = (q.get("q") ?? "").trim().toLowerCase();
+    const limit = Number(q.get("limit") ?? "50") || 50;
+    const offset = Number(q.get("offset") ?? "0") || 0;
+    const all = mockPocs
+      .filter(
+        (p) =>
+          !query || [p.title, p.component, p.cve, p.template_id].some((field) => field.toLowerCase().includes(query)),
+      )
+      .map(({ template: _template, ...summary }) => summary);
+    return { pocs: all.slice(offset, offset + limit), total: all.length, limit, offset };
+  }
+  if (seg[0] === "pocs" && seg.length === 2 && m === "GET") {
+    const found = mockPocs.find((p) => String(p.id) === seg[1]);
+    if (!found) throw new Error("POC not found");
+    return { poc: found };
+  }
 
   // ── Side questions (/btw): no side-question sessions in the demo ──
   // Must match explicitly: a path ending in s is treated as a collection by the read fallback below and returns [], leaving items undefined.

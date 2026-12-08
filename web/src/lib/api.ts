@@ -80,6 +80,7 @@ import type {
   NotificationFilter,
   NotificationMeta,
   PocSourceRow,
+  PocSummary,
   PocSyncRow,
   PromptVar,
   PromptVersion,
@@ -1873,7 +1874,17 @@ export const api = {
   netExitsSet: (cfg: NetExitConfig) => put<{ data: NetExitConfig }>("/network/exits", cfg).then((r) => r.data),
   pocCreate: (payload: unknown) => post<{ poc: unknown }>("/pocs", payload),
   pocDelete: (id: number) => del(`/pocs/${id}`),
-  pocList: () => get<{ pocs: unknown[] }>("/pocs"),
+  pocGet: (id: number) => get<{ poc: { id: number; template: string } & PocSummary }>(`/pocs/${id}`),
+  pocList: (params?: { q?: string; limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.offset) qs.set("offset", String(params.offset));
+    const suffix = qs.toString();
+    return get<{ pocs: PocSummary[]; total: number; limit: number; offset: number }>(
+      `/pocs${suffix ? `?${suffix}` : ""}`,
+    );
+  },
   pocSources: () => get<{ sources: PocSourceRow[]; history: Record<string, PocSyncRow[]> }>(`/pocs/sources`),
   pocSourcesSet: (sources: Partial<PocSourceRow>[], ensureOfficial = false) =>
     put<{ sources: PocSourceRow[] }>(`/pocs/sources`, { sources, ensure_official: ensureOfficial }),

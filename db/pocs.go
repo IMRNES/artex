@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,6 +32,24 @@ type Poc struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
+// PocSummary is one library row WITHOUT the template body. The list endpoint
+// serves the whole library, and the template column is what made that response
+// megabytes: 14708 rows of nuclei YAML is 27 MB. Only the editor and the
+// verifier need the body, and both fetch a single row through GetPoc.
+type PocSummary struct {
+	ID         int64     `json:"id"`
+	Title      string    `json:"title"`
+	Component  string    `json:"component"`
+	CVE        string    `json:"cve"`
+	Severity   string    `json:"severity"`
+	Source     string    `json:"source"`
+	Verified   bool      `json:"verified"`
+	LastTarget string    `json:"last_target"`
+	LastResult string    `json:"last_result"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
 // PocTargetMatchInput is one asset for batch matching.
 type PocTargetMatchInput struct {
 	Target    string `json:"target"`
@@ -39,16 +58,33 @@ type PocTargetMatchInput struct {
 
 // PocMatch is one (target, poc) candidate pair.
 type PocMatch struct {
-	Target string `json:"target"`
-	Poc    Poc    `json:"poc"`
-	Reason string `json:"reason"`
+	Target string     `json:"target"`
+	Poc    PocSummary `json:"poc"`
+	Reason string     `json:"reason"`
+}
+
+// PocTemplateRow is one stored template body, used to re-parse rows written by
+// an older importer.
+type PocTemplateRow struct {
+	ID       int64
+	Template string
 }
 
 const pocCols = `id, title, component, cve, severity, template, source, verified, last_target, last_result, created_at, updated_at`
+const pocSummaryCols = `id, title, component, cve, severity, source, verified, last_target, last_result, created_at, updated_at`
 
 func scanPoc(row interface{ Scan(...any) error }) (*Poc, error) {
 	var p Poc
 	if err := row.Scan(&p.ID, &p.Title, &p.Component, &p.CVE, &p.Severity, &p.Template,
+		&p.Source, &p.Verified, &p.LastTarget, &p.LastResult, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func scanPocSummary(row interface{ Scan(...any) error }) (*PocSummary, error) {
+	var p PocSummary
+	if err := row.Scan(&p.ID, &p.Title, &p.Component, &p.CVE, &p.Severity,
 		&p.Source, &p.Verified, &p.LastTarget, &p.LastResult, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -84,7 +120,7 @@ func (s *PocStore) DeletePoc(id int64) error {
 	return err
 }
 
-// GetPoc fetches one POC.
+// GetPoc fetches one POC, template body included.
 func (s *PocStore) GetPoc(id int64) (*Poc, error) {
 	row := s.db.QueryRow(`SELECT `+pocCols+` FROM pocs WHERE id=$1`, id)
 	p, err := scanPoc(row)
@@ -94,35 +130,115 @@ func (s *PocStore) GetPoc(id int64) (*Poc, error) {
 	return p, err
 }
 
-// ListPocs lists all POCs, verified first.
-func (s *PocStore) ListPocs() ([]Poc, error) {
-	rows, err := s.db.Query(`SELECT ` + pocCols + ` FROM pocs ORDER BY verified DESC, updated_at DESC LIMIT 2000`)
+// pocListWhere builds the search predicate shared by ListPocs and its count, so
+// the two can never disagree about which rows the page covers.
+func pocListWhere(q string) (string, []any) {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return "", nil
+	}
+	return ` WHERE (title ILIKE $1 OR component ILIKE $1 OR cve ILIKE $1 OR template_id ILIKE $1)`,
+		[]any{"%" + q + "%"}
+}
+
+// ListPocs returns one page of the library, verified first, and the total number
+// of rows the same search matches. The old version hard-coded LIMIT 2000 with no
+// offset and no count, so a 14708-row library silently showed its first 2000 rows
+// and reported that as the whole library.
+func (s *PocStore) ListPocs(q string, limit, offset int) ([]PocSummary, int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	where, args := pocListWhere(q)
+	var total int
+	if err := s.db.QueryRow(`SELECT count(*) FROM pocs`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	pageArgs := append(append([]any{}, args...), limit, offset)
+	query := `SELECT ` + pocSummaryCols + ` FROM pocs` + where +
+		` ORDER BY verified DESC, updated_at DESC, id DESC LIMIT $` + strconv.Itoa(len(args)+1) +
+		` OFFSET $` + strconv.Itoa(len(args)+2)
+	rows, err := s.db.Query(query, pageArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []PocSummary{}
+	for rows.Next() {
+		p, err := scanPocSummary(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, *p)
+	}
+	return out, total, rows.Err()
+}
+
+// ListPocTemplates returns every stored template body, for a one-time re-parse
+// of rows an older importer filled with the wrong component / CVE.
+func (s *PocStore) ListPocTemplates() ([]PocTemplateRow, error) {
+	rows, err := s.db.Query(`SELECT id, template FROM pocs ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Poc
+	var out []PocTemplateRow
 	for rows.Next() {
-		p, err := scanPoc(rows)
-		if err != nil {
+		var r PocTemplateRow
+		if err := rows.Scan(&r.ID, &r.Template); err != nil {
 			return nil, err
 		}
-		out = append(out, *p)
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
+// SetPocTemplate rewrites one row's template body, for the one-time repair of
+// bodies the old importer corrupted.
+func (s *PocStore) SetPocTemplate(id int64, template string) error {
+	_, err := s.db.Exec(`UPDATE pocs SET template=$2, updated_at=now() WHERE id=$1`, id, template)
+	return err
+}
+
+// PocMatchLimit caps how many (target, poc) pairs one match response carries.
+// A single broad keyword such as "wordpress" hits thousands of templates for
+// every asset, so an uncapped result is millions of rows in one JSON body.
+const PocMatchLimit = 5000
+
 // MatchPocs returns candidate POCs whose component keywords hit the asset's
 // component string (case-insensitive substring, comma-separated keywords).
-func (s *PocStore) MatchPocs(in []PocTargetMatchInput) ([]PocMatch, error) {
-	pocs, err := s.ListPocs()
+//
+// It reads every row's keywords, not the first page of the library: matching
+// against ListPocs meant the candidate set was "the 2000 most recently updated
+// POCs", so a template that existed but ranked below them could never match.
+// total is the full number of pairs found before PocMatchLimit truncated out.
+func (s *PocStore) MatchPocs(in []PocTargetMatchInput) (out []PocMatch, total int, err error) {
+	if len(in) == 0 {
+		return []PocMatch{}, 0, nil
+	}
+	rows, err := s.db.Query(`SELECT ` + pocSummaryCols + ` FROM pocs WHERE component <> ''`)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if len(pocs) == 0 || len(in) == 0 {
-		return []PocMatch{}, nil
+	defer rows.Close()
+	var pocs []PocSummary
+	for rows.Next() {
+		p, err := scanPocSummary(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		pocs = append(pocs, *p)
 	}
-	var out []PocMatch
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(pocs) == 0 {
+		return []PocMatch{}, 0, nil
+	}
+	out = []PocMatch{}
 	for _, item := range in {
 		comp := strings.ToLower(item.Component)
 		if comp == "" {
@@ -135,16 +251,16 @@ func (s *PocStore) MatchPocs(in []PocTargetMatchInput) ([]PocMatch, error) {
 					continue
 				}
 				if strings.Contains(comp, kw) {
-					out = append(out, PocMatch{Target: item.Target, Poc: p, Reason: kw})
+					total++
+					if len(out) < PocMatchLimit {
+						out = append(out, PocMatch{Target: item.Target, Poc: p, Reason: kw})
+					}
 					break
 				}
 			}
 		}
 	}
-	if out == nil {
-		out = []PocMatch{}
-	}
-	return out, nil
+	return out, total, nil
 }
 
 // RecordPocVerifyResult stores the outcome of one verification run.
@@ -156,35 +272,18 @@ func (s *PocStore) RecordVerifyResult(id int64, target, result string, matched b
 	return err
 }
 
-// UpsertByTemplate upserts deduplicated by template id (used by subscription sync). Returns (added, updated).
-// Backed by the partial unique index on template_id (idx_pocs_template_id): O(logN) replaces the
-// old full-table LIKE scan (the old implementation scanned the whole table N times per sync — O(N²)
-// at 9387 templates). Unchanged content is not rewritten.
-func (s *PocStore) UpsertByTemplate(id, title, component, severity, template, source string) (added, updated int, err error) {
-	ct, err := s.db.Exec(`INSERT INTO pocs (title, component, cve, severity, template, source, template_id)
-VALUES ($1,$2,'',$3,$4,$5,$6)
-ON CONFLICT (template_id) WHERE template_id <> ''
-DO UPDATE SET title=EXCLUDED.title, severity=EXCLUDED.severity,
-  template=EXCLUDED.template, source=EXCLUDED.source, updated_at=now()
-  WHERE pocs.template <> EXCLUDED.template`,
-		title, component, severity, template, source, id)
-	if err != nil {
-		return 0, 0, err
-	}
-	n, _ := ct.RowsAffected()
-	if n == 1 {
-		return 1, 0, nil
-	}
-	return 0, 1, nil // conflict path (includes no-change rows filtered by WHERE; ±1 error is acceptable)
-}
-
 // PocUpsertRow is one row imported from a subscription.
 type PocUpsertRow struct {
-	TemplateID, Title, Component, Severity, Template, Source string
+	TemplateID, Title, Component, CVE, Severity, Template, Source string
 }
 
 // BulkUpsertTx puts a whole import round in one transaction (previously autocommit per row, the main reason 14k rows took minutes).
 // Any failure rolls the whole thing back — the import is an idempotent upsert, so retrying is harmless.
+//
+// The conflict branch rewrites component, cve and severity as well as the body.
+// It used to update only title/severity/template/source and insert cve=” every
+// time, so a row imported by an older parser kept its wrong component and an
+// empty CVE forever, no matter how often the source was synced.
 func (s *PocStore) BulkUpsertTx(rows []PocUpsertRow) (added, updated int, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -193,12 +292,13 @@ func (s *PocStore) BulkUpsertTx(rows []PocUpsertRow) (added, updated int, err er
 	defer tx.Rollback()
 	for _, r := range rows {
 		ct, err := tx.Exec(`INSERT INTO pocs (title, component, cve, severity, template, source, template_id)
-VALUES ($1,$2,'',$3,$4,$5,$6)
+VALUES ($1,$2,$3,$4,$5,$6,$7)
 ON CONFLICT (template_id) WHERE template_id <> ''
-DO UPDATE SET title=EXCLUDED.title, severity=EXCLUDED.severity,
-  template=EXCLUDED.template, source=EXCLUDED.source, updated_at=now()
-  WHERE pocs.template <> EXCLUDED.template`,
-			r.Title, r.Component, r.Severity, r.Template, r.Source, r.TemplateID)
+DO UPDATE SET title=EXCLUDED.title, component=EXCLUDED.component, cve=EXCLUDED.cve,
+  severity=EXCLUDED.severity, template=EXCLUDED.template, source=EXCLUDED.source, updated_at=now()
+  WHERE pocs.template <> EXCLUDED.template OR pocs.component <> EXCLUDED.component
+     OR pocs.cve <> EXCLUDED.cve OR pocs.severity <> EXCLUDED.severity`,
+			r.Title, r.Component, r.CVE, r.Severity, r.Template, r.Source, r.TemplateID)
 		if err != nil {
 			return 0, 0, err
 		}

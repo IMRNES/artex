@@ -2950,5 +2950,9 @@
   "decisions from egress.jsonl": "egress.jsonl içindeki kararlar",
   "The per-task audit file is not being written yet.": "Görev denetim dosyası henüz yazılmıyor.",
   "No decisions recorded yet.": "Henüz karar kaydedilmedi.",
-  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor."
+  "Older entries are not shown.": "Daha eski kayıtlar gösterilmiyor.",
+  "Search title, fingerprint, CVE or template id": "Başlık, parmak izi, CVE veya şablon kimliği ara",
+  "Showing {from}–{to} of {total}": "{total} kayıttan {from}–{to} gösteriliyor",
+  "Edit POC": "POC düzenle",
+  "Loading template…": "Şablon yükleniyor…"
 }
