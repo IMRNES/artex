@@ -349,7 +349,11 @@ func (s *Server) verifyPocInSandbox(ctx context.Context, tpl, target string) (ma
 	defer os.RemoveAll(taskDir)
 
 	tplName := "poc.yaml"
-	if err := os.WriteFile(filepath.Join(taskDir, tplName), []byte(tpl), 0o644); err != nil {
+	// 0664, like every other file in a task workspace: the runner runs as its own
+	// uid in the panel's group and rewrites the workspace after the command, so a
+	// file only the panel can write fails the pull with EACCES. The panel's umask
+	// is 002, and 0644 here ignored it and produced exactly that.
+	if err := os.WriteFile(filepath.Join(taskDir, tplName), []byte(tpl), 0o664); err != nil {
 		return false, "", fmt.Errorf("stage template: %w", err)
 	}
 
