@@ -34,7 +34,7 @@ func TestRenderNoiseProfileTable(t *testing.T) {
 		for _, want := range []string{
 			noiseProfileHeader + c.name,
 			fmt.Sprintf("- nmap: %s --max-rate %d --max-retries %s", c.timing, c.rps, c.retries),
-			fmt.Sprintf("- nuclei: -rate-limit %d -c %d", c.rps, c.conc),
+			"- nuclei: -rate-limit 2 -c 1 -bulk-size 1 -retries 0 -timeout 10",
 			fmt.Sprintf("- httpx: -rl %d -t %d", c.rps, c.conc),
 			fmt.Sprintf("- katana: -rl %d -c %d", c.rps, c.conc),
 			fmt.Sprintf("- ffuf: -rate %d -t %d", c.rps, c.conc),

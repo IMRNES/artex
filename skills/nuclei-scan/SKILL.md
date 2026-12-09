@@ -1,19 +1,21 @@
 ---
 name: nuclei-scan
-description: "Invoke this skill to run nuclei template scans on an authorized, in-scope target and turn the matches into evidence-backed facts: template detection of known CVEs, misconfigurations, exposures, default credentials and tech fingerprints, gated by program policy and severity, routed through the recording proxy, and ingested with ingest_scan_output (nuclei-jsonl) so the raw output never enters context. A nuclei match is a lead, not a finding until it is independently reproduced and bound to captured traffic."
+description: "Invoke this skill to run nuclei template scans on an authorized, in-scope target and turn the matches into evidence-backed facts: template detection of known CVEs, misconfigurations, exposures and tech fingerprints selected from observed technology evidence, gated by program policy and severity, routed through the recording proxy, and ingested with ingest_scan_output (nuclei-jsonl) so the raw output never enters context. A nuclei match is a lead, not a finding until it is independently reproduced and bound to captured traffic."
 ---
 
-# nuclei-scan: template detection under program-policy gates
+# nuclei-scan: technology-directed, low-impact template checks
 
 nuclei (projectdiscovery/nuclei, pinned **v3.11.1** at `/usr/local/bin/nuclei`) matches a
 target against a large library of YAML templates and emits one structured JSON object per
 match. The community templates are **baked into the image** at `/opt/nuclei-templates`
 (pinned, pointed to by `NUCLEI_TEMPLATES_DIR`); nuclei does **not** fetch them at runtime.
 
-Use nuclei for **breadth** over known issues — a wide sweep that says "these template
-signatures fired on this host". Keep the single-purpose tools (httpx, the HTTP custom tool,
-curl in Bash) when you need exact control over one request, and use `bbot-recon` for
-discovery. nuclei tells you *where to look*; it does not confirm a vulnerability.
+Use nuclei only for **targeted checks against the observed tech stack**. Reuse captured
+traffic, headers, page markers, asset facts and version evidence before choosing templates.
+Do not run the whole library, a severity-only baseline, or generic CVE/exposure tag sweeps.
+If the stack is unknown, use one read-only fingerprint request or a small, explicitly
+reviewed fingerprint template set first. No useful fingerprint means defer the CVE pass
+and record why; it does not justify scanning unrelated products.
 
 ---
 
@@ -22,15 +24,16 @@ discovery. nuclei tells you *where to look*; it does not confirm a vulnerability
 1. **Authorization & scope.** Only hosts inside the task's authorized scope go into a target
    list. One intent = one named pass against an in-scope host or an in-scope list you wrote.
    A match on an out-of-scope host is intel, never a finding and never auto-scoped.
-2. **Program policy first — nuclei is active and loud.** Read the program rules, then choose:
+2. **Program policy first — nuclei sends active requests.** Read the program rules, then choose:
    - **Scanner ban, "no automated scanning", or a rate limit you cannot honor** → **do not run
      nuclei.** Fall back to targeted single checks (httpx, HTTP custom tool, manual curl) or
      passive `bbot-recon` Mode P. Record the decision as a fact.
-   - **Active scanning allowed** → use the **safe profile** (below): medium severity and up,
-     dangerous tags excluded, OOB off, rate-limited.
-   - **Loud/invasive** (`-dast` fuzzing, the `dos` / `intrusive` / `fts` / `brute-force` tags,
-     `-headless`, OOB polling) → **explicit written permission only**, lowest rate, never on
-     production write/delete endpoints.
+   - **Active scanning allowed** → use the **targeted profile** (below): reviewed templates tied to
+     observed product/version evidence, dangerous tags excluded, OOB off, rate-limited.
+   - **No DoS or brute force in this workflow.** Never select denial-of-service,
+     credential guessing, password spraying, default-login, fuzzing/DAST, intrusive,
+     headless, code or raw-network templates. A permissive program policy does not
+     make these part of this skill.
 3. **Templates are baked and offline.** Pass **`-duc`** (disable update check) on every run.
    **Never** `-update-templates` / `-ut`: it clones github (blocked by the egress allowlist)
    and would move the pinned set. A template whose dependency nuclei cannot reach fails
@@ -44,10 +47,23 @@ discovery. nuclei tells you *where to look*; it does not confirm a vulnerability
    recording proxy (`:8788`) and the CA from the worker environment, so every request and
    response it sends is **traced and bindable as evidence**. Do **not** pass `-proxy` to
    bypass it, unset the proxy env, or strip the CA. Uncaptured traffic cannot back a finding.
-6. **Rate control.** Keep `-rl` (requests/second) within the program's limit; lower `-c`
-   (template concurrency) and `-bulk-size` on sensitive targets. Split a big template set into
-   smaller passes rather than one broad blast. Default `-rl` is 150 — too high for most
-   programs; set it explicitly.
+6. **Rate control and stop conditions.** Use **at most 2 requests/second**, `-c 1`,
+   `-bulk-size 1`, `-retries 0`, `-timeout 10`, and one host per pass. Use the lower of
+   this ceiling, the program limit and the active noise profile; a faster profile never
+   raises this ceiling. For limits below 1 request/second, use manually paced single
+   checks instead of rounding up. Never run concurrent passes/scanners against the
+   same host. On HTTP 429/503, rising latency, timeouts or instability, stop the pass,
+   record it as incomplete and back off; do not retry or increase concurrency.
+7. **Review selection before execution.** Record a host → observed product/version +
+   evidence → exact template IDs/paths mapping and the reason each template applies.
+   Use `-tl -duc` with the selection to list candidates offline, then read the selected
+   YAML: check request count, methods, payload loops, attack modes, workflows and
+   state changes. Exclusion tags alone are insufficient (templates can be mistagged).
+   Reject large payload loops, login attempts, destructive or unrelated checks. Use
+   explicit reviewed `-id` / `-t` selections for the actual pass, not a tag union:
+   `-tags jira,cve` matches either tag and can select CVEs for unrelated products.
+   Group versions only when evidence supports them; if the version is unknown, use
+   non-destructive detection checks without claiming a version-specific CVE applies.
 
 ---
 
@@ -58,33 +74,37 @@ Common tail for every run — a **relative** output path inside this intent's wo
 
 ```
 -jsonl -o nuclei-out/<pass>.jsonl -duc -ni -nc -stats
+-rl 2 -c 1 -bulk-size 1 -retries 0 -timeout 10
+-etags dos,ddos,intrusive,fts,fuzz,brute-force,bruteforce,default-login,headless,code,network,oast
 ```
 
-Targets: `-u https://host` (single) or `-l targets.txt` (an in-scope list you wrote). Name
-each pass after the intent (`baseline`, `fingerprint`, `jira-cves`). When the program requires
+Targets: `-u https://host` (one in-scope host). Create `nuclei-out` first. Name
+each pass after the intent (`fingerprint`, `jira-cves`). When the program requires
 identification, add `-H "User-Agent: <required>"` or the header it specifies.
 
 ### Recipes
 
-| # | Purpose | Command (append the common tail) | Gate |
-|---|---|---|---|
-| 0 | Sanity | `nuclei -version && nuclei -tl -duc \| wc -l` (templates load from the baked dir) | — |
-| 1 | **Safe baseline** (CVEs + misconfig + exposures, med+) | `nuclei -l targets.txt -severity critical,high,medium -etags dos,intrusive,fts,brute-force -rl 50` | active-safe |
-| 2 | Tech fingerprint (quiet) | `nuclei -u https://host -tags tech,favicon,waf -severity info,low -rl 30` | active-safe |
-| 3 | One technology after fingerprint (e.g. Jira) | `nuclei -u https://host -tags jira -severity critical,high,medium -rl 40` | active-safe |
-| 4 | Exposed panels / files / configs | `nuclei -u https://host -tags exposure,config,backup,files -severity high,medium -rl 40` | active-safe |
-| 5 | A specific template / CVE | `nuclei -u https://host -id CVE-2023-XXXXX` (or `-t http/cves/2023/CVE-2023-XXXXX.yaml`) | active-safe |
-| 6 | **DAST fuzzing** (loud) | `nuclei -u https://host -dast -tags sqli,xss -rl 20` | **permission only** |
+Append **all** common-tail flags above to every network run, including fingerprints and
+single-CVE checks. Lower the rate when policy requires it. Listing candidates is offline.
 
-Prefer narrowing by `-tags` / `-id` / `-severity` over running the whole library: a smaller
-pass is faster, quieter, and far easier to reproduce from.
+| Purpose | Selection | Requirement |
+|---|---|---|
+| Sanity (no scan) | `nuclei -version` and `nuclei -tl -duc` | availability only |
+| Candidate discovery (no scan) | `nuclei -tl -duc -tags jira` | Jira already observed; inspect candidates before execution |
+| Fingerprint | `nuclei -u https://host -t <reviewed-fingerprint.yaml>` | only if existing evidence is insufficient; read-only, small request count |
+| Known product/version | `nuclei -u https://host -id <reviewed-template-id> -severity critical,high,medium` | exact ID chosen from product/version evidence |
+| Exposure/config check | `nuclei -u https://host -t <reviewed-product-template.yaml>` | observed stack and endpoint justify this specific check |
+
+Placeholders must be replaced with actual reviewed IDs or baked template paths. A zero
+candidate count or a filtered-out template means no applicable check; do not remove
+exclusions, broaden tags or switch to the full library to obtain a result.
 
 ---
 
 ## Ingestion (`ingest_scan_output`, `nuclei-jsonl`)
 
 After each pass, **do not `cat` the jsonl into context.** Call `ingest_scan_output` with
-`format: "nuclei-jsonl"` and the **relative** `path` (e.g. `nuclei-out/baseline.jsonl`). It:
+`format: "nuclei-jsonl"` and the **relative** `path` (e.g. `nuclei-out/jira-cves.jsonl`). It:
 
 - writes **one `tool_output` fact per result** — template id, name, severity, matched-at, and
   any extracted values, kept as **quoted strings** in the fact detail; and
@@ -133,8 +153,8 @@ troubleshooting.
 
 - Never run nuclei when the program bans automated scanning or sets a rate limit you cannot
   honor — use single targeted checks instead, and record the decision.
-- Never `-dast`, `dos` / `intrusive` / `brute-force` tags, `-headless`, or OOB polling without
-  explicit written permission.
+- Never DoS, brute force, default-login, DAST/fuzzing, intrusive, headless, code or raw-network
+  checks in this workflow. Never broaden the template set to compensate for no matches.
 - Never bypass the recording proxy, unset its env, or disable the CA — uncaptured traffic
   cannot back a finding.
 - Never `-update-templates`; the pinned baked set at `/opt/nuclei-templates` is the source of
@@ -147,7 +167,9 @@ troubleshooting.
 
 ## Definition of done
 
-- [ ] Program policy checked; mode / severity / tags chosen accordingly (or nuclei skipped,
+- [ ] Host → technology/version evidence → reviewed template IDs/paths recorded; no broad sweep
+- [ ] Rate ≤2 requests/second (or stricter policy/profile), concurrency 1, retries 0; stop conditions checked
+- [ ] Program policy checked; templates chosen accordingly (or nuclei skipped,
       with the reason recorded as a fact)
 - [ ] Targets were in-scope; output written with `-jsonl -o` to a **relative** path
 - [ ] Each pass ingested via `ingest_scan_output` (`nuclei-jsonl`); the summary was recorded

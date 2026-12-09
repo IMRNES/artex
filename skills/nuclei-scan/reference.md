@@ -12,7 +12,7 @@ gates there govern everything below.
 | `-l`, `-list <file>` | target list, one per line | in-scope only |
 | `-t <path/dir>` | run specific template(s)/dir | under the baked dir |
 | `-id <template-id>` | run one template by id | e.g. `CVE-2023-XXXXX` |
-| `-tags <a,b>` | include only these tags | main breadth control |
+| `-tags <a,b>` | include only these tags | offline candidate discovery; not a product AND category filter |
 | `-etags`, `-exclude-tags <a,b>` | exclude tags | drop dangerous families |
 | `-s`, `-severity <levels>` | `info,low,medium,high,critical` | raise the floor |
 | `-es`, `-exclude-severity <levels>` | drop noisy severities | e.g. `-es info` |
@@ -29,43 +29,43 @@ gates there govern everything below.
 | `-tl`, `-template-list` | list templates (no scan) | sanity check |
 | `-validate` | validate templates, no scan | |
 
-### Never-by-default (permission only)
+### Not used in this workflow
 `-update-templates` / `-ut` (clones github, blocked, moves the pinned set) ·
 `-dast` (active fuzzing) · `-headless` (needs a browser, loud) ·
 `-iserver` / enabling interactsh · `-proxy` to **replace** the recording proxy.
 
-## B. The safe profile, spelled out
+## B. Targeted profile
 
-```
-nuclei -l targets.txt \
+After observing Jira and reviewing a specific matching template, replace the placeholder:
+
+```sh
+mkdir -p nuclei-out
+nuclei -u https://host -id <reviewed-jira-template-id> \
   -severity critical,high,medium \
-  -etags dos,intrusive,fts,brute-force \
-  -rl 50 -c 25 -bulk-size 25 \
+  -etags dos,ddos,intrusive,fts,fuzz,brute-force,bruteforce,default-login,headless,code,network,oast \
+  -rl 2 -c 1 -bulk-size 1 -retries 0 -timeout 10 \
   -duc -ni -nc -stats \
-  -jsonl -o nuclei-out/baseline.jsonl
+  -jsonl -o nuclei-out/jira-cves.jsonl
 ```
 
-- `-severity critical,high,medium` — skip the `info`/`low` noise unless you specifically want
-  fingerprints (then run a separate quiet pass).
-- `-etags dos,intrusive,fts,brute-force` — the families most likely to disrupt a target or
-  trip abuse controls (see C).
-- `-rl 50` — a conservative default; **lower** it to the program's stated limit.
-- `-duc -ni` — offline templates, no third-party OOB (see the SKILL hard gates).
+The ID is illustrative, not runnable until replaced. Review YAML request count, payloads,
+methods and applicability first; tags can be missing or incorrect. Exclusions and pacing
+apply to fingerprint and single-template passes too. Use one host per pass, lower rates
+when policy/profile is stricter, and never parallelize scanners against the same host.
+Stop on 429/503, latency growth, timeouts or instability and record partial coverage.
 
-## C. Dangerous tag / template families (exclude unless permitted)
+## C. Excluded families
 
-| Family (tag) | Why it is risky |
-|---|---|
-| `dos` | denial-of-service probes; can take the target down |
-| `intrusive` | state-changing or aggressive checks |
-| `fuzz` / `fts` / `-dast` | active fuzzing (SQLi/XSS/traversal mutation) — loud, can write data |
-| `brute-force` / `default-login` | credential guessing; trips lockouts and abuse alarms |
-| `network` | raw TCP templates; may bypass the HTTP proxy, so not captured as evidence |
-| `headless` | spins a browser; heavy and loud |
-| `oast` | needs interactsh — off here (leaks the host, blocked by the allowlist) |
+DoS/DDoS, intrusive, fuzz/fts/DAST, brute-force/bruteforce, default-login, headless,
+code, network and OAST checks are outside this workflow. Do not enable them to fill
+coverage gaps. In particular, default credentials still mean login attempts and can
+lock accounts. A severity threshold does not make a template non-destructive.
 
-Useful **safe** tags for scoping a pass: `cve`, `exposure`, `config`, `backup`, `files`,
-`misconfig`, `tech`, `favicon`, `panel`, `takeover`, `ssl`, `auth` (read-only checks).
+`-tags jira,cve` is an OR selection, not Jira-only CVEs. Use tags only to discover
+candidates offline (`-tl -duc`); execute explicit IDs/paths after reviewing relevance.
+Generic `cve`, `exposure`, `config`, `backup`, `files` or `auth` tags do not demonstrate
+that the target uses the affected product. Unknown stack/version means gather a small
+fingerprint first or defer the CVE pass, not run the whole library.
 
 ## D. Reading a nuclei JSONL record (what `ingest_scan_output` keeps)
 
