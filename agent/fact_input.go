@@ -125,6 +125,19 @@ func decodeRecordFactInput(in json.RawMessage) (recordFactInput, bool, error) {
 	}
 	_, batch := fields["facts"]
 	if batch {
+		// Some providers serialise the facts array as a JSON string instead of
+		// an array ("facts":"[{...}]"). Unwrap that shape and rebuild in so the
+		// contract checks and the final decode see the array itself.
+		if inner, ok, uerr := unwrapJSONArrayString(fields["facts"]); uerr != nil {
+			return out, true, uerr
+		} else if ok {
+			fields["facts"] = inner
+			rebuilt, merr := json.Marshal(fields)
+			if merr != nil {
+				return out, true, merr
+			}
+			in = rebuilt
+		}
 		var items []json.RawMessage
 		if err := json.Unmarshal(fields["facts"], &items); err != nil {
 			return out, true, fmt.Errorf("facts must be an array: %w", err)
@@ -150,6 +163,31 @@ func decodeRecordFactInput(in json.RawMessage) (recordFactInput, bool, error) {
 		return out, batch, err
 	}
 	return out, batch, nil
+}
+
+// unwrapJSONArrayString tolerates a double-encoded array: some providers emit
+// `"facts":"[{...}]"` (a JSON string holding the array) instead of a real
+// array. It returns the inner array bytes and ok=true when raw is a JSON string
+// whose decoded content is a JSON array, and ok=false for the normal array
+// shape (or any other value), so the caller's array validation still reports
+// the original error.
+func unwrapJSONArrayString(raw json.RawMessage) (json.RawMessage, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return nil, false, nil
+	}
+	var encoded string
+	if err := json.Unmarshal(trimmed, &encoded); err != nil {
+		return nil, false, nil
+	}
+	inner := bytes.TrimSpace([]byte(encoded))
+	if len(inner) == 0 || inner[0] != '[' {
+		return nil, false, nil
+	}
+	if !json.Valid(inner) {
+		return nil, true, fmt.Errorf("facts was sent as a JSON string but its content is not valid JSON: send {\"facts\":[...]} with the array itself")
+	}
+	return json.RawMessage(inner), true, nil
 }
 
 // checkBatchTopLevel enforces the contract at the top level of a facts[] call,

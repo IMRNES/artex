@@ -141,3 +141,74 @@ func TestSkillVisibilityOffIsNotResurrectedBySeed(t *testing.T) {
 		t.Fatalf("a deleted-then-seeded %s should be visible again, got %v", skill, names)
 	}
 }
+
+// TestBuiltinScanSkillsAreVisibleByDefault pins the seed that makes the bundled
+// scanners discoverable: nuclei-scan and bbot-recon reach the agents that run
+// them, and a skill does not leak to an agent that does not execute it. Rows are
+// deleted first so the insert-if-absent seed must actually create them, matching
+// a database upgrading from a release that never seeded these skills; every
+// agent's original visibility is restored afterwards.
+func TestBuiltinScanSkillsAreVisibleByDefault(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	agents, err := d.ListAgents()
+	if err != nil {
+		t.Fatalf("list agents: %v", err)
+	}
+	type agentState struct {
+		id    int64
+		names []string
+	}
+	states := make([]agentState, 0, len(agents))
+	for _, ag := range agents {
+		names, err := d.AgentSkillNames(ag.ID)
+		if err != nil {
+			t.Fatalf("read visibility for agent %d: %v", ag.ID, err)
+		}
+		states = append(states, agentState{id: ag.ID, names: names})
+	}
+	t.Cleanup(func() {
+		for _, st := range states {
+			if err := d.SetAgentSkillVisibility(st.id, st.names); err != nil {
+				t.Errorf("restore skill visibility for agent %d: %v", st.id, err)
+			}
+		}
+		d.Close()
+	})
+
+	for _, skill := range []string{"nuclei-scan", "bbot-recon"} {
+		if err := d.DeleteSkillVisibility(skill); err != nil {
+			t.Fatalf("clear %s rows: %v", skill, err)
+		}
+	}
+	if err := d.seedBuiltinSkillVisibility(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	for _, tc := range []struct {
+		skill, agent string
+		want         bool
+	}{
+		{"nuclei-scan", "worker", true},
+		{"nuclei-scan", "pentest", true},
+		{"nuclei-scan", "planner", true},
+		{"bbot-recon", "worker", true},
+		{"bbot-recon", "pentest", true},
+		{"nuclei-scan", "reporter", false},
+		{"bbot-recon", "planner", false},
+	} {
+		ag, err := d.GetAgentByKey(tc.agent)
+		if err != nil || ag == nil {
+			t.Fatalf("agent %q missing: %v", tc.agent, err)
+		}
+		names, err := d.AgentSkillNames(ag.ID)
+		if err != nil {
+			t.Fatalf("read visibility for %q: %v", tc.agent, err)
+		}
+		if got := slices.Contains(names, tc.skill); got != tc.want {
+			t.Errorf("%s visible to %s = %v, want %v", tc.skill, tc.agent, got, tc.want)
+		}
+	}
+}

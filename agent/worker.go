@@ -321,6 +321,16 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 After completing this intent, summarize in one sentence what you did and which facts you wrote back.
 `
 
+// workerScannerBlock is section [D]: code-owned guidance for the bundled
+// scanners. The binaries are baked into the worker image, but a worker that only
+// runs `command -v nuclei` has proved nothing — it never learns the safe pass,
+// the ingestion path, or that a match must be reproduced. Kept in code (like the
+// traffic and artifact blocks) so a DB prompt edit cannot drop it; the concrete
+// flags and gates stay in the nuclei-scan / bbot-recon skills.
+const workerScannerBlock = `
+
+**Known-issue scanning (nuclei-scan / bbot-recon)**: the worker image ships nuclei v3.11.1 with baked templates at /opt/nuclei-templates, plus httpx, subfinder, naabu, katana, ffuf, dalfox, sqlmap, arjun and bbot. ` + "`command -v nuclei`" + ` only proves a binary exists — it is not a scan and it is not a result. When the intent asks for template/CVE/misconfiguration/exposure checks, or for breadth recon that one-shot tools would chain by hand, load the matching Skill (nuclei-scan or bbot-recon) and follow it: baked templates with -duc, OOB off with -ni, the recording proxy kept on, the program's rate limit honored, and output written to a relative file and ingested with ingest_scan_output (nuclei-jsonl) instead of pasting raw output into context. A nuclei match is a lead, not a finding: reproduce it and bind captured traffic before report_finding. If the program forbids scanning, record that decision as a fact and fall back to targeted single checks.`
+
 // workerTrafficBlock is section [B]: the traffic-tool note, code-injected only when
 // traffic capture (recording) is on — i.e. the traffic_* tools actually exist.
 // Gated on recording, NOT on the egress proxy: a global proxy with capture off
@@ -464,7 +474,7 @@ func workerSystemParts(proxyAddr, caCert, dataDir, runDir, preset string) (stati
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	staticPart = body + untrustedContentTail(body) + workerTrafficBlock(caCert != "") + findingGateTail
+	staticPart = body + untrustedContentTail(body) + workerTrafficBlock(caCert != "") + workerScannerBlock + findingGateTail
 	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock() + PresetIdentityReminder(preset)
 	return staticPart, dynamicHead
 }

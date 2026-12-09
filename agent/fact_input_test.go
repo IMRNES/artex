@@ -163,6 +163,46 @@ func TestRecordFactStrictFields(t *testing.T) {
 	}
 }
 
+func TestRecordFactAcceptsStringEncodedFacts(t *testing.T) {
+	tools := NewToolSet(guardTaskStore(t), "worker")
+	encoded, err := json.Marshal(`[{"summary":"provider string-encoded fact","detail":"the array arrived as a JSON string"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := callGuardTool(t, tools.recordFact(), fmt.Sprintf(`{"facts":%s}`, encoded))
+	if out.IsError {
+		t.Fatalf("string-encoded facts refused: %s", out.Flatten())
+	}
+	if tools.Writes().Facts != 1 {
+		t.Fatalf("writes = %d, want 1", tools.Writes().Facts)
+	}
+
+	// Unwrapping must not bypass the contract: a top-level fact field beside the
+	// string-encoded facts is still refused by name.
+	bad := fmt.Sprintf(`{"facts":%s,"summary":"top-level copy"}`, encoded)
+	if out := callGuardTool(t, tools.recordFact(), bad); !out.IsError || !strings.Contains(out.Flatten(), "summary") {
+		t.Fatalf("top-level copy beside string facts accepted: %s", out.Flatten())
+	}
+
+	// A JSON string that does not hold an array stays an error.
+	broken, err := json.Marshal(`[{"summary":"broken"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{
+		`{"facts":"not an array"}`,
+		fmt.Sprintf(`{"facts":%s}`, broken),
+		`{"facts":"[]"}`,
+	} {
+		if out := callGuardTool(t, tools.recordFact(), input); !out.IsError {
+			t.Errorf("accepted %s: %s", input, out.Flatten())
+		}
+	}
+	if tools.Writes().Facts != 1 {
+		t.Fatalf("invalid string inputs wrote facts (writes = %d)", tools.Writes().Facts)
+	}
+}
+
 func TestRecordFactSchemaMatchesStrings(t *testing.T) {
 	props := factItemSchema()["properties"].(map[string]any)
 	summary := regexp.MustCompile(props["summary"].(map[string]any)["pattern"].(string))

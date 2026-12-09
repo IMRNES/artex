@@ -81,3 +81,30 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 		t.Fatalf("worker without proxy must NOT inject trafficTool: %q", noProxy)
 	}
 }
+
+// The scanner guidance is a code-owned block, like the traffic and artifact
+// tails: an edited DB body that says nothing about scanners still renders it,
+// and it must state that `command -v nuclei` is not a scan. Without this the
+// workers that found the binary only ever ran `which nuclei` and never a pass.
+func TestWorkerScannerGuidanceIsCodeOwned(t *testing.T) {
+	t.Cleanup(func() { SetPromptOverride(nil) })
+	SetPromptOverride(func(k string) (string, bool) { return "worker body {{.ProxyAddr}}", true })
+
+	for _, sys := range []string{
+		workerSystem("127.0.0.1:8788", "/ca.pem", "/data", "/data", ""),
+		workerSystem("", "", "/data", "/data", ""),
+	} {
+		for _, want := range []string{"nuclei-scan", "bbot-recon", "ingest_scan_output", "not a scan", "/opt/nuclei-templates"} {
+			if !strings.Contains(sys, want) {
+				t.Errorf("worker system prompt missing %q: %q", want, sys)
+			}
+		}
+	}
+
+	// The split (cache-prefix) layout carries it in the session-fixed static part.
+	staticPart, dynamicTail := workerSystemParts("", "", "/data", "/data", "")
+	onSys, _ := assembleWorkerSystem(staticPart, dynamicTail, DeferredInfo{}, true)
+	if len(onSys) != 2 || !strings.Contains(onSys[0], "nuclei-scan") {
+		t.Fatalf("split layout lost scanner guidance from the static prefix: %v", onSys)
+	}
+}

@@ -428,9 +428,18 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // for a per-task enable. scopesentry stays opt-in: its `mcps: ScopeSentry`
 // declaration only takes effect once it's made visible and that MCP is
 // enabled/configured (the shipped data source row is disabled by default).
+//
+// nuclei-scan and bbot-recon are on by default for the agents that run the
+// bundled scanners. The binaries are baked into the worker image, but without
+// the skill the workers only ever learned the binaries existed (a `which
+// nuclei`) and never the safe pass: baked templates, -duc/-ni, the recording
+// proxy, and ingest_scan_output instead of raw output in context. The planner
+// sees nuclei-scan too so it can propose bounded scan intents.
 var builtinSkillVisibility = map[string][]string{
 	"api-recon":               {"pentest", "worker"},
+	"bbot-recon":              {"pentest", "worker"},
 	"gomoufox-browser":        {"pentest", "worker", "planner"},
+	"nuclei-scan":             {"pentest", "worker", "planner"},
 	"third-party-code-review": {"pentest", "worker"},
 }
 
