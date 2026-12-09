@@ -195,9 +195,11 @@ worker has no default route and stock nmap ignores `ALL_PROXY`, so
 (net-unreach)`. The shim makes one SOCKS5 CONNECT through the task proxy per
 target and port, so the proxy's scope, never-list and audit log decide every
 connection. A port is `open` only when the proxy made the connection. Every
-other port is `inconclusive`, because the proxy refuses an out-of-scope or
-denylisted address, a closed port, a filtered port and an unreachable host
-alike; a scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
+other port is `inconclusive`, because the proxy answers the same refusal for a
+name it cannot resolve, a closed port, a filtered port and an unreachable host
+alike; the policy itself no longer refuses an address (full-auto mode, above),
+so an out-of-scope or denylisted address is dialled and reads `inconclusive` on
+the failed dial like any other. A scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
 -6 -p -oN -oX --open --reason -v -d -T --max-rate --max-retries
 --unprivileged` and single IP address or host name targets, refuses raw SYN,
 UDP, ICMP and other raw-packet modes, and is bounded to 1024 connections per
