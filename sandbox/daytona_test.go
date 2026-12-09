@@ -402,6 +402,32 @@ func TestDaytonaExecSplitsStreamsAndCreatesSandboxOnce(t *testing.T) {
 	}
 }
 
+// The toolbox hands the framed script to the shell on stdin, so a command that
+// reads stdin inherits the rest of the script and swallows it. nuclei reads stdin
+// as a target list when given no -u/-l, so a verify run consumed the `cat <out>`,
+// the stderr separator, the cleanup and the `exit`, then returned empty stdout
+// with exit 0 — the scan matched, the exec reported nothing. Pin the redirect.
+func TestDaytonaExecScriptFeedsDevNullOnStdin(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+
+	var script string
+	f.execFunc = func(_ *fakeSandbox, body map[string]any) (int, string) {
+		script, _ = body["command"].(string)
+		return 0, ""
+	}
+	if _, err := b.Exec(context.Background(), "task-stdin", ExecRequest{Argv: []string{"nuclei", "-u", "https://example.com"}, TimeoutMS: 5000}); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	first := strings.SplitN(script, "\n", 2)[0]
+	if !strings.Contains(first, "<"+os.DevNull) {
+		t.Fatalf("the wrapped command does not redirect stdin to %s: %q", os.DevNull, first)
+	}
+	if strings.Contains(script, "<&0") {
+		t.Fatalf("script still passes the shell's stdin: %q", script)
+	}
+}
+
 func TestDaytonaExecDropsPanelProxyAndCAEnv(t *testing.T) {
 	f, srv := newFakeDaytona(t)
 	b := newTestDaytona(t, f, srv)

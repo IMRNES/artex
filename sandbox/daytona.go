@@ -659,8 +659,16 @@ func (b *DaytonaBackend) execCommand(ctx context.Context, dt *daytonaTask, req E
 	// The wrapper's exit status is captured before anything else runs, and the
 	// files are removed after they are read. Nothing here interpolates agent
 	// input: argv is quoted by shellJoin, and the paths are built from the nonce.
+	//
+	// stdin is /dev/null, not the script. The toolbox feeds this script to the
+	// shell on stdin, so any command that reads stdin inherits the rest of the
+	// script and swallows it: nuclei reads stdin as a target list unless it is
+	// given -u/-l, so a run consumed "cat <out>", "printf <nonce>STDERR", the
+	// cleanup and the exit, and the exec returned empty stdout with exit 0 while
+	// the scan itself matched. Docker and Kubernetes attach no stdin to an exec,
+	// so this is parity with them, not a new restriction.
 	script := strings.Join([]string{
-		shellJoin(argv) + " >" + out + " 2>" + errFile,
+		shellJoin(argv) + " <" + os.DevNull + " >" + out + " 2>" + errFile,
 		"__artex_code=$?",
 		"cat " + out,
 		"printf '\\n" + nonce + "STDERR\\n'",
