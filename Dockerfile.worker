@@ -389,6 +389,37 @@ RUN set -eux; \
       'exec /opt/semgrep/bin/semgrep --config=/opt/semgrep-rules --metrics=off --disable-version-check "$@"' \
       > /usr/local/bin/semgrep; \
     chmod 0755 /usr/local/bin/semgrep
+# nuclei reads its HTTP proxy from -proxy or its config file, never from
+# HTTP_PROXY/HTTPS_PROXY/ALL_PROXY: measured in this image, a run with all three
+# set to a live proxy still went direct and timed out, while the same run with
+# -proxy matched. The runner exports those variables for every other tool, so
+# without this wrapper nuclei alone would bypass the task's egress proxy and its
+# allowlist — and under the deny-by-default proxy that means every scan silently
+# fails to connect instead of being routed. Translate the environment into the
+# flag nuclei actually honours; an explicit -proxy/-p from the caller wins, and a
+# proxy-less environment adds nothing. The binary itself moves aside because the
+# wrapper has to keep the name `nuclei` on PATH.
+RUN set -eux; \
+    mv /usr/local/bin/nuclei /usr/local/bin/nuclei.real; \
+    printf '%s\n' '#!/bin/sh' \
+      '# Route nuclei through the task egress proxy; see Dockerfile.worker.' \
+      'set -e' \
+      'for a in "$@"; do' \
+      '  case "$a" in -proxy|-p|-proxy=*|-p=*) exec /usr/local/bin/nuclei.real "$@" ;; esac' \
+      'done' \
+      'proxy="${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-${ALL_PROXY:-${all_proxy:-}}}}}}"' \
+      'if [ -n "$proxy" ]; then' \
+      '  exec /usr/local/bin/nuclei.real -proxy "$proxy" "$@"' \
+      'fi' \
+      'exec /usr/local/bin/nuclei.real "$@"' \
+      > /usr/local/bin/nuclei; \
+    chmod 0755 /usr/local/bin/nuclei; \
+    head -1 /usr/local/bin/nuclei | grep -qx '#!/bin/sh'; \
+    test -x /usr/local/bin/nuclei.real; \
+    nuclei -version >/dev/null; \
+    templates="$(nuclei -tl -silent -duc | wc -l)"; \
+    echo "nuclei templates visible through the wrapper: $templates"; \
+    test "$templates" -gt 10000
 RUN set -eux; \
     nuclei -version >/dev/null; httpx -version; subfinder -version; katana -version; \
     naabu -version; dnsx -version; tlsx -version; gau --version >/dev/null; \

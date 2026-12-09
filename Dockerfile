@@ -253,6 +253,29 @@ ENV NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
     DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true \
     WORDLISTS_DIR=/opt/wordlists \
     FFUF_WORDLISTS_DIR=/opt/wordlists
+# nuclei reads its HTTP proxy from -proxy or its config file, never from
+# HTTP_PROXY/HTTPS_PROXY/ALL_PROXY (measured: with all three set to a live proxy
+# the scan still went direct and timed out; the same run with -proxy matched).
+# The panel exports those variables for every other tool and its own scans run
+# under the same allowlist, so without this wrapper nuclei alone would bypass the
+# egress proxy. Translate the environment into the flag nuclei honours; an
+# explicit -proxy/-p from the caller wins and a proxy-less environment adds
+# nothing. The real binary moves aside because the wrapper keeps the name on PATH.
+RUN set -eux; \
+    mv /usr/local/bin/nuclei /usr/local/bin/nuclei.real; \
+    printf '%s\n' '#!/bin/sh' \
+      '# Route nuclei through the egress proxy; see Dockerfile.' \
+      'set -e' \
+      'for a in "$@"; do' \
+      '  case "$a" in -proxy|-p|-proxy=*|-p=*) exec /usr/local/bin/nuclei.real "$@" ;; esac' \
+      'done' \
+      'proxy="${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-${ALL_PROXY:-${all_proxy:-}}}}}}"' \
+      'if [ -n "$proxy" ]; then' \
+      '  exec /usr/local/bin/nuclei.real -proxy "$proxy" "$@"' \
+      'fi' \
+      'exec /usr/local/bin/nuclei.real "$@"' \
+      > /usr/local/bin/nuclei; \
+    chmod 0755 /usr/local/bin/nuclei
 # -duc is what keeps this a check rather than an update: `nuclei -tl` runs the
 # automatic nuclei/templates update check first, so it could replace the pinned set
 # with the latest release inside the layer we are about to inspect.
