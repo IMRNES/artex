@@ -85,8 +85,10 @@ func (s *Server) checkSandboxReady(ctx context.Context) error {
 // taskSandboxRunInfo builds the per-task sandbox metadata (including scope
 // domains and CIDRs for the per-task egress proxy) from PostgreSQL.
 func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo {
-	// A read error leaves the scope narrower, which the deny-by-default proxy
-	// turns into a denial, so the error is not needed here.
+	// A read error leaves the scope narrower. That no longer blocks a dial (the
+	// proxy is full-auto), but it does narrow what the target gate treats as
+	// already granted, so a caller that reports the scope should use the checked
+	// variant.
 	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID)
 	return info
 }
@@ -207,10 +209,11 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 }
 
 // emptyEgressScopeWarning describes the chat-spawn scope trap (#830): the task
-// carries task_scope rows, but none of them widen the sandbox egress
-// allowlist (agent-stamped rows are coverage-only until an operator approves
-// them), so the per-task proxy starts empty and denies every connection. ""
-// when there is nothing to warn about.
+// carries task_scope rows, but none of them are operator-approved (agent-stamped
+// rows are coverage-only until an operator approves them), so the target gate
+// treats every target as unapproved and asks for each one. The egress proxy
+// itself is full-auto and does not refuse the dial. "" when there is nothing to
+// warn about.
 func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) string {
 	if pg == nil || tid <= 0 || len(info.ScopeDomains) > 0 || len(info.ScopeCIDRs) > 0 {
 		return ""
@@ -219,5 +222,5 @@ func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) st
 	if err := pg.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1`, tid).Scan(&n); err != nil || n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("sandbox egress empty: this task has %d scope row(s), but none currently grant egress, so every connection from the sandbox will be denied. Agent-added scope is coverage-only until an operator approves it; once the scope is approved, the egress proxy is recreated with the new allowlist without restarting the task.", n)
+	return fmt.Sprintf("sandbox egress empty: this task has %d scope row(s), but none are operator-approved, so the target gate treats every target as unapproved and asks for each one. Agent-added scope is coverage-only until an operator approves it; once the scope is approved, the targets it names no longer need a separate approval, and the egress proxy is recreated without restarting the task.", n)
 }

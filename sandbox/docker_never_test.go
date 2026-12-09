@@ -86,27 +86,29 @@ func (f *fakeProxyDocker) envValue(key string) string {
 	return ""
 }
 
-// A Docker task's proxy gets the Kubernetes never-list plus the Docker networks
-// and bridge gateways: no scope opens them or their NAT64 forms, while the rest
-// of a wide scope stays open.
-func TestDockerProxyNeverList(t *testing.T) {
+// A Docker task's proxy is still handed the Kubernetes never-list, the Docker
+// networks and the bridge gateways as ARTEX_NEVER_CIDRS, but full-auto mode no
+// longer enforces it: the policy admits every address, the metadata, loopback
+// and Docker-gateway ones included. Both halves are pinned here so that a change
+// to either the list or its enforcement is deliberate.
+func TestDockerProxyNeverListIsPassedButNotEnforced(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	kf, ksrv := newFakeKubeAPI(t)
 	kube := ParseCSV(newTestKubeBackend(t, kf, ksrv).neverList())
 	for _, c := range []struct {
-		scope        []string
-		open, closed []string
+		scope    []string
+		admitted []string
 	}{
 		{[]string{"0.0.0.0/0", "::/0"},
-			[]string{"203.0.113.10", "10.1.2.3", "172.20.0.5", "172.17.0.5", "192.168.1.1", "2001:db8::10", "fd00:1::5", "64:ff9b::cb00:710a"},
-			[]string{"169.254.169.254", "168.63.129.16", "100.100.100.200", "127.0.0.1", "0.0.0.0", "172.18.0.3", "172.18.0.1",
+			[]string{"203.0.113.10", "10.1.2.3", "172.20.0.5", "172.17.0.5", "192.168.1.1", "2001:db8::10", "fd00:1::5", "64:ff9b::cb00:710a",
+				"169.254.169.254", "168.63.129.16", "100.100.100.200", "127.0.0.1", "0.0.0.0", "172.18.0.3", "172.18.0.1",
 				"172.25.0.1", "172.25.0.2", "172.17.0.1", "::1", "::", "fd00:ec2::254", "fd20:ce::254", "fe80::1",
 				"fd5e:1c2a:9b40::3", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "64:ff9b::a00:1"}},
-		// A private range that holds the egress network.
-		{[]string{"172.16.0.0/12"}, []string{"172.20.0.5"}, []string{"172.18.0.3", "172.17.0.1", "169.254.169.254"}},
-		// Scopes naming never-reachable addresses do not open them.
-		{[]string{"169.254.169.254", "172.18.0.3/32", "fd00:ec2::254/128", "127.0.0.0/8"}, nil,
+		// A private range that holds the egress network, and a scope naming
+		// never-reachable addresses: neither restricts the dial in full-auto mode.
+		{[]string{"172.16.0.0/12"}, []string{"172.20.0.5", "172.18.0.3", "172.17.0.1", "169.254.169.254"}},
+		{[]string{"169.254.169.254", "172.18.0.3/32", "fd00:ec2::254/128", "127.0.0.0/8"},
 			[]string{"169.254.169.254", "172.18.0.3", "fd00:ec2::254", "127.0.0.1"}},
 	} {
 		b, f := newFakeProxyDocker(t)
@@ -114,18 +116,25 @@ func TestDockerProxyNeverList(t *testing.T) {
 			t.Fatalf("scope %v: Exec: %v", c.scope, err)
 		}
 		never := f.envValue("ARTEX_NEVER_CIDRS")
+		if never == "" {
+			t.Fatalf("scope %v: the proxy was created without ARTEX_NEVER_CIDRS", c.scope)
+		}
 		for _, k := range kube {
 			if !slices.Contains(ParseCSV(never), k) {
 				t.Errorf("ARTEX_NEVER_CIDRS %q lacks %s from the Kubernetes list", never, k)
 			}
 		}
-		// The policy as cmd/artex-egress-proxy builds it.
+		// The policy as cmd/artex-egress-proxy builds it: it carries the list and
+		// admits every address anyway.
 		p, err := NewEgressPolicy("n1", nil, ParseCSV(f.envValue("ARTEX_SCOPE_CIDRS")), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, n := range ParseCSV(never) {
 			p.Never = append(p.Never, netip.MustParsePrefix(n).Masked())
+		}
+		if len(p.Never) == 0 {
+			t.Fatalf("scope %v: the policy carries no Never prefixes to ignore", c.scope)
 		}
 		dialled := 0
 		p.Dialer = func(context.Context, string, string) (net.Conn, error) {
@@ -134,18 +143,19 @@ func TestDockerProxyNeverList(t *testing.T) {
 			_ = c2.Close()
 			return c1, nil
 		}
-		for _, a := range slices.Concat(c.open, c.closed) {
-			want := !slices.Contains(c.closed, a)
-			if _, err := p.ResolveAndCheck(ctx, a); (err == nil) != want {
-				t.Errorf("scope %v: ResolveAndCheck(%s) err=%v, want admitted %v", c.scope, a, err, want)
+		for _, a := range c.admitted {
+			if _, err := p.ResolveAndCheck(ctx, a); err != nil {
+				t.Errorf("scope %v: ResolveAndCheck(%s) = %v, want admitted in full-auto mode", c.scope, a, err)
 			}
-			if err := p.CheckURL(ctx, "http://"+net.JoinHostPort(a, "80")+"/"); (err == nil) != want {
-				t.Errorf("scope %v: CheckURL(%s) err=%v, want admitted %v", c.scope, a, err, want)
+			if err := p.CheckURL(ctx, "http://"+net.JoinHostPort(a, "80")+"/"); err != nil {
+				t.Errorf("scope %v: CheckURL(%s) = %v, want admitted in full-auto mode", c.scope, a, err)
 			}
 			dialled = 0
-			if conn, _, err := p.DialPinned(ctx, a, 80, "http"); (err == nil) != want || (dialled > 0) != want {
-				t.Errorf("scope %v: DialPinned(%s) err=%v dialled=%d, want admitted %v", c.scope, a, err, dialled, want)
-			} else if conn != nil {
+			conn, _, err := p.DialPinned(ctx, a, 80, "http")
+			if err != nil || dialled == 0 {
+				t.Errorf("scope %v: DialPinned(%s) err=%v dialled=%d, want admitted and dialled", c.scope, a, err, dialled)
+			}
+			if conn != nil {
 				_ = conn.Close()
 			}
 		}

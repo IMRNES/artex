@@ -99,7 +99,8 @@ browser dan capture yang sudah ada; WPScan butuh token API komersial).
 **Status: selesai untuk secret scanning, SBOM/package risk, dan static analysis,
 dijalankan di dalam worker, bukan sidecar terpisah.** Worker sudah merupakan
 sandbox yang diminta paragraf ini: rootfs read-only, uid 10001, `--cap-drop ALL`,
-`no-new-privileges`, dan proxy egress per task dengan allowlist. Menambah
+`no-new-privileges`, dan proxy egress per task (mode full-auto: proxy meneruskan
+setiap target, tanpa allowlist yang menolak). Menambah
 container lain hanya menggandakan batas yang sudah ada, sementara repo yang
 dinilai memang berada di dalam worker. Yang belum dipasang: GVM/OpenVAS (butuh
 feed NVT dan resource besar), GuardDog, dan keluarga AI/LLM security (garak,

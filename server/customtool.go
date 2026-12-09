@@ -743,9 +743,10 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 			return actool.Errorf("sandbox http tool blocked: " + err.Error()), nil
 		}
 		// With the gate on, the tool's own proxy is a target too (below). It
-		// must be in the egress scope first, so a proxy the sandbox would refuse
-		// at the dial opens no approval request. CheckURL reads the host and
-		// accepts web schemes only, so a socks5 proxy is checked as http.
+		// must clear the target gate first, so a proxy that is itself
+		// unapproved opens no approval request for the target behind it.
+		// CheckURL validates the scheme only (full-auto policy), so a socks5
+		// proxy is checked as http.
 		if proxy := s.toolOwnProxy(spec); proxy != "" && intercept.GateOn(ctx) {
 			if u, err := url.Parse(gateProxyURL(proxy)); err == nil && u.Host != "" {
 				if err := sbPolicy.CheckURL(ctx, "http://"+u.Host+"/"); err != nil {
@@ -956,9 +957,11 @@ func assessmentRedirectCheck(check func(*http.Request, []*http.Request) error) f
 }
 
 // sandboxRedirectCheck refuses a redirect hop to a URL the task's egress policy
-// does not allow, before check runs: the call fails instead of following it.
-// The policy is resolved on every hop, so an approval or a revocation that lands
-// while the call is in flight applies to the redirect it governs.
+// rejects, before check runs: the call fails instead of following it. In
+// full-auto mode that policy rejects nothing by host or address (it validates
+// the scheme only), so what a hop can still trip is the scheme gate.
+// The policy is resolved on every hop, so a revocation that lands while the call
+// is in flight applies to the redirect it governs.
 func sandboxRedirectCheck(policy func(context.Context) *sandbox.EgressPolicy, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		pol := policy(req.Context())

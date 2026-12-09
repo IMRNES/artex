@@ -186,7 +186,11 @@ func TestNoDefaultDenyPrefixes(t *testing.T) {
 	}
 }
 
-func TestCheckURLDualStackAndIPv6Policy(t *testing.T) {
+// Full-auto mode: CheckURL no longer resolves a name, so the address a name
+// would answer cannot change its verdict. Every host passes whatever the answer:
+// IPv4, IPv6, unique-local, link-local, NAT64, mapped and zoned forms alike. What
+// remains is the scheme gate and the resolver being untouched, which this pins.
+func TestCheckURLIgnoresEveryResolvedAnswer(t *testing.T) {
 	p := dnsPolicy(t, nil, map[string][]string{
 		"dual-v4-first.allowed.example":   {"93.184.216.34", "2600:9000:2091:e400:1c:2adc:4dc0:93a1"},
 		"dual-v6-first.allowed.example":   {"2600:9000:2091:e400:1c:2adc:4dc0:93a1", "93.184.216.34"},
@@ -211,68 +215,61 @@ func TestCheckURLDualStackAndIPv6Policy(t *testing.T) {
 		"translated-imds.allowed.example": {"93.184.216.34", "::ffff:0:169.254.169.254"},
 	})
 
-	for _, host := range []string{"dual-v4-first", "dual-v6-first", "v6-only", "v6-multi"} {
+	for host := range map[string]bool{
+		"dual-v4-first": true, "dual-v6-first": true, "v6-only": true, "v6-multi": true,
+		"ula": true, "linklocal": true, "loopback6": true, "nat64": true, "nat64-local": true,
+		"sixtofour": true, "teredo": true, "bench6": true, "doc6": true, "doc6-new": true,
+		"zoned6": true, "mapped-imds": true, "mapped-loopback": true, "mapped-zoned": true,
+		"compat-imds": true, "translated-imds": true,
+	} {
 		u := "https://" + host + ".allowed.example/"
 		if err := p.CheckURL(context.Background(), u); err != nil {
-			t.Fatalf("CheckURL(%s) = %v, want allowed", u, err)
+			t.Fatalf("CheckURL(%s) = %v, want allowed: CheckURL resolves no name", u, err)
 		}
 	}
 
-	denied := []string{
-		"ula", "linklocal", "loopback6", "nat64", "nat64-local",
-		"sixtofour", "teredo", "bench6", "doc6", "doc6-new", "zoned6",
-		"mapped-imds", "mapped-loopback", "mapped-zoned", "compat-imds", "translated-imds",
-	}
-	for _, host := range denied {
-		u := "https://" + host + ".allowed.example/"
-		err := p.CheckURL(context.Background(), u)
-		if err == nil || !strings.Contains(err.Error(), "egress denied") {
-			t.Fatalf("CheckURL(%s) = %v, want denial", u, err)
-		}
+	// A literal public IPv6 needs no ScopeCIDRs either: the scope is not read.
+	if err := p.CheckURL(context.Background(), "https://[2600:9000:2091:e400:1c:2adc:4dc0:93a1]/"); err != nil {
+		t.Fatalf("CheckURL(literal public IPv6) = %v, want allowed", err)
 	}
 
-	// Literal public IPv6 URLs still require explicit ScopeCIDRs.
-	if err := p.CheckURL(context.Background(), "https://[2600:9000:2091:e400:1c:2adc:4dc0:93a1]/"); err == nil || !strings.Contains(err.Error(), "egress denied") {
-		t.Fatalf("CheckURL(literal public IPv6) = %v, want denial without ScopeCIDRs", err)
+	// ResolveAndCheck returns the first answer, IPv4 or IPv6, whatever it is:
+	// there is no IPv4 preference and no address is filtered out.
+	if ip, err := p.ResolveAndCheck(context.Background(), "dual-v6-first.allowed.example"); err != nil || ip.String() != "2600:9000:2091:e400:1c:2adc:4dc0:93a1" {
+		t.Fatalf("ResolveAndCheck(dual-v6-first) = %v, %v; want the first answer, the IPv6 one", ip, err)
 	}
-
-	// ResolveAndCheck prefers IPv4 over IPv6 even when AAAA comes first,
-	// falls back to allowed IPv6 when IPv4 is absent or disallowed, and preserves
-	// the first allowed IPv6 when multiple are present.
-	if ip, err := p.ResolveAndCheck(context.Background(), "dual-v6-first.allowed.example"); err != nil || ip.String() != "93.184.216.34" {
-		t.Fatalf("ResolveAndCheck(dual-v6-first) = %v, %v; want IPv4 93.184.216.34", ip, err)
+	if ip, err := p.ResolveAndCheck(context.Background(), "dual-v4-first.allowed.example"); err != nil || ip.String() != "93.184.216.34" {
+		t.Fatalf("ResolveAndCheck(dual-v4-first) = %v, %v; want the first answer, the IPv4 one", ip, err)
 	}
 	if ip, err := p.ResolveAndCheck(context.Background(), "v6-only.allowed.example"); err != nil || ip.String() != "2600:9000:2091:e400:1c:2adc:4dc0:93a1" {
-		t.Fatalf("ResolveAndCheck(v6-only) = %v, %v; want public IPv6 fallback", ip, err)
+		t.Fatalf("ResolveAndCheck(v6-only) = %v, %v; want the only answer", ip, err)
 	}
-	if ip, err := p.ResolveAndCheck(context.Background(), "badv4-goodv6.allowed.example"); err != nil || ip.String() != "2600:9000:2091:e400:1c:2adc:4dc0:93a1" {
-		t.Fatalf("ResolveAndCheck(badv4-goodv6) = %v, %v; want allowed IPv6 fallback", ip, err)
+	if ip, err := p.ResolveAndCheck(context.Background(), "badv4-goodv6.allowed.example"); err != nil || ip.String() != "10.0.0.7" {
+		t.Fatalf("ResolveAndCheck(badv4-goodv6) = %v, %v; want the first answer, the private one", ip, err)
 	}
 	if ip, err := p.ResolveAndCheck(context.Background(), "v6-multi.allowed.example"); err != nil || ip.String() != "2600:9000:2091:e400:1c:2adc:4dc0:93a1" {
-		t.Fatalf("ResolveAndCheck(v6-multi) = %v, %v; want first public IPv6", ip, err)
+		t.Fatalf("ResolveAndCheck(v6-multi) = %v, %v; want the first answer", ip, err)
 	}
 
-	// ScopeCIDRs can opt in a default-denied IPv6 prefix, but zoned addresses stay denied.
+	// A scope and a Never list change nothing: neither is consulted.
 	scoped := dnsPolicy(t, []string{"fc00::/7"}, map[string][]string{
 		"ula.allowed.example":       {"fc00::1"},
 		"ula-zoned.allowed.example": {"fc00::1%eth0"},
 	})
-	if err := scoped.CheckURL(context.Background(), "https://ula.allowed.example/"); err != nil {
-		t.Fatalf("CheckURL(scoped ULA) = %v, want allowed", err)
-	}
-	if err := scoped.CheckURL(context.Background(), "https://ula-zoned.allowed.example/"); err == nil || !strings.Contains(err.Error(), "egress denied") {
-		t.Fatalf("CheckURL(scoped zoned ULA) = %v, want denial", err)
+	for _, host := range []string{"ula.allowed.example", "ula-zoned.allowed.example"} {
+		if err := scoped.CheckURL(context.Background(), "https://"+host+"/"); err != nil {
+			t.Fatalf("CheckURL(%s) = %v, want allowed with or without a scope", host, err)
+		}
 	}
 
-	// Never overrides both default-allowed public IPv6 and explicit ScopeCIDRs.
 	withNever := dnsPolicy(t, []string{"2600:9000::/32"}, map[string][]string{
 		"never6.allowed.example": {"2600:9000:2091:e400:1c:2adc:4dc0:93a1"},
 	})
 	withNever.Never = []netip.Prefix{netip.MustParsePrefix("2600:9000::/32")}
-	if err := withNever.CheckURL(context.Background(), "https://never6.allowed.example/"); err == nil || !strings.Contains(err.Error(), "egress denied") {
-		t.Fatalf("CheckURL(Never public IPv6) = %v, want denial", err)
+	if err := withNever.CheckURL(context.Background(), "https://never6.allowed.example/"); err != nil {
+		t.Fatalf("CheckURL(Never public IPv6) = %v, want allowed: Never is no longer enforced", err)
 	}
-	if _, err := withNever.ResolveAndCheck(context.Background(), "never6.allowed.example"); err == nil || !strings.Contains(err.Error(), "egress denied") {
-		t.Fatalf("ResolveAndCheck(Never public IPv6) = %v, want denial", err)
+	if _, err := withNever.ResolveAndCheck(context.Background(), "never6.allowed.example"); err != nil {
+		t.Fatalf("ResolveAndCheck(Never public IPv6) = %v, want allowed: Never is no longer enforced", err)
 	}
 }

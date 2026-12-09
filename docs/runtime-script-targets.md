@@ -20,8 +20,10 @@ custom tool to HTTP cannot leave its generic preflight exempt.
 
 Block and task allow rules are reread before each skipped scan. Any enabled
 rule restores the existing scan for that task, including URL and fuzzy-IP
-blocks. Task allow rules can grant proxy egress but cannot satisfy the target
-gate's human pin or remove its audit trail. Unreadable policy refuses execution.
+blocks. Task allow rules cannot satisfy the target gate's human pin or remove
+its audit trail. (The per-task egress proxy runs full-auto and no longer needs a
+task allow rule to dial, so these rules are read for the gate, not for the
+socket.) Unreadable policy refuses execution.
 The conservative block fallback remains necessary until matching runtime deny
 coverage is available; URL/path rules cannot simply be handed to an opaque
 CONNECT proxy. No deny transport, matcher, or proxy protocol is added here.

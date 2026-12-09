@@ -22,21 +22,27 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw`, and
    attached **only** to the per-task `internal: true` network `artex-task-<id>`.
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
-   `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
-   allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata
-   endpoints `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`,
-   and non-public/special-use IPv6 outside global unicast `2000::/3` unless explicitly in `ARTEX_SCOPE_CIDRS`) on both HTTP/HTTPS CONNECT
-   (`:3128`) and SOCKS5 (`:1080`) with DNS pinning (no rebinding window).
-   No scope opens loopback, the unspecified addresses, link-local
-   (`169.254.0.0/16`, `fe80::/10`), `168.63.129.16`, `100.100.100.200`,
-   `fd00:ec2::254`, `fd20:ce::254`, the subnets of `egress-net` (every task's
-   proxy is on it) and of the task network, the gateway of every bridge network
-   (an address of the Docker host), or the NAT64 forms of the denied IPv4
-   ranges: the runner reads the networks when it creates the proxy and passes
-   the list as `ARTEX_NEVER_CIDRS`. The host's other addresses (LAN, public)
-   stay reachable when a scope covers them.
-   `ARTEX_TASK_DNS` can pin the proxy's resolver; the worker never resolves
-   names. Logs one JSON line per connection to `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
+   `artex-task-<id>` and `egress-net`. **Full-auto mode: the proxy dials every
+   target it is asked for.** It no longer enforces the task's domain suffix and
+   CIDR allowlists, and no longer blocks RFC1918, loopback, link-local or the
+   metadata endpoints (`169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`,
+   `100.100.100.200`) on either HTTP/HTTPS CONNECT (`:3128`) or SOCKS5
+   (`:1080`). It still resolves the name once and dials only the address it
+   resolved, so there is no rebinding window, and it still logs one JSON line per
+   connection. `ARTEX_SCOPE_DOMAINS`, `ARTEX_SCOPE_CIDRS` and
+   `ARTEX_NEVER_CIDRS` are still passed in — the runner still computes them and
+   the Kubernetes and Docker NetworkPolicies still use them — but
+   `sandbox.EgressPolicy` does not read them.
+   **What still limits a task is the container, not the proxy:** under Docker the
+   worker is attached only to the internal `artex-task-<id>` network, so it has
+   no route of its own and every connection it makes goes through the proxy
+   above — which, in this mode, dials everything. Under Kubernetes the worker's
+   NetworkPolicy still admits only its proxy. Daytona has no per-task proxy at
+   all (see the backends section below): its `networkAllowList` /
+   `domainAllowList` are the only limit, and a task with an empty scope sets
+   `networkBlockAll` unless `ARTEX_DAYTONA_ALLOW_OPEN_EMPTY_SCOPE=1`.
+   `ARTEX_TASK_DNS` can pin the proxy's resolver. Logs one JSON line per
+   connection to `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
 
 ## Running with the sandbox
 
@@ -129,10 +135,12 @@ is stronger than a bare `systemd` unit running commands as the panel user.
 exist here. Scope enforcement becomes Daytona's own `networkAllowList` /
 `domainAllowList`, which are coarse: no MITM CA, no JSONL audit of every request,
 and no traffic fed into the panel's traffic view. A task with an empty scope sets
-`networkBlockAll: true` (deny-by-default egress matching Docker and Kubernetes,
-while still allowing local commands); set `ARTEX_DAYTONA_ALLOW_OPEN_EMPTY_SCOPE=1`
-to opt out. If you rely on per-request traffic evidence, use `docker` or
-`kubernetes` for that task.
+`networkBlockAll: true`, which is the one place this backend is stricter than the
+others: under Docker and Kubernetes the per-task proxy still runs (it just dials
+everything in full-auto mode), while here an empty scope with no opt-out blocks
+egress outright. Set `ARTEX_DAYTONA_ALLOW_OPEN_EMPTY_SCOPE=1` to opt out, which
+is what a full-auto deployment does. If you rely on per-request traffic evidence,
+use `docker` or `kubernetes` for that task.
 
 A scope change replaces the sandbox: the allow-list cannot be updated in place,
 so reusing it would run the task under the old policy. The runner deletes the old
@@ -278,7 +286,7 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 - **Kernel-backed kill-switch (no agent-writable state)**: `artex-worker-<id>` runs `/usr/local/bin/artex-exec-wrap --init` as PID 1 (reaping all orphaned children). On `POST /v1/tasks/{id}/kill`, `artex-runner` executes `/usr/local/bin/artex-exec-wrap --kill-uid 10001` as uid `10001` (preserving `--cap-drop ALL`) scanning `/proc` directly (defeating `setsid`, `nohup`, nested double-forked daemons, `trap '' TERM`, and `/tmp` tampering), verifies zero non-PID-1 uid-10001 processes remain, and falls back to force-removing the worker container if any check fails.
 - **Browser & `WebFetch` containment**: In `ARTEX_SANDBOX=required` mode, local stdio MCP servers are skipped on the panel. The browser is therefore not a stdio MCP: it is gomoufox (Camoufox) run as a sidecar inside the panel container by `start.sh`, an HTTP MCP the console reaches at `http://127.0.0.1:9420/mcp` with the `CAMOUFOX_AGENT_TOKEN` bearer. The sidecar binds loopback only, so nothing outside the container can reach it, and the token is the second lock. It ships in the panel image: there is no separate `artex-camoufox` image to build, publish, roll back or prune. HTTP and SSE MCP servers are platform-owned transports and keep working under sandbox; `WebFetch` enforces the task's `sandbox.EgressPolicy` on every URL, redirect hop, and pinned dial (with direct retry disabled); and the opt-in panel-hosted shared browser MCP is only attached when `target_gate` is enabled or an explicit egress proxy is configured, with every browser navigation URL gated against the task's `sandbox.EgressPolicy` (execution containment + scope-gated panel fetch/browser; full subresource browser network isolation requires running the shared browser behind `egress-guard` in `EGRESS_MODE=enforce`).
 
-- **No scope drift (`approved_by_operator`)**: Only operator-approved `task_scope` rows (`approved_by_operator = true`, set exclusively via the operator API/UI or `TaskCreateOptions.CompanyIDs`) and operator `task_intercept_rules` grant sandbox egress to Bash, `WebFetch`, and the shared browser. Agent-added (`add_task_scope`), auto-added (`insert_assets`), and expanded rows are coverage-only (`approved_by_operator = false`). Tasks with no approved scope deny all egress by default.
+- **No scope drift (`approved_by_operator`)**: Only operator-approved `task_scope` rows (`approved_by_operator = true`, set exclusively via the operator API/UI or `TaskCreateOptions.CompanyIDs`) and operator `task_intercept_rules` are what the target gate treats as already granted for Bash, `WebFetch`, and the shared browser. Agent-added (`add_task_scope`), auto-added (`insert_assets`), and expanded rows are coverage-only (`approved_by_operator = false`). The per-task egress proxy no longer refuses a dial for its address (full-auto mode), so this split governs the gate, not the socket; it is still what makes an unapproved entry leave its target needing approval.
 
 ### Operator Scope Writers & Archive Restore Semantics
 
@@ -294,15 +302,16 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 
 ### Target-Gate Approval vs. Worker Egress (MVP Behavior)
 
-In `ARTEX_SANDBOX=required` mode, **target-gate approval only clears the tool-call approval gate; worker egress (as well as sandbox `WebFetch` and shared-browser navigation) still requires an operator-approved Task Scope entry (`POST /api/tasks/{id}/scope`) or a task allow rule.**
+In `ARTEX_SANDBOX=required` mode, **target-gate approval only clears the tool-call approval gate.** The tool-call gate is what an approval governs: without a covering approval, a target the agent names is still requested and, if an operator declines, blocked.
 
-This behavior is surfaced explicitly rather than failing silently:
-- Approving a pending target-gate request via `POST /api/intercept/pending/{id}/decide` or `POST /api/intercept/pending/batch-decide` includes `sandbox_egress_note` in the JSON response when `ARTEX_SANDBOX=required`.
-- Every sandbox egress denial from the per-task proxy (`HTTP 403`), `WebFetch`, and the shared browser states verbatim that target-gate approval only clears the tool gate and directs the operator to approve the target in Task Scope.
+The per-task egress proxy no longer refuses a target for its address (full-auto mode — see component 4 above), so an approved Task Scope entry is not what makes the connection succeed. What an approved entry still does is satisfy the target gate, which is why the approval flow is unchanged. The scope is still derived and still reported, but it no longer gates the dial:
 
-### Reading the Enforced Egress View
+- Approving a pending target-gate request via `POST /api/intercept/pending/{id}/decide` or `POST /api/intercept/pending/batch-decide` still includes `sandbox_egress_note` in the JSON response when `ARTEX_SANDBOX=required`.
+- The proxy still logs every decision to `/app/data/egress-audit/<id>/egress.jsonl`, and `GET /api/tasks/{id}/egress` still reports the allowlist it was started with, so the derived scope remains visible even though the proxy does not enforce it.
 
-`GET /api/tasks/{id}/egress` (operator auth) returns what the per-task proxy was started with and what it decided lately, so an operator can tell a blocked host from a host nothing approved: the sandbox mode, the allowlist as it was handed to `artex-egress-<id>` (`domains` and `cidrs`, derived exactly as the proxy derives them — operator-approved task scope, frozen company grants and operator task allow rules), the count of task allow rules that also grant egress, whether `/app/data/egress-audit/<id>/egress.jsonl` exists (`audit_written`, with `audit_size` and `audit_mtime`), and the most recent decision lines from it (`entries`: task, time, host, port, resolved address, protocol, decision, bytes), with `entries_truncated` when older lines were cut. Degraded reads stay `200`: an audit file that does not exist yet returns `audit_written=false` with no entries, and an unavailable PostgreSQL scope read returns a non-empty `scope_error` instead of failing the request. The task Overview tab renders this in its `Task egress` card.
+### Reading the Egress View
+
+`GET /api/tasks/{id}/egress` (operator auth) returns what the per-task proxy was started with and what it decided lately: the sandbox mode, the scope as it was handed to `artex-egress-<id>` (`domains` and `cidrs`, derived exactly as the proxy derives them — operator-approved task scope, frozen company grants and operator task allow rules), the count of task allow rules that also grant egress, whether `/app/data/egress-audit/<id>/egress.jsonl` exists (`audit_written`, with `audit_size` and `audit_mtime`), and the most recent decision lines from it (`entries`: task, time, host, port, resolved address, protocol, decision, bytes), with `entries_truncated` when older lines were cut. Degraded reads stay `200`: an audit file that does not exist yet returns `audit_written=false` with no entries, and an unavailable PostgreSQL scope read returns a non-empty `scope_error` instead of failing the request. The task Overview tab renders this in its `Task egress` card.
 
 ### Upgrade Notes (Migration `0023`)
 

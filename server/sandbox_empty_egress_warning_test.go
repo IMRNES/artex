@@ -12,9 +12,9 @@ import (
 
 // TestEmptyEgressScopeWarning covers the chat-spawn scope trap of issue #830:
 // spawn_task stamps the company link approved_by_operator=false, so the task
-// starts with an empty sandbox egress allowlist and every connection from the
-// sandbox is denied, with nothing in the UI saying why. The engine must warn
-// loudly when a task carries scope rows whose allowlist still comes up empty.
+// starts with no operator-approved scope and the target gate asks for every
+// target, with nothing in the UI saying why. The engine must warn loudly when a
+// task carries scope rows whose approved set still comes up empty.
 func TestEmptyEgressScopeWarning(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if dsn == "" {

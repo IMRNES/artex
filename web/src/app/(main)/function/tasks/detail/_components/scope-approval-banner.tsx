@@ -51,7 +51,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
     setBusy(true);
     try {
       for (const target of targets) await api.addTaskScope(taskId, target.kind, target.value);
-      toast.success(t("Scope approved. Worker egress opens on the task's next command."));
+      toast.success(t("Scope approved. Targets it names no longer need a separate approval."));
     } catch {
       toast.error(t("Failed to approve scope."));
     } finally {
@@ -74,7 +74,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
       <span className="font-semibold">{t("Scope approval needed")}</span>
       <span>
         {t(
-          "Unapproved scope entries: {count}. Worker egress is deny-by-default, and an unapproved entry grants nothing until an operator approves it.",
+          "Unapproved scope entries: {count}. An unapproved entry grants nothing until an operator approves it, so a target it names still needs approval.",
           { count: pending.length },
         )}
       </span>

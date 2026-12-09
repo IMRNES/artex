@@ -66,8 +66,9 @@ type DaytonaConfig struct {
 	// transferred, so this is generous by default.
 	SyncTimeout time.Duration
 
-	// AllowOpenEmptyScope opts out of deny-by-default networkBlockAll when a
-	// task has no approved scope domains or CIDRs.
+	// AllowOpenEmptyScope opts out of networkBlockAll when a task has no
+	// approved scope domains or CIDRs. A full-auto deployment sets it, since
+	// otherwise a scopeless task is the one case where egress is blocked.
 	AllowOpenEmptyScope bool
 
 	// EgressProxy optionally routes Daytona sandbox outbound HTTP/HTTPS/SOCKS
@@ -1126,7 +1127,9 @@ type daytonaAllow struct {
 // daytonaAllowList turns a task scope into Daytona's allow-lists.
 //
 // A task with no scope at all gets nil; createSandbox then sets networkBlockAll=true
-// (deny-by-default, matching Docker and Kubernetes) unless AllowOpenEmptyScope is set.
+// unless AllowOpenEmptyScope is set. That is stricter than the Docker and
+// Kubernetes backends, whose per-task proxy still runs in full-auto mode and
+// dials everything: here an empty scope with no opt-out blocks egress outright.
 func daytonaAllowList(domains, cidrs []string) *daytonaAllow {
 	if len(domains) == 0 && len(cidrs) == 0 {
 		return nil

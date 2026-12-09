@@ -21,13 +21,33 @@ func TestMain(m *testing.M) {
 	// directory of their own, so a session they start never writes the host's
 	// <temp>/norma. It is world-writable and sticky like /tmp: MkdirTemp makes it
 	// 0700, which the executor of the root tests could not traverse.
-	tmp, err := os.MkdirTemp("", "artex-test-tmp-")
+	//
+	// The executor runs as uid 10001, so every directory between the temp dir and
+	// the filesystem root must be traversable by "other". TMPDIR is inherited, and
+	// a TMPDIR below a 0700 home (a root shell with TMPDIR=/root/.hermes/cache/scratch
+	// is the usual case) leaves a component only root can pass, which shows up as a
+	// spurious EACCES in the executor tests. Fall back to /tmp in that case rather
+	// than running them against a directory the executor cannot reach.
+	tmpBase := ""
+	if dir := os.TempDir(); execTraversable(dir) == nil {
+		tmpBase = dir
+	} else if execTraversable("/tmp") == nil {
+		tmpBase = "/tmp"
+		log.Printf("test temp directory %s is unreachable by uid %d; using /tmp", dir, DefaultExecUID)
+	} else {
+		log.Fatalf("no temp directory reachable by uid %d: %s is not, /tmp is not", DefaultExecUID, os.TempDir())
+	}
+	tmp, err := os.MkdirTemp(tmpBase, "artex-test-tmp-")
 	if err != nil {
 		log.Fatalf("test temp directory: %v", err)
 	}
 	if err := os.Chmod(tmp, 0o777|os.ModeSticky); err != nil {
 		os.RemoveAll(tmp)
 		log.Fatalf("test temp directory: %v", err)
+	}
+	if err := execTraversable(tmp); err != nil {
+		os.RemoveAll(tmp)
+		log.Fatalf("test temp directory %s is unreachable by uid %d: %v", tmp, DefaultExecUID, err)
 	}
 	os.Setenv("TMPDIR", tmp)
 	// run removes the temp directory on every exit path: os.Exit runs no defer.

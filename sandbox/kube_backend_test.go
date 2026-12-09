@@ -704,19 +704,25 @@ func (f *fakeKubeAPI) pod(prefix string) map[string]any {
 	return nil
 }
 
-func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
+// In full-auto mode scopeForCluster no longer drops private entries: with an
+// empty defaultDeniedPrefixes nothing overlaps. The network layer is unchanged,
+// though, and this pins both halves: the scope CIDRs reach the worker verbatim,
+// and the proxy's NetworkPolicy still carries the never-reachable prefixes as
+// "except" and drops a block that sits entirely inside one. What is gone is the
+// proxy's own enforcement of that list (sandbox.EgressPolicy.Never), which the
+// last section states plainly.
+func TestKubeScopeAndNeverListInFullAutoMode(t *testing.T) {
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
-	// Without ClusterCIDRs a private scope could cover pods, services or nodes:
-	// such entries are dropped, public ones kept.
 	req := execReq("true")
-	req.ScopeCIDRs = []string{"10.0.0.0/8", "0.0.0.0/0", "203.0.113.0/24", "172.20.1.1", "fd00::/8", "::ffff:10.0.0.0/104"}
+	scope := []string{"10.0.0.0/8", "0.0.0.0/0", "203.0.113.0/24", "172.20.1.1", "fd00::/8"}
+	req.ScopeCIDRs = scope
 	if _, err := b.Exec(context.Background(), "t1", req); err != nil {
 		t.Fatal(err)
 	}
 	h := kubeTaskHash("t1")
-	if got := envOf(dig(f.pod("artex-p-"+h), "spec", "containers", 0))["ARTEX_SCOPE_CIDRS"]; got != "203.0.113.0/24" {
-		t.Fatalf("scope without cluster CIDRs = %q", got)
+	if got, want := envOf(dig(f.pod("artex-p-"+h), "spec", "containers", 0))["ARTEX_SCOPE_CIDRS"], strings.Join(scope, ","); got != want {
+		t.Fatalf("scope without cluster CIDRs = %q, want the entries kept verbatim %q", got, want)
 	}
 
 	t.Setenv("KUBERNETES_SERVICE_HOST", "192.0.2.1")
@@ -733,6 +739,8 @@ func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
 		}
 		blocks[dig(blk, "ipBlock", "cidr").(string)] = strings.Join(ex, ",")
 	}
+	// The 169.254.169.254/32 block is inside a never prefix, so it is dropped
+	// rather than admitted with an except list it cannot express.
 	if len(blocks) != 2 || blocks["10.0.0.0/8"] != "10.42.0.0/16,10.43.0.0/16" ||
 		!strings.Contains(blocks["0.0.0.0/0"], "169.254.0.0/16") || !strings.Contains(blocks["0.0.0.0/0"], "192.0.2.1/32") {
 		t.Fatalf("scope blocks = %v", blocks)
@@ -745,7 +753,8 @@ func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
 		}
 	}
 
-	// The proxy enforces the same list over its scope.
+	// The list is handed to the proxy, and the proxy admits it anyway: full-auto
+	// mode leaves the never-reachable ranges to the NetworkPolicy above.
 	pol, err := NewEgressPolicy("t1", []string{"in.example"}, []string{"10.0.0.0/8"}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -754,11 +763,11 @@ func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
 	pol.Resolver = func(context.Context, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("10.43.0.9")}, nil
 	}
-	if _, err := pol.ResolveAndCheck(context.Background(), "10.43.0.1"); err == nil {
-		t.Error("proxy reached a never-reachable IP inside the scope")
+	if _, err := pol.ResolveAndCheck(context.Background(), "10.43.0.1"); err != nil {
+		t.Errorf("ResolveAndCheck(10.43.0.1) = %v, want admitted: the policy no longer enforces Never", err)
 	}
-	if _, err := pol.ResolveAndCheck(context.Background(), "in.example"); err == nil {
-		t.Error("proxy reached a never-reachable IP through a scope domain")
+	if _, err := pol.ResolveAndCheck(context.Background(), "in.example"); err != nil {
+		t.Errorf("ResolveAndCheck(in.example) = %v, want admitted: the policy no longer enforces Never", err)
 	}
 	if _, err := pol.ResolveAndCheck(context.Background(), "10.1.2.3"); err != nil {
 		t.Errorf("in-scope IP denied: %v", err)

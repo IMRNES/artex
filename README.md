@@ -286,8 +286,10 @@ worker remains confined to the intent it claimed.
   declared scope are not explored. The target gate (on by default for a task with a linked company
   or asset rules, off otherwise; set at creation or from the task overview) can refuse declared
   targets that were not approved. It governs the targets a tool call declares, not a sandboxed
-  worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
-  activity history with the operator, the client address, and the previous and new setting.
+  worker's sockets: the per-task egress proxy runs full-auto and refuses no address, so what an
+  approved scope row still buys is the gate's clearance for the targets it names. Each flip is
+  recorded in the task's activity history with the operator, the client address, and the previous
+  and new setting.
 - **Budgets**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a whole task (planner and
   workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Near the
   limit the task enters a forced wrap-up; a worker is not started when the remaining budget cannot
@@ -1254,4 +1256,5 @@ docker compose -f docker-compose.ghcr.yml up -d
 commands; it is no longer required.
 
 See [`docs/SANDBOX.md`](docs/SANDBOX.md) for the runner API, per-task internal
-network, HTTP/SOCKS5 egress allowlist proxy, and security boundary.
+network, HTTP/SOCKS5 egress proxy (full-auto: it dials every target it is asked
+for), and security boundary.

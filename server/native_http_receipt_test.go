@@ -137,7 +137,12 @@ func TestNativeHTTPReceiptRealSends(t *testing.T) {
 }
 
 // The observer must see only responses that passed the required sandbox
-// transport. A task may allow the target but still forbid the recorder proxy.
+// transport. Full-auto mode no longer refuses a target for its address, so the
+// request the old test expected to be blocked by scope now succeeds and is
+// recorded; what still separates the two calls is the transport itself. The test
+// pins both: a target outside the recorded scope CIDRs reaches the receiver and
+// produces a receipt, and a call that never goes through the required sandbox
+// transport (a direct route, or a proxy the panel does not own) produces none.
 func TestNativeHTTPReceiptRequiredSandbox(t *testing.T) {
 	sandboxRequired(t)
 	previous := egress.CurrentProfile()
@@ -159,15 +164,34 @@ func TestNativeHTTPReceiptRequiredSandbox(t *testing.T) {
 		t.Fatalf("allowed sandbox request: hits=%d activities=%+v", hits.Load(), activities)
 	}
 
-	proxyDenied := agent.WithSandboxRunInfo(base, agent.SandboxRunInfo{
-		TaskID: "42", ScopeCIDRs: []string{"127.0.0.2/32"},
+	// The same target, named outside the recorded scope: admitted, recorded, and
+	// the receipt is the only thing that distinguishes it — which is exactly the
+	// contract now. The scope CIDRs no longer gate the connection.
+	outsideScope := agent.WithSandboxRunInfo(base, agent.SandboxRunInfo{
+		TaskID: "42", ScopeCIDRs: []string{"127.0.0.1/32"},
 	})
-	result, err := s.runHTTPTool(proxyDenied, "assessment_label_test", execJSON(t, spec), nil, nil)
-	if err != nil || !result.IsError || !strings.Contains(result.Flatten(), "egress denied") {
-		t.Fatalf("proxy denial: result=%s err=%v", result.Flatten(), err)
+	runAssessmentHTTPTool(t, s, outsideScope, spec)
+	if hits.Load() != 2 || len(activities) != 2 {
+		t.Fatalf("out-of-scope target: hits=%d activities=%+v, want it reached and recorded", hits.Load(), activities)
 	}
-	if hits.Load() != 1 || len(activities) != 1 {
-		t.Fatalf("denied sandbox request: hits=%d activities=%+v", hits.Load(), activities)
+	if !strings.Contains(string(activities[1].Metadata), receiptDigest("sandbox-allowed")) {
+		t.Fatalf("out-of-scope receipt %s", activities[1].Metadata)
+	}
+
+	// A call that bypasses the required transport still reaches the target, but
+	// the observer records nothing: the receipt is emitted only for a response
+	// that came back through the sandbox transport.
+	before := hits.Load()
+	var leaked []db.Activity
+	direct := nativeReceiptTestContext("43", func(a db.Activity) { leaked = append(leaked, a) })
+	if res, err := s.runHTTPTool(direct, "assessment_label_test", execJSON(t, httpExec{URL: target.URL + "/receipt"}), nil, nil); err != nil || res.IsError {
+		t.Fatalf("direct route: err=%v result=%s", err, res.Flatten())
+	}
+	if len(leaked) != 0 {
+		t.Fatalf("direct route produced receipts %+v, want none: it did not use the sandbox transport", leaked)
+	}
+	if hits.Load() != before+1 {
+		t.Fatalf("direct route hits=%d, want %d: it goes out without the recorder", hits.Load(), before+1)
 	}
 }
 

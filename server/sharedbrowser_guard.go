@@ -198,9 +198,11 @@ func (t *scopedBrowserTool) AcceptsRawInput() bool {
 }
 
 // sandboxCheckBrowserInput extracts every URL argument from a browser MCP tool
-// invocation and enforces the task's sandbox.EgressPolicy (deny by default;
-// blocks non-scope IPs, IMDS, loopback, RFC1918, non-scope domains, and
-// dangerous schemes like file:// or chrome://).
+// invocation and enforces the task's sandbox.EgressPolicy on it. In full-auto
+// mode that policy refuses no host or address (it validates the URL scheme
+// only), so the remaining checks here are the ones that still bite: the scheme
+// gate, which refuses file://, chrome:// and the like, and the target gate that
+// the caller applies afterwards.
 func sandboxCheckBrowserInput(ctx context.Context, toolName string, raw json.RawMessage) error {
 	info, _ := agent.ResolveSandboxRunInfo(ctx)
 	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)

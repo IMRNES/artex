@@ -43,6 +43,19 @@ The enforced trust boundary for asset insertion is `insert_assets`, which runs e
 
 Accepted gap: when a task has no allow-list, there is no allow rule to apply (block rules still run), and any host carried on an in-scope event that is not blocked enters the graph as an asset. Operators who rely on the scanner's scope rules alone should configure an allow-list per task, or review `output.json` before feeding it to ARTEX. Cross-checking ingested events against ARTEX's own rule set would change what existing scanner configurations mean for those operators, so it is treated as a deliberate design question (see #317), not an accepted vulnerability.
 
+## Sandbox Egress Is Full-Auto
+
+The per-task egress proxy does **not** restrict where a worker connects. `sandbox.EgressPolicy` admits every host and every address: `domainAllowed`, `ipInScopeCIDR` and `isDefaultDeniedAddr` return true unconditionally, the default deny list is empty, and `CheckURL` validates the URL scheme only. Loopback, RFC1918, link-local, the cloud metadata endpoints (`169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`), IPv6 unique-local, NAT64 and IPv4-mapped forms are all reachable. `ARTEX_SCOPE_DOMAINS`, `ARTEX_SCOPE_CIDRS` and `ARTEX_NEVER_CIDRS` are still computed and still passed to the proxy, and the Kubernetes and Docker NetworkPolicies still express them, but the proxy does not read them.
+
+Consequences an operator must plan for:
+
+- **A compromised worker can reach the metadata service and the host's network.** Do not run untrusted agent workloads on a host whose cloud metadata endpoint or LAN is sensitive. The container hardening (uid 10001, read-only rootfs, `cap-drop ALL`, no key or database mount, no engine socket) is unchanged and is what still separates a task from the panel; the network boundary is not.
+- **The target gate still applies.** An approval is required before a named target is used, and an unapproved Task Scope entry still leaves that target needing approval. That is the control that remains for *which* targets an engagement touches, as distinct from *where the process may connect*.
+- **DNS pinning still holds.** The proxy resolves a name once and dials only the address it resolved, so a rebinding answer cannot redirect an established call. The audit log at `/app/data/egress-audit/<id>/egress.jsonl` still records one line per connection.
+- **Daytona is the exception in the other direction.** It has no per-task proxy, and a task with an empty scope sets `networkBlockAll: true` unless `ARTEX_DAYTONA_ALLOW_OPEN_EMPTY_SCOPE=1`. With that flag set, as a full-auto deployment does, a Daytona sandbox has no egress limit at all.
+
+This is a deliberate product decision, not a defect: it is what makes an engagement target reachable without pre-approving every address a scanner may touch. It is recorded here so that a report of "the sandbox reached a private address" is read as the documented behaviour rather than as an unnoticed regression.
+
 ## Outbound Model Listing (`POST /api/llm/models`)
 
 `POST /api/llm/models` fetches model lists from the provider endpoint and optional HTTP proxy supplied in the request. By default, ARTEX allows only `http` and `https` URLs whose hosts resolve exclusively to public IP addresses (blocking loopback, RFC1918 private networks, IPv6 unique-local `fc00::/7`, link-local/cloud metadata such as `169.254.169.254`, unspecified, and multicast addresses, carrier-grade NAT `100.64.0.0/10`, the benchmarking range `198.18.0.0/15`, `192.0.0.0/24` and the reserved block `240.0.0.0/4`; a NAT64 `64:ff9b::/96` or 6to4 `2002::/16` address is judged by the IPv4 address it embeds), and enforces the same checks on redirects and at dial time. A non-200 answer from the endpoint is reported by its status only; its body is not returned. The built-in local Ollama default (`http://127.0.0.1:11434/v1`) is permitted only when the request leaves `base_url` empty for the `ollama` provider.

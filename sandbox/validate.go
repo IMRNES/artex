@@ -196,8 +196,9 @@ func ValidateExecRequest(req *ExecRequest) error {
 // proxy's environment, so only the canonical form (which never holds a comma,
 // space or IPv6 zone) is passed on, and an invalid entry is dropped whole,
 // never split. The panel builds scope from free-text fields, so one odd entry
-// must not fail every command: a narrower scope fails closed at the
-// deny-by-default proxy.
+// must not fail every command. The dropped entry is still dropped rather than
+// guessed at, even though the proxy no longer refuses a dial for its address:
+// the scope is what the target gate and the NetworkPolicies read.
 func filterScope(entries []string, canon func(string) (string, bool)) (kept, dropped []string) {
 	kept = make([]string, 0, len(entries))
 	for _, e := range entries {

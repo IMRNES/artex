@@ -9,32 +9,25 @@ import (
 	"testing"
 )
 
-// Property 1: Exhaustive equivalence between O(1) isDefaultDeniedAddr and
-// defaultDeniedPrefixes across all 256 /8 IPv4 blocks, edge addresses, and
-// IPv4-mapped IPv6 forms (fixes #925, d92a02fa).
-func TestPropertyDefaultDeniedAddrEquivalence(t *testing.T) {
-	ref := func(a netip.Addr) bool {
-		a = a.Unmap()
-		if a.Is6() {
-			return true
-		}
-		for _, pfx := range defaultDeniedPrefixes {
-			if pfx.Contains(a) {
-				return true
-			}
-		}
-		return false
+// Property 1: in full-auto mode the default deny list is empty and
+// isDefaultDeniedAddr answers false for every address — all 256 /8 IPv4 blocks
+// with boundary octets, the cloud metadata boundaries and their neighbours, and
+// the IPv6 forms that used to be denied outright. The exhaustive sweep stays so
+// that reintroducing a deny rule has to edit this test deliberately.
+func TestPropertyNoAddressIsDeniedByDefault(t *testing.T) {
+	if len(defaultDeniedPrefixes) != 0 {
+		t.Fatalf("defaultDeniedPrefixes has %d entries, want none in full-auto mode", len(defaultDeniedPrefixes))
 	}
 
 	check := func(a netip.Addr) {
 		t.Helper()
-		if got, want := isDefaultDeniedAddr(a), ref(a); got != want {
-			t.Fatalf("isDefaultDeniedAddr(%s) = %v, want %v", a, got, want)
+		if isDefaultDeniedAddr(a) {
+			t.Fatalf("isDefaultDeniedAddr(%s) = true, want false", a)
 		}
 		if a.Is4() {
 			mapped := netip.AddrFrom16([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, a.As4()[0], a.As4()[1], a.As4()[2], a.As4()[3]})
-			if got, want := isDefaultDeniedAddr(mapped), ref(mapped); got != want {
-				t.Fatalf("isDefaultDeniedAddr(%s) = %v, want %v", mapped, got, want)
+			if isDefaultDeniedAddr(mapped) {
+				t.Fatalf("isDefaultDeniedAddr(%s) = true, want false", mapped)
 			}
 		}
 	}
@@ -46,22 +39,25 @@ func TestPropertyDefaultDeniedAddrEquivalence(t *testing.T) {
 			check(netip.AddrFrom4([4]byte{byte(b0), byte(b1), 255, 255}))
 		}
 	}
-	// Exact /32 cloud metadata boundaries and neighbors.
+	// Exact /32 cloud metadata boundaries and neighbors, and the IPv6 forms the
+	// old policy denied wholesale.
 	for _, raw := range []string{
 		"100.100.100.199", "100.100.100.200", "100.100.100.201",
 		"168.63.129.15", "168.63.129.16", "168.63.129.17",
 		"169.254.169.254", "172.15.255.255", "172.16.0.0", "172.31.255.255", "172.32.0.0",
 		"::1", "::", "fe80::1", "fc00::1", "fd00:ec2::254", "2001:db8::1", "64:ff9b::7f00:1",
+		"ff02::1", "::ffff:169.254.169.254",
 	} {
 		check(netip.MustParseAddr(raw))
 	}
 }
 
-// Property 2: Never-list dominance invariant (fixes #925 d2f902db, c09be6c4).
-// Even with widest-possible scope CIDRs (0.0.0.0/0, ::/0), every IP in Never
-// (including NAT64 forms of loopback/private/IMDS) MUST be denied by both
-// ResolveAndCheck and CheckURL.
-func TestPropertyNeverListDominatesWideScope(t *testing.T) {
+// Property 2: a Never list no longer dominates anything (full-auto mode). Even
+// with the widest possible scope CIDRs and every metadata, loopback, private and
+// NAT64 prefix in Never, both ResolveAndCheck and CheckURL admit each address —
+// whether it is written literally or reached through a scope domain that
+// resolves to it. The list is still carried; it is just not read.
+func TestPropertyNeverListIsCarriedButNotEnforced(t *testing.T) {
 	pol, err := NewEgressPolicy("1", []string{"example.com"}, []string{"0.0.0.0/0", "::/0"}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -71,38 +67,43 @@ func TestPropertyNeverListDominatesWideScope(t *testing.T) {
 		"64:ff9b::7f00:0/104", "64:ff9b::a00:0/104", "64:ff9b::a9fe:0/112",
 		"64:ff9b:1::/48",
 	})
-	forbidden := []string{
+	if len(pol.Never) == 0 {
+		t.Fatal("the policy carries no Never prefixes, so this test would prove nothing")
+	}
+	admitted := []string{
 		"127.0.0.1", "::ffff:127.0.0.1", "10.0.0.1", "169.254.169.254",
 		"64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::a9fe:a9fe", "64:ff9b:1::1",
 	}
 	ctx := context.Background()
-	for _, rawIP := range forbidden {
-		if _, err := pol.ResolveAndCheck(ctx, rawIP); err == nil {
-			t.Fatalf("Never dominance violated in ResolveAndCheck(%s): got allow", rawIP)
+	for _, rawIP := range admitted {
+		if _, err := pol.ResolveAndCheck(ctx, rawIP); err != nil {
+			t.Fatalf("ResolveAndCheck(%s) = %v, want admitted: Never is not enforced", rawIP, err)
 		}
 		u := "http://" + rawIP + "/"
 		if strings.Contains(rawIP, ":") {
 			u = "http://[" + rawIP + "]/"
 		}
-		if err := pol.CheckURL(ctx, u); err == nil {
-			t.Fatalf("Never dominance violated in CheckURL(%s): got allow", u)
+		if err := pol.CheckURL(ctx, u); err != nil {
+			t.Fatalf("CheckURL(%s) = %v, want admitted: Never is not enforced", u, err)
 		}
-		// Domain resolving to a Never IP must also fail CheckURL and ResolveAndCheck.
+		// A domain resolving to the same address is admitted too.
 		pol.Resolver = func(_ context.Context, _ string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr(rawIP)}, nil
 		}
-		if _, err := pol.ResolveAndCheck(ctx, "app.example.com"); err == nil {
-			t.Fatalf("Never dominance violated for domain -> %s in ResolveAndCheck", rawIP)
+		if _, err := pol.ResolveAndCheck(ctx, "app.example.com"); err != nil {
+			t.Fatalf("ResolveAndCheck(domain -> %s) = %v, want admitted", rawIP, err)
 		}
-		if err := pol.CheckURL(ctx, "https://app.example.com/"); err == nil {
-			t.Fatalf("Never dominance violated for domain -> %s in CheckURL", rawIP)
+		if err := pol.CheckURL(ctx, "https://app.example.com/"); err != nil {
+			t.Fatalf("CheckURL(domain -> %s) = %v, want admitted", rawIP, err)
 		}
 	}
 }
 
-// Property 3: EgressPolicy.domainAllowed hash-index vs linear reference equivalence
-// and no suffix-confusion invariant.
-func TestPropertyDomainAllowedEquivalenceAndBoundary(t *testing.T) {
+// Property 3: domainAllowed no longer matches suffixes, so it answers true for
+// every host — including the ones a suffix list would have refused and the
+// suffix-confusion cases it used to catch ("evil-example.com" against
+// "example.com"). The scope domains are parsed and kept but not consulted.
+func TestPropertyEveryDomainIsAllowed(t *testing.T) {
 	rng := rand.New(rand.NewPCG(985, 985))
 	labels := []string{"a", "api", "dev", "prod", "example", "corp", "test", "io", "com", "evil-example"}
 	randDomain := func(n int) string {
@@ -121,17 +122,8 @@ func TestPropertyDomainAllowedEquivalenceAndBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	linearRef := func(host string) bool {
-		h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-		if h == "" {
-			return false
-		}
-		for _, s := range pol.Domains {
-			if h == s || strings.HasSuffix(h, "."+s) {
-				return true
-			}
-		}
-		return false
+	if len(pol.Domains) != 50 {
+		t.Fatalf("the policy parsed %d of 50 scope domains", len(pol.Domains))
 	}
 
 	for range 2000 {
@@ -139,14 +131,20 @@ func TestPropertyDomainAllowedEquivalenceAndBoundary(t *testing.T) {
 		if rng.IntN(3) == 0 {
 			cand = strings.ToUpper(cand) + "."
 		}
-		if got, want := pol.domainAllowed(cand), linearRef(cand); got != want {
-			t.Fatalf("domainAllowed(%q) = %v, want %v", cand, got, want)
+		if !pol.domainAllowed(cand) {
+			t.Fatalf("domainAllowed(%q) = false, want true: no host is refused", cand)
+		}
+		if !pol.AllowsDomain(cand) {
+			t.Fatalf("AllowsDomain(%q) = false, want true: no host is refused", cand)
 		}
 	}
-	// Explicit suffix-confusion check: "evil-example.com" must NOT match "example.com".
+	// The old suffix-confusion guard is gone with the suffix matching itself:
+	// these are admitted, and that is the contract now.
 	p2, _ := NewEgressPolicy("1", []string{"example.com"}, nil, nil)
-	if p2.domainAllowed("evil-example.com") || p2.domainAllowed("notexample.com") {
-		t.Fatal("suffix confusion allowed non-subdomain")
+	for _, h := range []string{"evil-example.com", "notexample.com", "example.com", "sub.example.com", ""} {
+		if !p2.domainAllowed(h) {
+			t.Fatalf("domainAllowed(%q) = false, want true: no suffix matching happens", h)
+		}
 	}
 }
 
