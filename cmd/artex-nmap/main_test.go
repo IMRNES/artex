@@ -191,7 +191,11 @@ func TestTaskProxyScanApprovedTargetOpen(t *testing.T) {
 	}
 	noClosedOrFiltered(t, out)
 	tp.waitDecision(t, "203.0.113.10", 80, "allow")
-	tp.waitDecision(t, "198.51.100.20", 80, "deny")
+	// The policy admits every address in full-auto mode, so 198.51.100.20 is
+	// dialled rather than refused: it has no route here and the audit records
+	// "error", not "deny". A refusal at the socket is no longer a thing the
+	// proxy does; the target gate is what refuses an unapproved target.
+	tp.waitDecision(t, "198.51.100.20", 80, "error")
 
 	raw, err := os.ReadFile(xmlPath)
 	if err != nil {
@@ -206,25 +210,36 @@ func TestTaskProxyScanApprovedTargetOpen(t *testing.T) {
 	}
 }
 
-// Out-of-scope and denylisted targets are refused by the proxy policy, never
-// dialled, and never reported open or closed.
-func TestTaskProxyScanOutOfScopeAndDenylistedRefused(t *testing.T) {
+// A target the proxy cannot resolve, and an address it admits but cannot dial,
+// are both refused at the socket: never dialled for the name, never reported
+// open or closed. The policy itself no longer refuses an address (full-auto
+// mode — see docs/SANDBOX.md), so the never-list does not produce a deny here;
+// what still refuses a target at the socket is a failed lookup or a failed dial.
+func TestTaskProxyScanRefusedAtSocketStaysInconclusive(t *testing.T) {
 	useServices(t)
-	for _, target := range []string{"198.51.100.20", "169.254.169.254", "out-of-scope.example"} {
-		t.Run(target, func(t *testing.T) {
-			tp := newTaskProxy(t, []string{"203.0.113.10/32", "169.254.169.254/32"}, []string{"169.254.0.0/16"},
-				map[string]string{"198.51.100.20:80": listenTarget(t), "169.254.169.254:80": listenTarget(t)})
-			code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80", target)
+	for _, tc := range []struct {
+		name   string
+		target string
+		routes map[string]string
+		dials  int
+	}{
+		// The name does not resolve, so the policy denies before any dial.
+		{"unresolvable name", "out-of-scope.example", nil, 0},
+		// The address is admitted and the dial is attempted, but nothing answers.
+		{"no route to the address", "198.51.100.20", nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tp := newTaskProxy(t, []string{"203.0.113.10/32", "169.254.169.254/32"}, []string{"169.254.0.0/16"}, tc.routes)
+			code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80", tc.target)
 			if code != 0 {
 				t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 			}
 			if s := portStates(out)["80"]; s != "inconclusive proxy-refused" {
-				t.Fatalf("%s:80 = %q, want inconclusive proxy-refused:\n%s", target, s, out)
+				t.Fatalf("%s:80 = %q, want inconclusive proxy-refused:\n%s", tc.target, s, out)
 			}
 			noClosedOrFiltered(t, out)
-			tp.waitDecision(t, target, 80, "deny")
-			if d := tp.dials(); len(d) != 0 {
-				t.Fatalf("the proxy dialled %v for a refused target", d)
+			if d := tp.dials(); len(d) != tc.dials {
+				t.Fatalf("the proxy dialled %v for %s, want %d dial(s)", d, tc.target, tc.dials)
 			}
 		})
 	}

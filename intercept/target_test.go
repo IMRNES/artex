@@ -227,7 +227,10 @@ func TestExtractTargets(t *testing.T) {
 		{"dig @198.51.100.53 x", []Target{{TargetIP, "198.51.100.53", 0}}},
 		// The authority of a URL reads differently quoted and unquoted: both readings are targets.
 		{`curl 'http://pinned.example;@evil.example/'`, []Target{{TargetDomain, "evil.example", 80}, {TargetDomain, "pinned.example", 80}}},
-		{`curl http://pinned.example\@evil.example/`, []Target{{TargetDomain, "evil.example", 80}, {TargetDomain, "pinned.example", 80}}},
+		// A backslash escapes the character after it; it never ends the authority.
+		// The shell hands the client pinned.example@evil.example, so the host is
+		// evil.example alone. Cutting at the backslash invented a second host.
+		{`curl http://pinned.example\@evil.example/`, []Target{{TargetDomain, "evil.example", 80}}},
 		{`curl "http://pinned.example,x@evil.example:8443/"`, []Target{{TargetDomain, "evil.example", 8443}, {TargetDomain, "pinned.example", 80}}},
 		{"curl http://a.example;curl http://b.example&&id", []Target{{TargetDomain, "a.example", 80}, {TargetDomain, "b.example", 80}}},
 		{"curl http://user:pw@app.example.com:8443/ http://%65vil.example/", []Target{{TargetDomain, "app.example.com", 8443}, {TargetDomain, "evil.example", 80}}},
@@ -467,6 +470,23 @@ func TestExtractSkipsNoTargetTools(t *testing.T) {
 		"spawn_task", "ask_operator", "traffic_search", "traffic_get", "traffic_blob", "traffic_messages",
 	} {
 		wantTargets(t, tool, targetsOf(tool, input))
+	}
+}
+
+// Skill loads a skill's instructions and runs nothing, so its args are prose:
+// a host mentioned there is a description, not a connection. Production asked a
+// human to approve each:443 for "https://each subdomain" and 172.30.0.1 for a
+// note about endpoints already tested (#591, #593, #671, #672).
+func TestExtractSkipsSkillProse(t *testing.T) {
+	for _, args := range []string{
+		"Browser-based recon of *.uniku.ac.id subdomains: browser_navigate to https://each subdomain, capture response headers",
+		"Already tested: /api/datasources/proxy/uid/prometheus/api/v1/query (reaches internal routers 172.30.0.1, 172.22.0.2)",
+		"Use curl https://app.example.com:8443/a?b=1 and 203.0.113.7",
+	} {
+		wantTargets(t, "Skill", targetsOf("Skill", map[string]any{"name": "gomoufox-browser", "args": args}))
+		// The wrapper is read through to the same tool: it is still skipped.
+		wantTargets(t, "Skill via wrapper", targetsOf("ExecuteExtraTool",
+			map[string]any{"tool_name": "Skill", "params": map[string]any{"name": "x", "args": args}}))
 	}
 }
 

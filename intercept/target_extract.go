@@ -19,6 +19,15 @@ const executeExtraTool = "ExecuteExtraTool"
 // that is not listed here is scanned, so a tool added later is gated by default.
 var noTargetTools = strSet(
 	"web_search",
+	// Skill loads a named skill's instructions into the conversation and runs
+	// nothing: norma's skill tool builds a message and returns it (skill.go,
+	// Registry.Tool). Its args are free prose the model writes for the skill to
+	// read, so a URL or an address mentioned there is a description, not a
+	// connection — the calls the skill then leads to are gated on their own.
+	// Scanning the args asked a human to approve a host the call never reached:
+	// "https://each subdomain" was read as the host each:443 (#591, #593) and a
+	// note about endpoints already tested as 172.30.0.1/172.22.0.2 (#671, #672).
+	"Skill",
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 	"TodoWrite", "sleep", "TaskOutput", "TaskStop", "TaskList",
 	// exploration graph, assets, findings, goals (agent.ToolSet)
@@ -191,26 +200,41 @@ func (l *targetList) scanStrings(input []byte) {
 	}
 }
 
-// shellMeta are the characters that end a word for an unquoted shell.
-const shellMeta = `|;&(){},\`
+// shellMeta are the characters that end a word for an unquoted shell. A
+// backslash is not one of them: it escapes the character after it, so the
+// shell never ends the word there.
+const shellMeta = `|;&(){},`
 
 // urlHosts returns the readings of the authority of a URL found in a command.
 // Whether the URL is quoted decides how its authority is read when a shell
-// character sits in it: 'http://a.example;@b.example/' names b.example to the
-// client, and without the quotes the shell ends the URL at a.example. A
-// backslash is dropped by the shell and kept inside quotes. The gate cannot
-// tell which applies, so it returns every reading and each one is a target.
+// character sits in it: 'http://user:pw@b.example/' names b.example to the
+// client, and without the quotes the shell ends the URL at a.example. The gate
+// cannot tell which applies, so it returns every reading and each one is a
+// target.
+//
+// A backslash escapes the character after it instead of ending the word, so
+// the authority is read with its backslashes removed and never cut at one. A
+// regex literal such as 'https://api\.w\.org/' names api.w.org; cutting at the
+// backslash named a host "api" that the command never mentions, and a single
+// label cannot be approved (it resolves nowhere), so the call was blocked with
+// an approval nobody could grant (#581, #1221).
 func urlHosts(authority string) []string {
+	unescaped := strings.ReplaceAll(authority, `\`, "")
 	host := func(s string) string {
 		s = s[strings.LastIndexByte(s, '@')+1:]
 		if i := strings.IndexAny(s, shellMeta); i >= 0 {
 			s = s[:i]
 		}
+		// An escaped space survived the shell as a literal space, which ends
+		// the authority a client parses.
+		if i := strings.IndexAny(s, " 	"); i >= 0 {
+			s = s[:i]
+		}
 		return s
 	}
-	out := []string{host(authority)}
-	if i := strings.IndexAny(authority, shellMeta); i >= 0 {
-		out = append(out, host(authority[:i]), host(strings.ReplaceAll(authority, `\`, "")))
+	out := []string{host(unescaped)}
+	if i := strings.IndexAny(unescaped, shellMeta); i >= 0 {
+		out = append(out, host(unescaped[:i]))
 	}
 	return out
 }
