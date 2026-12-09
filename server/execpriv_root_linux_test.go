@@ -36,6 +36,59 @@ type execRootFixture struct {
 	tmp, data, home, secret, work string
 }
 
+// makeExecutableByExecutor opens the directory chain from / to the running test
+// binary so uid UID can traverse it, and returns a func restoring the original
+// modes.
+//
+// The isolation and privilege-drop probes re-exec this binary through the Bash
+// shim as the executor, so every parent directory has to be searchable by that
+// uid. `go test` compiles into <tmp>/go-buildNNNN, which the toolchain creates
+// 0700; a binary the operator installed lives under /usr/local/bin or /app and
+// is already reachable. Only the mode bits of directories this process owns are
+// touched, and every one of them is put back by the returned func.
+func makeExecutableByExecutor(t *testing.T, p ExecPrivilege) func() {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locate the test binary: %v", err)
+	}
+	self, err = filepath.EvalSymlinks(self)
+	if err != nil {
+		t.Fatalf("resolve the test binary: %v", err)
+	}
+	type saved struct {
+		path string
+		mode os.FileMode
+	}
+	var restored []saved
+	restore := func() {
+		for i := len(restored) - 1; i >= 0; i-- {
+			if err := os.Chmod(restored[i].path, restored[i].mode); err != nil {
+				t.Logf("restore mode of %s: %v", restored[i].path, err)
+			}
+		}
+	}
+	for dir := filepath.Dir(self); ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err != nil {
+			restore()
+			t.Fatalf("stat %s: %v", dir, err)
+		}
+		mode := info.Mode().Perm()
+		if mode&0o001 == 0 {
+			if err := os.Chmod(dir, mode|0o001); err != nil {
+				restore()
+				t.Fatalf("open %s to the executor: %v", dir, err)
+			}
+			restored = append(restored, saved{path: dir, mode: mode})
+		}
+		if dir == "/" {
+			break
+		}
+	}
+	return restore
+}
+
 func newExecRootFixture(t *testing.T) *execRootFixture {
 	t.Helper()
 	if os.Geteuid() != 0 {
@@ -74,6 +127,12 @@ func newExecRootFixture(t *testing.T) *execRootFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The probe re-execs this test binary as the executor, so uid 10001 must be
+	// able to traverse every directory between / and the binary. `go test` builds
+	// it under <tmp>/go-buildNNNN (0700) — the compiler's own scratch directory,
+	// which is why this only fails under `go test` and not with a binary the
+	// operator installed. Open the chain for the executor and restore it after.
+	t.Cleanup(makeExecutableByExecutor(t, priv))
 	// PrepareExecPrivilege sets them process-wide.
 	t.Cleanup(func() { agent.SetRunDirMaker(nil); agent.SetSpillDirMaker(nil, nil); agent.SetFileToolIdentity(nil) })
 	if err := PrepareExecPrivilege(&priv, dataDir, "", ""); err != nil {
