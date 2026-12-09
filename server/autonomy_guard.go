@@ -105,12 +105,12 @@ func (s *Server) resolveAutoAsk(ctx context.Context, dec intercept.Decision, too
 			if s.m == nil || s.m.pg == nil {
 				return "", 0, fmt.Errorf("no usable judge model is configured")
 			}
-			prov, usedID, err := s.judgeProvider(pid)
+			prov, judgeCfg, usedID, err := s.judgeProviderConfig(pid)
 			if err != nil {
 				return "", usedID, err
 			}
 			cctx = llmrec.WithWorker(cctx, judgeWorkerLane)
-			text, err := streamCollectText(cctx, prov, system, user, closedJudgeMaxTokens)
+			text, err := streamCollectText(cctx, prov, system, user, collectBudget(judgeCfg, closedJudgeMaxTokens))
 			return text, usedID, err
 		}
 		jctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -377,12 +377,12 @@ func (s *Server) resolveAutoTarget(ctx context.Context, scope intercept.TargetSc
 		if s.m == nil || s.m.pg == nil {
 			return "", 0, fmt.Errorf("no usable judge model is configured")
 		}
-		prov, usedID, err := s.judgeProvider(pid)
+		prov, judgeCfg, usedID, err := s.judgeProviderConfig(pid)
 		if err != nil {
 			return "", usedID, err
 		}
 		cctx = llmrec.WithWorker(cctx, judgeWorkerLane)
-		text, err := streamCollectText(cctx, prov, system, user, closedJudgeMaxTokens)
+		text, err := streamCollectText(cctx, prov, system, user, collectBudget(judgeCfg, closedJudgeMaxTokens))
 		return text, usedID, err
 	}
 	jctx, cancel := context.WithTimeout(ctx, 20*time.Second)

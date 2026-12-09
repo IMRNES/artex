@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
@@ -76,14 +77,14 @@ func clipText(s string, n int) string {
 // runs a one-shot JSON classification with an explanation for every verdict.
 func (s *Server) wireInterceptReviewer() {
 	s.m.interceptor.SetReviewer(func(ctx context.Context, profileID int64, prompt string, input intercept.ReviewInput) (intercept.Decision, error) {
-		prov, profileID, err := s.judgeProvider(profileID)
+		prov, cfg, profileID, err := s.judgeProviderConfig(profileID)
 		if err != nil {
 			return intercept.Decision{ProfileID: profileID}, err
 		}
 		// Tag this call's usage as the "judge" lane so the config page can report
 		// how much the fallback approval has spent, separate from model profiles.
 		ctx = llmrec.WithWorker(ctx, judgeWorkerLane)
-		text, err := reviewCompletion(ctx, prov, prompt, input)
+		text, err := reviewCompletion(ctx, prov, prompt, input, collectBudget(cfg, defaultCollectMaxTokens))
 		if err != nil {
 			return intercept.Decision{ProfileID: profileID}, err
 		}
@@ -95,53 +96,85 @@ func (s *Server) wireInterceptReviewer() {
 	})
 	// Closed mode: one call answers every question; intercept parses and decides.
 	s.m.interceptor.SetCompleter(func(ctx context.Context, profileID int64, system, user string) (string, int64, error) {
-		prov, profileID, err := s.judgeProvider(profileID)
+		prov, cfg, profileID, err := s.judgeProviderConfig(profileID)
 		if err != nil {
 			return "", profileID, err
 		}
 		ctx = llmrec.WithWorker(ctx, judgeWorkerLane)
-		text, err := streamCollectText(ctx, prov, system, user, closedJudgeMaxTokens)
+		text, err := streamCollectText(ctx, prov, system, user, collectBudget(cfg, closedJudgeMaxTokens))
 		return text, profileID, err
 	})
 }
 
-// closedJudgeMaxTokens bounds the closed-question reply: eight short answers
-// with one evidence line of at most 200 characters each.
+// closedJudgeMaxTokens bounds the closed-question reply when the judge profile
+// sends no output cap of its own: eight short answers with one evidence line of
+// at most 200 characters each.
 const closedJudgeMaxTokens = 4096
 
 // defaultCollectMaxTokens is the output budget for the auxiliary single-shot
 // completions (C2 planning/reporting, knowledge distillation, finding review,
-// supervisor).
+// supervisor) when the profile sends no output cap of its own.
 const defaultCollectMaxTokens = 4096
+
+// collectBudget is the output budget for an auxiliary single-shot completion run
+// on the profile cfg describes. The profile's own max_tokens is the operator's
+// setting and wins; fallback is used only when the profile sends no cap at all.
+//
+// The hardcoded fallback used to be the budget for every profile, which
+// truncated production replies: a reasoning model spends the cap on
+// reasoning_content before any text, so a 4096 cap produced replies with
+// 11138–17409 characters of reasoning and 0–5596 characters of text, cut
+// mid-token (#24922, #25172, #25345), and the JSON parser then reported
+// "unexpected EOF" as if the model had answered badly. The profile is
+// configured with a far larger cap and has to be the one that decides.
+func collectBudget(cfg agent.Config, fallback int) int {
+	if cfg.MaxTokens > 0 {
+		return cfg.MaxTokens
+	}
+	return fallback
+}
 
 // judgeProvider resolves the judge profile (0 → active/default) to a provider.
 func (s *Server) judgeProvider(profileID int64) (llm.Provider, int64, error) {
+	prov, cfg, profileID, err := s.judgeProviderConfig(profileID)
+	_ = cfg
+	return prov, profileID, err
+}
+
+// judgeProviderConfig is judgeProvider with the profile's config, so a caller
+// can read the output cap the operator set on that profile.
+func (s *Server) judgeProviderConfig(profileID int64) (llm.Provider, agent.Config, int64, error) {
 	if profileID == 0 {
 		if p, err := s.m.pg.ActiveProfile(); err == nil && p != nil {
 			profileID = p.ID
 		}
 	}
 	if profileID == 0 {
-		return nil, 0, fmt.Errorf("no usable judge model is configured")
+		return nil, agent.Config{}, 0, fmt.Errorf("no usable judge model is configured")
 	}
-	prov, _, ok := s.providerForProfile(profileID)
+	prov, cfg, ok := s.providerForProfile(profileID)
 	if !ok {
-		return nil, profileID, fmt.Errorf("judge model profile %d is unavailable", profileID)
+		return nil, agent.Config{}, profileID, fmt.Errorf("judge model profile %d is unavailable", profileID)
 	}
-	return prov, profileID, nil
+	return prov, cfg, profileID, nil
 }
 
-func reviewCompletion(ctx context.Context, prov llm.Provider, prompt string, input intercept.ReviewInput) (string, error) {
+func reviewCompletion(ctx context.Context, prov llm.Provider, prompt string, input intercept.ReviewInput, maxTokens int) (string, error) {
 	user, err := json.Marshal(input)
 	if err != nil {
 		return "", err
 	}
-	return streamCollectText(ctx, prov, prompt, string(user), 4096)
+	return streamCollectText(ctx, prov, prompt, string(user), maxTokens)
 }
 
 // streamCollectText runs a single non-streaming-style completion (thinking off,
-// low temperature, bounded output) and returns the concatenated text. The
-// budget includes the explanation and complete closing JSON delimiters.
+// low temperature, bounded output) and returns the concatenated text.
+//
+// A reply the provider cut off at the output cap is reported as an error rather
+// than returned as a short answer. Every caller parses this text as JSON, and a
+// truncated object fails with "unexpected EOF" or "no metric in the answer",
+// which names the parser's symptom instead of the cause and hides the one fact
+// the operator needs.
 func streamCollectText(ctx context.Context, prov llm.Provider, system, user string, maxTokens int) (string, error) {
 	temp := 0.0
 	req := llm.CompletionRequest{
@@ -152,15 +185,25 @@ func streamCollectText(ctx context.Context, prov llm.Provider, system, user stri
 		Thinking:    "disabled",
 	}
 	var sb strings.Builder
+	stopReason := ""
 	for ev, err := range prov.Stream(ctx, req) {
 		if err != nil {
 			return "", err
 		}
-		if ev.Type == llm.SETextDelta {
+		switch ev.Type {
+		case llm.SETextDelta:
 			sb.WriteString(ev.Text)
+		case llm.SEMessageDelta:
+			if ev.StopReason != "" {
+				stopReason = ev.StopReason
+			}
 		}
 	}
-	return sb.String(), nil
+	text := sb.String()
+	if stopReason == "max_tokens" {
+		return text, fmt.Errorf("reply truncated at the %d-token output cap (stop_reason=max_tokens, %d characters of text received)", maxTokens, len(text))
+	}
+	return text, nil
 }
 
 // --- intercept rule CRUD ---

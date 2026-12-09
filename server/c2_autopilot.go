@@ -262,13 +262,13 @@ func (s *Server) autopilotPlan(ctx context.Context, prompt string) (string, erro
 			profileID = p.ID
 		}
 	}
-	prov, _, ok := s.providerForProfile(profileID)
+	prov, llmCfg, ok := s.providerForProfile(profileID)
 	if !ok {
 		return "", fmt.Errorf("LLM unavailable")
 	}
 	ctx2, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	return streamCollectText(ctx2, prov, "You are an autonomous red-team AI commander.", prompt, defaultCollectMaxTokens)
+	return streamCollectText(ctx2, prov, "You are an autonomous red-team AI commander.", prompt, collectBudget(llmCfg, defaultCollectMaxTokens))
 }
 
 // ---- AI exploit chain inference ----
@@ -317,14 +317,14 @@ Output JSON only.`
 			profileID = p.ID
 		}
 	}
-	prov, _, ok := s.providerForProfile(profileID)
+	prov, llmCfg, ok := s.providerForProfile(profileID)
 	if !ok {
 		writeErr(w, 502, "LLM unavailable")
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	result, err := streamCollectText(ctx, prov, chainPrompt, "Analyze the attack chain:", defaultCollectMaxTokens)
+	result, err := streamCollectText(ctx, prov, chainPrompt, "Analyze the attack chain:", collectBudget(llmCfg, defaultCollectMaxTokens))
 	if err != nil {
 		writeErr(w, 502, "AI failed: "+err.Error())
 		return
@@ -444,14 +444,14 @@ Generate a Markdown report containing:
 			profileID = p.ID
 		}
 	}
-	prov, _, ok := s.providerForProfile(profileID)
+	prov, llmCfg, ok := s.providerForProfile(profileID)
 	if !ok {
 		writeErr(w, 502, "LLM unavailable")
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	report, err := streamCollectText(ctx, prov, reportPrompt, "Generate the report:", defaultCollectMaxTokens)
+	report, err := streamCollectText(ctx, prov, reportPrompt, "Generate the report:", collectBudget(llmCfg, defaultCollectMaxTokens))
 	if err != nil {
 		writeErr(w, 502, "AI report generation failed: "+err.Error())
 		return

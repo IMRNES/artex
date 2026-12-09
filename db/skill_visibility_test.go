@@ -196,7 +196,7 @@ func TestBuiltinScanSkillsAreVisibleByDefault(t *testing.T) {
 		{"nuclei-scan", "planner", true},
 		{"bbot-recon", "worker", true},
 		{"bbot-recon", "pentest", true},
-		{"nuclei-scan", "reporter", false},
+		{"nuclei-scan", "auto", false},
 		{"bbot-recon", "planner", false},
 	} {
 		ag, err := d.GetAgentByKey(tc.agent)

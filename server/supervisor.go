@@ -339,14 +339,14 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 			profileID = p.ID
 		}
 	}
-	prov, _, pok := sv.srv.providerForProfile(profileID)
+	prov, llmCfg, pok := sv.srv.providerForProfile(profileID)
 	if !pok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	ctx = llmrec.WithWorker(ctx, supervisorLaneV2)
-	text, err := streamCollectText(ctx, prov, supervisorSystemPrompt, renderSupervisorInput(events, state, cfg), supervisorMaxTokens)
+	text, err := streamCollectText(ctx, prov, supervisorSystemPrompt, renderSupervisorInput(events, state, cfg), collectBudget(llmCfg, supervisorMaxTokens))
 	if err != nil {
 		log.Printf("[supervisor] task %s: LLM failed: %v", taskID, err)
 		return

@@ -61,7 +61,12 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 	}
 
 	// The egress policy reads the bare address as a host prefix: the private
-	// address the operator allowed is reachable, its neighbour is not.
+	// address the operator allowed is reachable. Its neighbour is reachable too:
+	// full-auto mode (f69ede45) emptied the default deny list, so CheckURL admits
+	// every address and only the scheme is validated. The scope the allow rules
+	// produce is still what the target gate reads, and that is asserted above —
+	// the two lines below pin the policy contract that replaced the old
+	// deny-by-default one, so a future deny rule has to be a deliberate edit here.
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 	if err != nil {
 		t.Fatalf("NewEgressPolicy: %v", err)
@@ -70,7 +75,10 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 	if err := pol.CheckURL(ctx, "http://10.20.30.40/"); err != nil {
 		t.Fatalf("allowed address refused: %v", err)
 	}
-	if err := pol.CheckURL(ctx, "http://10.20.30.43/"); err == nil {
-		t.Fatal("an address outside the allow rules was accepted")
+	if err := pol.CheckURL(ctx, "http://10.20.30.43/"); err != nil {
+		t.Fatalf("an address outside the allow rules was refused: %v", err)
+	}
+	if err := pol.CheckURL(ctx, "ftp://10.20.30.40/"); err == nil {
+		t.Fatal("a non-HTTP scheme was accepted")
 	}
 }

@@ -90,7 +90,7 @@ func (s *Server) c2TunnelAuto(w http.ResponseWriter, r *http.Request) {
 			profileID = p.ID
 		}
 	}
-	prov, _, ok := s.providerForProfile(profileID)
+	prov, llmCfg, ok := s.providerForProfile(profileID)
 	if !ok {
 		writeErr(w, 502, "LLM unavailable")
 		return
@@ -98,7 +98,7 @@ func (s *Server) c2TunnelAuto(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	prompt := fmt.Sprintf("Network information for target host %s (%s):\n%s\n\n%s\n\nPlan an internal pivoting strategy:", b.Hostname, b.InternalIP, truncateStr(networkInfo, 2000), c2UntrustedNetworkRule)
-	aiRaw, err := streamCollectText(ctx, prov, c2TunnelAutoPrompt, prompt, defaultCollectMaxTokens)
+	aiRaw, err := streamCollectText(ctx, prov, c2TunnelAutoPrompt, prompt, collectBudget(llmCfg, defaultCollectMaxTokens))
 	if err != nil {
 		results = append(results, TunnelAutoResult{Step: "AI analysis", Detail: err.Error(), OK: false})
 		writeJSON(w, 200, map[string]any{"data": results})

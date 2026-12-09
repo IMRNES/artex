@@ -322,7 +322,7 @@ func (s *Server) reviewFinding(id int64) {
 			profileID = p.ID
 		}
 	}
-	prov, _, ok := s.providerForProfile(profileID)
+	prov, llmCfg, ok := s.providerForProfile(profileID)
 	if !ok {
 		s.setFindingReviewFailed(id, "model profile unavailable")
 		return
@@ -330,7 +330,7 @@ func (s *Server) reviewFinding(id int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	ctx = llmrec.WithWorker(ctx, "reviewer")
-	text, err := streamCollectText(ctx, prov, reviewerSystemPrompt, s.buildFindingReviewerPrompt(f), defaultCollectMaxTokens)
+	text, err := streamCollectText(ctx, prov, reviewerSystemPrompt, s.buildFindingReviewerPrompt(f), collectBudget(llmCfg, defaultCollectMaxTokens))
 	if err != nil {
 		log.Printf("[reviewer] finding %d LLM call failed: %v", id, err)
 		_ = s.RequeueFindingReview(id)

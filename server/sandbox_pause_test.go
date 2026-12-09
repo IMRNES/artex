@@ -65,7 +65,19 @@ func newSandboxPauseTestTask(t *testing.T) (*Manager, *Server, *Task) {
 			t.Error(err)
 		}
 	})
-	return m, newAdmissionTestServer(m, nil), task
+	// The server runs with a live context, unlike newAdmissionTestServer's
+	// pre-cancelled one: pauseTaskForSandboxFailure returns at once while the
+	// server is shutting down (5206213d), which is every test built on that
+	// helper. These tests are about the safety pause itself, so the server has
+	// to be running; the context is cancelled on the way out.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	e := NewEngine(m)
+	e.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
+		return new(agent.Planner), new(agent.Worker)
+	})
+	return m, &Server{m: m, engine: e, ctx: ctx, chatBusy: map[string]bool{},
+		chatCancel: map[string]context.CancelCauseFunc{}, taskAgents: map[string]*taskAgentBundle{}}, task
 }
 
 func TestSandboxFailurePersistsPauseAndCanResume(t *testing.T) {

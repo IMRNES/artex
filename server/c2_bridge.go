@@ -58,14 +58,14 @@ func (s *Server) c2AnalyzeAndReport(ctx context.Context, sessionID, hostname, cm
 			profileID = p.ID
 		}
 	}
-	prov, _, ok := s.providerForProfile(profileID)
+	prov, llmCfg, ok := s.providerForProfile(profileID)
 	if !ok {
 		return
 	}
 	llmCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	prompt := fmt.Sprintf("Host: %s\nCommand: %s\nOutput:\n%s\n\n%s\nAnalyse this and extract security findings:", hostname, cmd, truncateStr(output, 3000), c2UntrustedFindingRule)
-	raw, err := streamCollectText(llmCtx, prov, c2FindingPrompt, prompt, defaultCollectMaxTokens)
+	raw, err := streamCollectText(llmCtx, prov, c2FindingPrompt, prompt, collectBudget(llmCfg, defaultCollectMaxTokens))
 	if err != nil {
 		return
 	}
@@ -117,7 +117,7 @@ func (s *Server) c2AIPlanWithKB(sessionID, instruction string) (string, error) {
 			profileID = p.ID
 		}
 	}
-	prov, _, ok := s.providerForProfile(profileID)
+	prov, llmCfg, ok := s.providerForProfile(profileID)
 	if !ok {
 		return "", fmt.Errorf("LLM unavailable")
 	}
@@ -141,7 +141,7 @@ func (s *Server) c2AIPlanWithKB(sessionID, instruction string) (string, error) {
 User instruction: %s
 
 Plan the commands to execute (draw on the knowledge base experience and avoid reconnaissance already covered by existing nodes):`, graphCtx, kbCtx, instruction)
-	result, err := streamCollectText(ctx, prov, c2AISystemPrompt, userPrompt, defaultCollectMaxTokens)
+	result, err := streamCollectText(ctx, prov, c2AISystemPrompt, userPrompt, collectBudget(llmCfg, defaultCollectMaxTokens))
 	if err == nil {
 		planCacheMu.Lock()
 		planCache[cacheKey] = planCacheEntry{plan: result, expires: time.Now().Add(planCacheTTL)}

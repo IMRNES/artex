@@ -835,6 +835,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// (agentsForTask) is exactly what the engine actually drives through the authoritative
 	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction uses Complete to generate the body in one shot.
 	compactor := agent.NewCompactor(plannerRuntime, "task-router")
+	compactor.SetMaxTokens(plannerRuntime.maxTokens) // the digest body follows the same active-profile cap as the planner
 	// A folded digest is a summary of work already done on this target; mirror it
 	// into the cross-task bank so a later task can recall it without expanding
 	// every member.

@@ -58,7 +58,11 @@ func TestProxyPoolActivateAPI(t *testing.T) {
 		t.Fatalf("activate a: HTTP %d, or the address returned: %s", resp.Code, resp.Body.String())
 	}
 	got := decodeProxyPoolDTO(t, resp.Body.Bytes())
-	if !got.Active || got.Applied == nil || !got.Applied.Saved || got.Applied.Recorder != applyOK || got.Applied.BrowserSync != applyOK {
+	// BrowserSync is skipped, not ok: the browser MCP is the Camoufox HTTP
+	// service now, which takes the proxy per call and has no --proxy-server to
+	// write. fbdaf122 fixed the sibling hygiene test for this and left this
+	// assertion behind.
+	if !got.Active || got.Applied == nil || !got.Applied.Saved || got.Applied.Recorder != applyOK || got.Applied.BrowserSync != applySkipped {
 		t.Fatalf("activate a = %+v applied=%+v", got, got.Applied)
 	}
 	if s.m.GlobalProxy() != stored(a.ID) {

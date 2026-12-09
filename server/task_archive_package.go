@@ -443,10 +443,9 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 		root := filepath.Join(parent, entry.Name())
 		raw, err := os.ReadFile(filepath.Join(root, "restore-journal.json"))
 		if os.IsNotExist(err) {
-			// Extraction was interrupted before any destination rename.
-			if err := os.RemoveAll(root); err != nil {
-				errs = append(errs, err)
-			}
+			// Extraction was interrupted before any destination rename: nothing to roll
+			// back, so discarding the directory is housekeeping.
+			discardInertStageDir(root)
 			continue
 		}
 		if err != nil {
@@ -477,9 +476,7 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 			continue
 		}
 		if restored {
-			if err := os.RemoveAll(root); err != nil {
-				errs = append(errs, err)
-			}
+			discardInertStageDir(root)
 			continue
 		}
 		stage := &taskArchiveRestoreFiles{extracted: root, moves: journal.Moves}
@@ -487,11 +484,30 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.RemoveAll(root); err != nil {
-			errs = append(errs, err)
-		}
+		discardInertStageDir(root)
 	}
 	return errors.Join(errs...)
+}
+
+// removeInertStageDir is the removal primitive behind discardInertStageDir. It
+// is a variable so a test can make the removal fail without arranging a
+// filesystem state only an unprivileged identity can reach.
+var removeInertStageDir = os.RemoveAll
+
+// discardInertStageDir removes a staging directory that has nothing left to roll
+// back. Its failure is housekeeping, not recovery: the data is already safe, so
+// the directory is reported and kept instead of being returned as a recovery
+// error.
+//
+// This distinction matters because startup recovery is the only place these run,
+// and any error it returns disables the archive worker for the life of the
+// process. A directory owned by the sandbox runner and unremovable by the panel
+// used to stop every archive until the server was rebuilt, with nothing in the
+// log saying the tree was merely leftover.
+func discardInertStageDir(root string) {
+	if err := removeInertStageDir(root); err != nil {
+		log.Printf("[task-archive] keep inert staging directory %s (nothing to roll back; remove it once its owner permits): %v", root, err)
+	}
 }
 
 // recoverTaskArchiveStages resolves file renames left by an interrupted archive.
@@ -518,11 +534,14 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			// journal — no rename had run, so payload holds nothing — or commit/rollback
 			// failed part-way through removing the root, in which case payload only holds
 			// copies already inside the package. Without a journal there is nothing to
-			// roll back, and reporting an error here keeps the archive worker from ever
-			// starting, so discard the directory instead.
-			if err := os.RemoveAll(root); err != nil {
-				errs = append(errs, err)
-			}
+			// roll back, so the directory is inert: discarding it is housekeeping, and a
+			// failure to discard it must not disable the archive worker.
+			//
+			// That is not hypothetical. A workspace the runner pulled back from a
+			// sandbox could be owned by the runner and unremovable by the panel, which
+			// left this directory in place and stopped every archive for the life of
+			// the process (recovery is startup-only, so a restart never cleared it).
+			discardInertStageDir(root)
 			continue
 		}
 		if err != nil {
@@ -536,7 +555,7 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 		}
 		var journal archiveStageJournal
 		if err := json.Unmarshal(raw, &journal); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("invalid task archive staging journal in %s: %w", entry.Name(), err))
 			continue
 		}
 		if err := validateArchiveStageJournal(dataDir, dirArchiveID, "", 0, journal); err != nil {
@@ -555,9 +574,9 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			}
 		}
 		if archive != nil && archive.ArchivePath != "" && archive.SHA256 != "" {
-			if err := os.RemoveAll(root); err != nil {
-				errs = append(errs, err)
-			}
+			// A committed cold task already has a verified package: the staging copy
+			// has nothing left to roll back.
+			discardInertStageDir(root)
 			continue
 		}
 		stage := &taskArchiveFileStage{dataDir: dataDir, root: root, payload: filepath.Join(root, "payload"), journal: journal}
@@ -579,9 +598,7 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.RemoveAll(root); err != nil {
-			errs = append(errs, err)
-		}
+		discardInertStageDir(root)
 	}
 	return errors.Join(errs...)
 }

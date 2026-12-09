@@ -801,6 +801,13 @@ func (b *DaytonaBackend) pullWorkspace(ctx context.Context, dt *daytonaTask, loc
 }
 
 // pullDir walks one remote directory and writes it under local.
+//
+// A directory this creates is shared with the parent's group and group-writable,
+// like the workspace root the Docker and Kubernetes backends prepare. The panel
+// reads this tree and, for a task archive, renames and deletes it; a directory
+// left owned by the runner at 0o755 cannot be removed by the panel, and the
+// archive worker then disables itself for the life of the process when its
+// staging cleanup fails.
 func (b *DaytonaBackend) pullDir(ctx context.Context, dt *daytonaTask, remote, local string) error {
 	entries, err := b.listDir(ctx, dt, remote)
 	if err != nil {
@@ -810,7 +817,10 @@ func (b *DaytonaBackend) pullDir(ctx context.Context, dt *daytonaTask, remote, l
 		}
 		return err
 	}
-	if err := os.MkdirAll(local, 0o755); err != nil {
+	if err := os.MkdirAll(local, 0o775); err != nil {
+		return err
+	}
+	if err := shareDirWithParentGroup(local); err != nil {
 		return err
 	}
 	for _, e := range entries {

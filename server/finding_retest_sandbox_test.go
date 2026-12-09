@@ -144,7 +144,7 @@ func TestRetestSandboxSharesWorkspaceAndApprovedScope(t *testing.T) {
 	}
 }
 
-func TestRetestSandboxNoSourceTaskDeniesEgress(t *testing.T) {
+func TestRetestSandboxNoSourceTaskGainsNoScope(t *testing.T) {
 	s, fid, _ := newSandboxRetestServer(t)
 	r, _, _, err := s.m.pg.CreateFindingRetest(t.Context(), fid, "https://notes-do-not-authorize.example")
 	if err != nil {
@@ -159,12 +159,19 @@ func TestRetestSandboxNoSourceTaskDeniesEgress(t *testing.T) {
 	if !ok || len(info.ScopeDomains) != 0 || len(info.ScopeCIDRs) != 0 {
 		t.Fatalf("unscoped finding gained egress: %+v", info)
 	}
+	// What an unscoped finding must not gain is scope, and that is asserted
+	// above. The policy no longer refuses an address on its own: full-auto mode
+	// (f69ede45) emptied the default deny list, so ResolveAndCheck admits every
+	// answer — the egress proxy dials whatever it is asked for. This test used to
+	// expect a denial here, which was the deny-by-default contract the fork
+	// dropped; the scope assertion is the part that still holds, and it is the
+	// part that decides whether anything is granted.
 	policy := agent.SandboxEgressPolicy(ctx)
 	policy.Resolver = func(context.Context, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
 	}
-	if _, err := policy.ResolveAndCheck(t.Context(), "notes-do-not-authorize.example"); err == nil {
-		t.Fatal("notes granted egress")
+	if addr, err := policy.ResolveAndCheck(t.Context(), "notes-do-not-authorize.example"); err != nil || addr.String() != "203.0.113.10" {
+		t.Fatalf("policy resolved %v, %v; want the answer it was given", addr, err)
 	}
 }
 

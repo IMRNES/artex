@@ -301,14 +301,14 @@ func (s *Server) c2AIPlan(graphCtx, instruction string) (string, error) {
 			profileID = p.ID
 		}
 	}
-	prov, _, ok := s.providerForProfile(profileID)
+	prov, llmCfg, ok := s.providerForProfile(profileID)
 	if !ok {
 		return "", fmt.Errorf("LLM unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	userPrompt := fmt.Sprintf("Current graph context:\n%s\n\nUser instruction: %s\n\n%s\n\nPlan the commands to execute:", graphCtx, instruction, c2UntrustedGraphRule)
-	return streamCollectText(ctx, prov, c2AISystemPrompt, userPrompt, defaultCollectMaxTokens)
+	return streamCollectText(ctx, prov, c2AISystemPrompt, userPrompt, collectBudget(llmCfg, defaultCollectMaxTokens))
 }
 
 // c2GetOrCreateRoot gets or creates the beacon root node.
