@@ -724,6 +724,13 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if originErr != nil {
 		return actool.Errorf(originErr.Error()), nil
 	}
+	// The tool's own proxy is dialled by net/http, which speaks http, https and
+	// socks5 only. Any other scheme is dialled as a plain HTTP proxy, so it
+	// would send the request in the clear to whatever host it names; refuse it
+	// here, before anything leaves.
+	if err := checkToolProxyScheme(spec); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	// ARTEX_SANDBOX=required: the request leaves from the panel process, not from
 	// the task's worker container and its egress proxy. The task's egress policy
 	// applies here to the URL, to every redirect hop and to every connection
@@ -1102,6 +1109,36 @@ func gateProxyURL(proxy string) string {
 		u.Host = strings.TrimSuffix(u.Host, ":") + ":1080" // u.Host keeps IPv6 brackets
 	}
 	return u.String()
+}
+
+// checkToolProxyScheme refuses a tool proxy that net/http cannot dial: the
+// transport would use any other scheme as a plain HTTP proxy, which sends the
+// request in the clear to whatever host the value names. A proxy that does not
+// parse, or that names no host, is refused too, rather than silently dropped to
+// a direct call. The refusal never quotes the proxy: the value can carry
+// credentials, and this error reaches the model as the tool result.
+func checkToolProxyScheme(spec httpExec) error {
+	p := proxyURLString(spec.Proxy)
+	if p == "" {
+		return nil
+	}
+	u, err := url.Parse(p)
+	if err != nil {
+		// The parser's own error quotes the value, which can carry credentials,
+		// and this error reaches the model as the tool result: keep the reason,
+		// drop the text.
+		return fmt.Errorf("the tool proxy is not a valid URL (invalid port, brackets or escape)")
+	}
+	// net/http speaks exactly these: http, https, socks5 and socks5h (the two
+	// socks spellings are the same dialer, transport.go's schemePort).
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+		if u.Host == "" {
+			return fmt.Errorf("the tool proxy names no host")
+		}
+		return nil
+	}
+	return fmt.Errorf("the tool proxy scheme %q is not supported: use http, https, socks5 or socks5h", u.Scheme)
 }
 
 // proxyURLString returns a proxy address as a URL: a bare host:port gets
