@@ -100,7 +100,9 @@ Test otomatis yang menyertainya (semua lulus):
 1. **Unit baru:** `artex-egress-hosts.service` (loop 15 detik). Sudah enabled.
    Salinannya ada di `docs/examples/artex-egress-hosts.service` dan
    `scripts/egress-proxy-hosts.sh`. Tanpa unit ini, nama proxy tidak bisa
-   di-resolve oleh runner.
+   di-resolve oleh runner. Script itu punya test sendiri,
+   `scripts/test-egress-proxy-hosts.sh`, yang menjalankan satu putaran script
+   asli di bawah `/bin/sh` dengan `docker` di-stub.
 2. **`.env` berubah:** `ARTEX_DAYTONA_EGRESS_PROXY=http://artex-vpn-proxy:8888`.
    Jangan dikembalikan ke IP.
 3. **Container proxy harus bernama `artex-vpn-proxy`.** Kalau dibuat ulang dengan
