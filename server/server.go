@@ -458,6 +458,35 @@ func (s *Server) restoreTaskRuntimes() {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
+	// Resume the tasks a sandbox failure paused, now that the runner has had its
+	// chance to come up. A pause the sandbox layer recorded is not an operator
+	// decision: it happened because the runner was unreachable, and the restart
+	// itself is the fix. Without this a reboot left every task paused forever,
+	// indistinguishable from an operator pause. The health gate below still
+	// applies, so a runner that is not up yet just leaves the task paused.
+	// m.List() rather than the freshly loaded slice: a task already in memory
+	// (an in-process reload) must heal the same way.
+	var sandboxPaused []*Task
+	for _, t := range m.List() {
+		if t == nil || isTerminalStatus(t.lifecycleSnapshot().Status) {
+			continue
+		}
+		if t.PauseReason == agent.AbortSandboxUnavailable.Code {
+			sandboxPaused = append(sandboxPaused, t)
+		}
+	}
+	for _, t := range sandboxPaused {
+		if err := s.checkSandboxReady(s.ctx); err != nil {
+			log.Printf("[sandbox] task %s stays paused: runner still unavailable (%v)", t.ID, err)
+			continue
+		}
+		if _, err := s.applyTaskControlWithCause(t, "resume", agent.AbortSandboxUnavailable); err != nil {
+			log.Printf("[sandbox] task %s auto-resume after sandbox recovery: %v", t.ID, err)
+			continue
+		}
+		s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+			Summary: "Sandbox runner recovered after restart; task resumed automatically"})
+	}
 	// Restore every task that had already been admitted before shutdown. Starting
 	// only the active UI task left other non-queued tasks counted as concurrency
 	// occupants without live loops, which could permanently block the persistent

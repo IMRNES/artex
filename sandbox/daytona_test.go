@@ -996,3 +996,46 @@ func TestDaytonaExecReplacesStaleSandbox(t *testing.T) {
 		t.Fatalf("stale entry was not replaced (created = %d, want 2)", f.created)
 	}
 }
+
+// The egress proxy is part of readiness. A proxy that is down makes every agent
+// command fail while the Daytona API looks healthy, so Ping must report it — that
+// is what turns "every intent says the proxy is dead" into one startup warning.
+func TestDaytonaPingChecksEgressProxy(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	b.cfg.EgressProxy = "http://127.0.0.1:1" // nothing listens on port 1
+	err := b.Ping(context.Background())
+	if err == nil {
+		t.Fatal("Ping accepted an unreachable egress proxy")
+	}
+	if !strings.Contains(err.Error(), "egress proxy") {
+		t.Fatalf("error does not name the proxy: %v", err)
+	}
+	if !IsUnavailable(err) {
+		t.Fatalf("a dead proxy must read as unavailable, not a task failure: %v", err)
+	}
+}
+
+// A proxy configured by container name is resolved to an address, because the
+// sandbox cannot resolve the name itself (it is not on the proxy's network). The
+// name is what survives a restart; the address is what the sandbox gets.
+func TestEgressProxyAddrResolvesName(t *testing.T) {
+	b := &DaytonaBackend{cfg: DaytonaConfig{EgressProxy: "http://localhost:8888"}}
+	got := b.egressProxyAddr(context.Background())
+	if !strings.Contains(got, "127.0.0.1") && !strings.Contains(got, "::1") {
+		t.Fatalf("localhost was not resolved: %q", got)
+	}
+	if !strings.HasSuffix(got, ":8888") {
+		t.Fatalf("port lost while resolving: %q", got)
+	}
+	// An IP literal is passed through untouched.
+	b.cfg.EgressProxy = "http://10.1.2.3:8888"
+	if got := b.egressProxyAddr(context.Background()); got != "http://10.1.2.3:8888" {
+		t.Fatalf("IP literal rewritten: %q", got)
+	}
+	// Unset stays unset.
+	b.cfg.EgressProxy = ""
+	if got := b.egressProxyAddr(context.Background()); got != "" {
+		t.Fatalf("empty proxy became %q", got)
+	}
+}

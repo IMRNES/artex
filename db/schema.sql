@@ -601,6 +601,13 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queue_mode TEXT NOT NULL DEFAULT '';
 -- admission out of the paused state deadline_at is shifted forward by the paused
 -- interval (now() - paused_at) so pause time does not consume the timeout (#1).
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS paused_at TIMESTAMPTZ;
+-- Why the task is paused, as an agent.AbortCause code ('' when the pause was not
+-- recorded). The sandbox layer needs it across a restart: a pause it caused is
+-- not an operator decision, so the task must be resumed automatically once the
+-- runner is healthy again. Without the reason, a restart that began before the
+-- runner was up left the task paused forever, which looked exactly like a user
+-- pause. Every other pause code is left alone.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS pause_reason TEXT NOT NULL DEFAULT '';
 -- Optional task name; backfills old databases. Empty string=unnamed; the frontend falls back to the description.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS category_id BIGINT REFERENCES task_categories(id) ON DELETE SET NULL;

@@ -74,6 +74,7 @@ type Task struct {
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
 	MentorEnabled        bool                   `json:"mentor_enabled"`         // Pentagi-style mentor supervision wraps tool results
 	Preset               string                 `json:"preset,omitempty"`       // methodology preset id injected into planner/worker prompts
+	PauseReason          string                 `json:"pause_reason,omitempty"` // agent.AbortCause code recorded at pause time; survives a restart
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
 	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
 	Store                *pgdb.ExplorationStore `json:"-"`
@@ -1209,6 +1210,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		PlanQuietMode:   pt.PlanQuietMode,
 		CoverageEnabled: pt.CoverageEnabled,
 		Preset:          pt.Preset,
+		PauseReason:     pt.PauseReason,
 		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
@@ -1591,6 +1593,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        ELSE NULL
 	    END,
 	    paused=false,
+	    pause_reason='',
 	    queued=$3,
 	    queued_at=CASE
 	        WHEN NOT $3 THEN NULL
@@ -1632,6 +1635,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
+		t.PauseReason = ""
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
 			state.Paused = false
@@ -1666,6 +1670,15 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 // bootstrap task still performs goal decomposition, but the next enqueue receives
 // a new queued_at timestamp and therefore moves to the FIFO tail.
 func (m *Manager) ApplyTaskPause(id string) error {
+	return m.ApplyTaskPauseWithReason(id, "")
+}
+
+// ApplyTaskPauseWithReason records the pause together with why it happened, as
+// an agent.AbortCause code. The reason is what lets a restart tell a pause the
+// sandbox layer caused (resume it automatically once the runner is healthy) from
+// an operator decision (leave it paused). Empty leaves any recorded reason
+// untouched, so a caller that does not know the cause cannot erase it.
+func (m *Manager) ApplyTaskPauseWithReason(id, reason string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1674,10 +1687,11 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	}
 	var mode string
 	err = m.pg.QueryRow(`UPDATE tasks
-		SET paused=true, queued=false, queued_at=NULL, paused_at=now()
+		SET paused=true, queued=false, queued_at=NULL, paused_at=now(),
+		    pause_reason=CASE WHEN $2='' THEN pause_reason ELSE $2 END
 		WHERE id=$1 AND deleted_at IS NULL AND paused=false
 		  AND status NOT IN ('done','failed','timeout')
-		RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
+		RETURNING COALESCE(queue_mode,'')`, n, reason).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for pause", id)
 	}
@@ -1686,6 +1700,9 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	}
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
+		if reason != "" {
+			t.PauseReason = reason
+		}
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Paused = true
 			state.Queued = false

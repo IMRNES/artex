@@ -103,6 +103,11 @@ type daytonaTask struct {
 	// from, so a later exec with a different scope replaces the sandbox instead
 	// of silently running under the old one.
 	scopeHash string
+	// proxy is the egress proxy address this sandbox was created with. The
+	// sandbox gets it as HTTP_PROXY, and it is re-resolved per task so a
+	// container whose address moved (a reboot, a recreated stack) is followed
+	// instead of leaving a dead proxy in every sandbox's environment.
+	proxy     string
 	cleanupMu sync.Mutex
 }
 
@@ -244,12 +249,88 @@ func (b *DaytonaBackend) EgressProxyConfigured() bool {
 	return b != nil && b.cfg.EgressProxy != ""
 }
 
+// egressProxyAddr returns the proxy URL to hand a sandbox, resolving a
+// container-name host to the address the sandbox can actually reach.
+//
+// The configured value is usually a container name (http://artex-vpn-proxy:8888)
+// rather than an address, because a container's IP changes whenever the stack is
+// recreated — including on every host reboot. That is exactly what broke: the
+// .env pinned 192.168.96.4, the reboot moved the proxy to 192.168.96.7, and every
+// sandbox inherited a dead HTTP_PROXY while the proxy itself was healthy.
+//
+// The sandbox cannot resolve the name (it is not on the proxy's network), so the
+// name is resolved here and the address is passed instead. Resolution failure is
+// not fatal: the name is returned unchanged and the exec's own error names it,
+// which is more useful than refusing to run.
+func (b *DaytonaBackend) egressProxyAddr(ctx context.Context) string {
+	raw := b.cfg.EgressProxy
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return raw
+	}
+	if net.ParseIP(u.Hostname()) != nil {
+		return raw
+	}
+	addrs, err := net.DefaultResolver.LookupHost(ctx, u.Hostname())
+	if err != nil || len(addrs) == 0 {
+		return raw
+	}
+	host := addrs[0]
+	if u.Port() != "" {
+		host = net.JoinHostPort(host, u.Port())
+	}
+	out := *u
+	out.Host = host
+	return out.String()
+}
+
 // Ping proves the API is reachable and the key is accepted.
 func (b *DaytonaBackend) Ping(ctx context.Context) error {
 	if _, err := b.api(ctx, http.MethodGet, "/sandbox?limit=1", nil); err != nil {
 		return fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
 	}
+	// The egress proxy is part of readiness, not a per-intent detail: every
+	// sandbox inherits it as HTTP_PROXY, so a proxy that is unreachable makes
+	// every agent command fail while the Daytona API looks perfectly healthy.
+	// Probing here reports that once, at startup, instead of as a dead-proxy
+	// error inside each intent — the failure that made a reboot look like a
+	// broken sandbox.
+	if err := b.pingEgressProxy(ctx); err != nil {
+		return fmt.Errorf("%w: egress proxy unreachable: %v", ErrDockerUnavailable, err)
+	}
 	return nil
+}
+
+// pingEgressProxy checks the configured egress proxy accepts a TCP connection.
+//
+// It dials the resolved address, which is also what a sandbox is given, so a
+// name that resolves to a stale container fails here rather than in a scan. No
+// HTTP request is made: the proxy is shared with the operator's VPN, and a
+// CONNECT probe would leak a target name to whatever it forwards to.
+func (b *DaytonaBackend) pingEgressProxy(ctx context.Context) error {
+	if b.cfg.EgressProxy == "" {
+		return nil
+	}
+	addr := b.egressProxyAddr(ctx)
+	u, err := url.Parse(addr)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid proxy URL %q", addr)
+	}
+	host := u.Host
+	if u.Port() == "" {
+		host = net.JoinHostPort(u.Hostname(), "80")
+	}
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var d net.Dialer
+	conn, err := d.DialContext(pctx, "tcp", host)
+	if err != nil {
+		return fmt.Errorf("%s: %w", host, err)
+	}
+	return conn.Close()
 }
 
 // WorkerCount returns the number of tracked tasks.
@@ -469,7 +550,8 @@ func (b *DaytonaBackend) Delete(ctx context.Context, taskID string) error {
 // scope changed. A scope change means the sandbox's network allow-list is stale,
 // and Daytona cannot update it in place, so the sandbox is replaced.
 func (b *DaytonaBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*daytonaTask, error) {
-	effectiveCIDRs := daytonaScopeCIDRsWithProxy(scopeDomains, scopeCIDRs, b.cfg.EgressProxy)
+	proxyAddr := b.egressProxyAddr(ctx)
+	effectiveCIDRs := daytonaScopeCIDRsWithProxy(scopeDomains, scopeCIDRs, proxyAddr)
 	hash := daytonaScopeHash(scopeDomains, effectiveCIDRs)
 	unlock, _ := b.lockTask(taskID)
 	defer unlock()
@@ -479,6 +561,13 @@ func (b *DaytonaBackend) ensureTask(ctx context.Context, taskID string, scopeDom
 	b.mu.Unlock()
 	if dt != nil {
 		if dt.scopeHash == hash {
+			// The env is per exec, so a proxy whose address moved is picked up
+			// without replacing the sandbox: re-resolving here is what lets a
+			// reboot that reassigns the proxy container's IP heal on the next
+			// exec instead of leaving every sandbox pointed at a dead address.
+			b.mu.Lock()
+			dt.proxy = proxyAddr
+			b.mu.Unlock()
 			return dt, nil
 		}
 		if err := b.deleteSandbox(ctx, dt.id); err != nil {
@@ -493,6 +582,7 @@ func (b *DaytonaBackend) ensureTask(ctx context.Context, taskID string, scopeDom
 	if err != nil {
 		return nil, err
 	}
+	created.proxy = proxyAddr
 	b.mu.Lock()
 	b.tasks[taskID] = created
 	b.mu.Unlock()
@@ -699,7 +789,7 @@ func (b *DaytonaBackend) execCommand(ctx context.Context, dt *daytonaTask, req E
 	if req.Workdir != "" {
 		body["cwd"] = daytonaRemoteWorkdir(b.cfg.RemoteWorkspace, req.Workdir)
 	}
-	if envs := daytonaExecEnvWithProxy(req.Env, b.cfg.EgressProxy); len(envs) > 0 {
+	if envs := daytonaExecEnvWithProxy(req.Env, dt.proxy); len(envs) > 0 {
 		body["envs"] = envs
 	}
 	raw, err := b.toolbox(ctx, dt, http.MethodPost, "/process/execute", body)

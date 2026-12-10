@@ -124,7 +124,9 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 			pauseCause = agent.AbortPausedByUser
 		}
 		s.engine.Pause(t.ID, pauseCause)
-		if err := s.m.ApplyTaskPause(t.ID); err != nil {
+		// Persist why: a sandbox-caused pause must be recognisable after a
+		// restart so it can heal instead of looking like an operator decision.
+		if err := s.m.ApplyTaskPauseWithReason(t.ID, abortCauseCode(pauseCause)); err != nil {
 			// A safety pause must remain fail-closed if persistence fails. The
 			// operator can retry pause or explicitly resume after recovery.
 			if !wasEnginePaused && !wasQueued && !errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
@@ -211,6 +213,17 @@ func intentSummaryOf(n *db.Node) string {
 		if s, ok := p["summary"].(string); ok {
 			return s
 		}
+	}
+	return ""
+}
+
+// abortCauseCode returns the agent.AbortCause code of err, or "" when err is not
+// one. It is what the pause reason column stores, so a restart can tell causes
+// apart without depending on in-memory state that a restart clears.
+func abortCauseCode(err error) string {
+	var cause *agent.AbortCause
+	if errors.As(err, &cause) {
+		return cause.Code
 	}
 	return ""
 }
