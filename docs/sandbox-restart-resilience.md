@@ -109,11 +109,52 @@ Test otomatis yang menyertainya (semua lulus):
    snapshot — Daytona menolaknya. Runner sekarang menolak konfigurasi itu saat
    startup dengan pesan jelas, bukan gagal per exec.
 
+## Ukuran sandbox
+
+Snapshot aktif adalah **`artex-worker-v11`**: 2 vCPU, 4 GiB memori, 10 GiB disk.
+`.env` harus berisi `ARTEX_DAYTONA_SNAPSHOT=artex-worker-v11`.
+
+Diverifikasi di dalam sandbox (`/process/execute` lewat toolbox):
+
+```
+$ cat /sys/fs/cgroup/memory.max   -> 4294967296
+$ cat /sys/fs/cgroup/cpu.max      -> 200000 100000   (2 vCPU)
+$ nproc                           -> 2
+$ command -v nuclei bbot          -> /usr/local/bin/nuclei, /usr/local/bin/bbot
+```
+
+### Membuat snapshot baru (ukuran tidak bisa diubah di tempat)
+
+Daytona menolak resource saat memakai snapshot, dan snapshot yang sudah `active`
+tidak bisa di-`resize`. Satu-satunya jalan: buat snapshot baru dengan nama baru
+dari image yang sudah ada.
+
+```bash
+DT=$(grep -oP '^ARTEX_DAYTONA_API_KEY=\K.*' /opt/artex/.env)
+curl -s -X POST -H "Authorization: Bearer $DT" -H 'Content-Type: application/json' \
+  http://127.0.0.1:3000/api/snapshots \
+  -d '{"name":"artex-worker-v12","imageName":"registry:6000/daytona/artex-worker:sha-<tag>",
+       "cpu":2,"memory":4,"disk":10}'
+# lalu pantau: GET /api/snapshots/artex-worker-v12 -> state active
+```
+
+Build butuh runner yang **benar-benar bebas**. Ambang yang dipakai Daytona untuk
+memilih *initial runner* adalah `RUNNER_AVAILABILITY_SCORE_THRESHOLD` (10) +
+`RUNNER_INITIAL_RUNNER_SCORE_ADDON` (20) = **30**, dan skornya TOPSIS dari tujuh
+metrik: CPU, memori, disk, CPU teralokasi, memori teralokasi, disk teralokasi,
+dan jumlah sandbox berjalan. Kalau build berhenti di `pending` dengan log
+`Failed to get initial runner: No available runners`, artinya skor di bawah 30.
+
+Penyebab yang pernah kejadian: disk host 86% terpakai karena image lama.
+`docker image prune -a -f` + `docker volume prune -f` menaikkan skor 13 → 69 dan
+build langsung jalan. Jadi urutannya: hapus sandbox yang tidak dipakai, bersihkan
+image/volume, tunggu satu-dua menit sampai heartbeat runner memperbarui skor,
+baru buat snapshot.
+
 ## Sisa risiko
 
-- **Memori sandbox tetap 1 GiB** (batas snapshot `artex-worker-v10`). Pass nuclei
-  `-tags tech,exposure` memuncak ~853 MB, jadi masih muat tetapi mepet. Untuk pass
-  yang lebih lebar, snapshot perlu diperbesar — belum dilakukan di sini.
+- **Ukuran sandbox terikat snapshot.** Untuk memori lebih besar dari 4 GiB,
+  snapshot baru harus dibuat dengan cara di atas; tidak ada jalan lain.
 - **Daytona sendiri** adalah titik tunggal: kalau stack Daytona belum siap saat
   panel start, task tetap paused sampai runner sehat. Perilaku ini disengaja
   (tidak ada fallback host), dan sekarang terlihat sebagai log yang jelas.
