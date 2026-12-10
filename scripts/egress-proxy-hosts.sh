@@ -29,7 +29,12 @@ current() {
 
 apply() {
     ip="$1"
-    have=$(awk -v h="$ENTRY" -v m="$MARK" '$2==h && $3==m {print $1}' /etc/hosts 2>/dev/null)
+    # Read the current entry with the same fixed-string pattern the removal uses.
+    # Comparing awk fields does not work: MARK is "# artex-egress-proxy", so the
+    # tag spans $3 and $4 of the line, and an earlier version compared only $3 to
+    # the whole marker — it never matched, `have` was always empty, the "same
+    # address" check never fired, and /etc/hosts was rewritten every interval.
+    have=$(grep -F " $ENTRY $MARK" /etc/hosts 2>/dev/null | awk '{print $1; exit}') || true
     if [ -z "$ip" ] && [ -z "$have" ]; then
         return 0
     fi
@@ -37,7 +42,7 @@ apply() {
         return 0
     fi
     tmp=$(mktemp)
-    grep -v " $ENTRY $MARK\$" /etc/hosts >"$tmp" 2>/dev/null || true
+    grep -vF " $ENTRY $MARK" /etc/hosts >"$tmp" 2>/dev/null || true
     if [ -n "$ip" ]; then
         printf '%s %s %s\n' "$ip" "$ENTRY" "$MARK" >>"$tmp"
         echo "[egress-hosts] $ENTRY -> $ip"
