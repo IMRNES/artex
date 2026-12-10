@@ -25,7 +25,7 @@ const bbotMaxLineBytes = 64 << 10
 // skipped for exceeding bbotMaxLineBytes.
 func readBbotJSONL(r io.Reader) (bbotIngest, int, error) {
 	var out bbotIngest
-	oversized, err := readJSONLines(r, func(line []byte) {
+	oversized, err := readJSONLines(r, bbotMaxLineBytes, func(line []byte) {
 		res, _ := parseBbotJSONL(bytes.NewReader(line)) // a bytes.Reader never fails
 		out.InScope = append(out.InScope, res.InScope...)
 		out.Intel = append(out.Intel, res.Intel...)

@@ -282,24 +282,63 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 	s.fact(summary, detail)
 }
 
+// scanMaxLineBytes is the hard cap on one scanner JSONL line.
+//
+// The read buffer alone is not a line limit: a nuclei JSONL line carries the
+// full request/response pair and is routinely hundreds of KiB, so treating
+// "longer than the read buffer" as unparseable dropped every match of a real
+// pass (ingest answered events:0, oversized_lines:5, and the agent saw a clean
+// success with nothing written). A long line is buffered up to this cap and
+// parsed; only a line past the cap is counted oversized and skipped, because
+// nothing can parse it without unbounded memory.
+const scanMaxLineBytes = 8 << 20
+
 // readJSONLines calls fn with each non-blank line of r, and returns the number
-// of lines skipped for exceeding bbotMaxLineBytes. fn must not keep the line:
-// its buffer is reused by the next read.
-func readJSONLines(r io.Reader, fn func(line []byte)) (int, error) {
+// of lines skipped for exceeding maxLine. fn must not keep the line: its buffer
+// is reused by the next read.
+func readJSONLines(r io.Reader, maxLine int, fn func(line []byte)) (int, error) {
 	oversized := 0
 	br := bufio.NewReaderSize(r, bbotMaxLineBytes)
+	var pending []byte // a line that outgrew the read buffer, up to scanMaxLineBytes
+	dropping := false  // past the cap: skip chunks until this line ends
 	for {
-		line, err := br.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			for errors.Is(err, bufio.ErrBufferFull) { // drop the rest of the line
-				_, err = br.ReadSlice('\n')
+		chunk, err := br.ReadSlice('\n')
+		bufferFull := errors.Is(err, bufio.ErrBufferFull)
+		if dropping {
+			if !bufferFull {
+				dropping = false
+				if err != nil && !errors.Is(err, io.EOF) {
+					return oversized, err
+				}
+				if errors.Is(err, io.EOF) {
+					return oversized, nil
+				}
 			}
+			continue
+		}
+		if len(pending)+len(chunk) > maxLine {
+			pending = nil
 			oversized++
-			line = nil
+			dropping = bufferFull
+			if bufferFull {
+				continue
+			}
+			if errors.Is(err, io.EOF) {
+				return oversized, nil
+			}
+			if err != nil {
+				return oversized, err
+			}
+			continue
 		}
-		if len(bytes.TrimSpace(line)) > 0 {
-			fn(line)
+		pending = append(pending, chunk...)
+		if bufferFull {
+			continue
 		}
+		if len(bytes.TrimSpace(pending)) > 0 {
+			fn(pending)
+		}
+		pending = pending[:0]
 		if errors.Is(err, io.EOF) {
 			return oversized, nil
 		}

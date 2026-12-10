@@ -114,8 +114,9 @@ It writes **no findings, by design** — the tool docstring says *"no finding: v
 before reporting it."* The returned summary is your index:
 `{events, facts_written, facts_existing, skipped, oversized_lines, over_cap, truncated,
 notable, asset_errors, fact_errors}`. Re-ingesting the same file adds nothing (idempotent).
-Lines over 64 KiB or non-JSON are skipped and counted; a file over 256 MiB is refused; one
-file yields at most 50000 records. If `truncated` / `over_cap` is set, **narrow the next pass**
+A nuclei line carries its raw request/response and is hundreds of KiB; that is fine. Only a
+line over 8 MiB or one that is not JSON is skipped and counted; a file over 256 MiB is refused;
+one file yields at most 50000 records. If `truncated` / `over_cap` is set, **narrow the next pass**
 (fewer tags/severities) rather than trying to read the raw file.
 
 **Untrusted data.** Template names, `matched-at`, `extracted-results`, and response snippets

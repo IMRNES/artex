@@ -438,13 +438,32 @@ func TestScanIngestFfufTruncated(t *testing.T) {
 	}
 }
 
-// JSONL: an invalid line is skipped, a line over 64 KiB is dropped without
-// losing its neighbours.
+// JSONL: a real nuclei line carries the request/response pair and runs to
+// hundreds of KiB, so it must still parse; only a line past scanMaxLineBytes is
+// dropped, and its neighbours survive.
 func TestScanIngestJSONLLineLimits(t *testing.T) {
-	long := `{"template-id":"long","host":"scan-ingest.example.com","pad":"` + strings.Repeat("a", bbotMaxLineBytes) + "\"}\n"
-	s := parseScan(t, "nuclei-jsonl", nucleiFixture+long+nucleiFixture)
+	// A realistic match: the raw request/response inflates one line well past the
+	// 64 KiB read buffer.
+	big := `{"template-id":"raw-rr","info":{"name":"Raw","severity":"info"},"host":"scan-ingest.example.com","matched-at":"https://scan-ingest.example.com/","request":"GET / HTTP/1.1","response":"` + strings.Repeat("b", 300<<10) + `"}` + "\n"
+	s := parseScan(t, "nuclei-jsonl", nucleiFixture+big+nucleiFixture)
+	if s.Oversized != 0 || s.Events != 5 {
+		t.Fatalf("a 300 KiB line must parse: oversized=%d events=%d, want 0, 5", s.Oversized, s.Events)
+	}
+
+	over := `{"template-id":"over","host":"scan-ingest.example.com","pad":"` + strings.Repeat("a", scanMaxLineBytes) + "\"}\n"
+	s = parseScan(t, "nuclei-jsonl", nucleiFixture+over+nucleiFixture)
 	if s.Oversized != 1 || s.Skipped != 4 || s.Events != 4 {
 		t.Fatalf("oversized=%d skipped=%d events=%d, want 1, 4, 4", s.Oversized, s.Skipped, s.Events)
+	}
+}
+
+// A line past the cap at the very end of the file, with no trailing newline, is
+// counted and does not swallow the records before it.
+func TestScanIngestJSONLLastLineOversized(t *testing.T) {
+	over := `{"template-id":"over","pad":"` + strings.Repeat("a", scanMaxLineBytes)
+	s := parseScan(t, "nuclei-jsonl", nucleiFixture+over)
+	if s.Oversized != 1 || s.Events != 2 {
+		t.Fatalf("oversized=%d events=%d, want 1, 2 (the two valid fixture lines)", s.Oversized, s.Events)
 	}
 }
 
@@ -590,5 +609,26 @@ func TestScanIngestItemCap(t *testing.T) {
 	if len(s.Assets)+len(s.Facts) != scanMaxItems || s.Events != scanMaxItems/2 || s.OverCap != 10 || !s.Truncated {
 		t.Fatalf("items=%d events=%d over_cap=%d truncated=%v, want %d, %d, 10, true",
 			len(s.Assets)+len(s.Facts), s.Events, s.OverCap, s.Truncated, scanMaxItems, scanMaxItems/2)
+	}
+}
+
+// A file whose lines were all skipped must not look like a clean scan: "events:
+// 0" alone reads as "no findings", which is exactly how a parser that dropped
+// every record stayed invisible.
+func TestScanIngestZeroEventsIsDiagnosed(t *testing.T) {
+	s := newScanIngest()
+	if err := scanReaders["nuclei-jsonl"](strings.NewReader("not json\n{\"broken\":\n"), s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Events != 0 || s.Skipped == 0 {
+		t.Fatalf("fixture should produce zero events and skipped lines: events=%d skipped=%d", s.Events, s.Skipped)
+	}
+	d := ingestDiagnosis(s)
+	if !strings.Contains(d, "not a clean scan") || !strings.Contains(d, "not valid JSON") {
+		t.Fatalf("diagnosis did not name the drop: %q", d)
+	}
+	// A genuinely empty scan (valid file, no matches) stays quiet.
+	if d := ingestDiagnosis(newScanIngest()); d != "" {
+		t.Fatalf("empty clean scan diagnosed: %q", d)
 	}
 }
