@@ -41,6 +41,9 @@ type fakeDaytona struct {
 	execFunc func(sb *fakeSandbox, body map[string]any) (int, string)
 	// failToolbox makes every toolbox call 500.
 	failToolbox bool
+	// createBody records the last POST /sandbox body, so a test can assert on the
+	// exact create request.
+	createBody map[string]any
 }
 
 type fakeSandbox struct {
@@ -94,6 +97,7 @@ func (f *fakeDaytona) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/sandbox" && r.Method == http.MethodPost:
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
+		f.createBody = body
 		f.created++
 		id := "sb-" + string(rune('a'+f.created-1))
 		state := "started"
@@ -332,6 +336,36 @@ func TestDaytonaRequiresKeyAndSnapshot(t *testing.T) {
 	}
 	if _, err := NewDaytonaBackend(DaytonaConfig{APIKey: "k", Snapshot: "s", AutoDeleteMinutes: 5}); err == nil {
 		t.Fatal("non-zero auto-delete accepted; stopped sandboxes would leak")
+	}
+	// Daytona answers "Cannot specify Sandbox resources when using a snapshot"
+	// with HTTP 400, so sizing configured here fails every exec and reads to the
+	// agent as a broken backend. Refuse it at startup instead.
+	for _, cfg := range []DaytonaConfig{
+		{APIKey: "k", Snapshot: "s", CPU: 2},
+		{APIKey: "k", Snapshot: "s", MemoryGiB: 4},
+		{APIKey: "k", Snapshot: "s", DiskGiB: 10},
+	} {
+		if _, err := NewDaytonaBackend(cfg); err == nil {
+			t.Fatalf("resource sizing accepted alongside a snapshot: %+v", cfg)
+		}
+	}
+}
+
+// A create request must carry no cpu/memory/disk fields: the snapshot owns the
+// sizing, and Daytona rejects a request that names both.
+func TestDaytonaCreateOmitsResourceSizing(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	if _, err := b.Exec(context.Background(), "1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if f.createBody == nil {
+		t.Fatal("no create request recorded")
+	}
+	for _, k := range []string{"cpu", "memory", "disk"} {
+		if _, ok := f.createBody[k]; ok {
+			t.Fatalf("create body carried %q alongside the snapshot: %v", k, f.createBody)
+		}
 	}
 }
 
@@ -918,5 +952,47 @@ func TestDaytonaCreateSandboxIncludesEgressProxyCIDRInAllowList(t *testing.T) {
 	}
 	if !strings.Contains(got, "192.168.96.10/32") {
 		t.Fatalf("networkAllowList = %q, want 192.168.96.10/32", got)
+	}
+}
+
+// A cached sandbox that is gone on Daytona's side must be replaced, not
+// returned forever. Before this, the first exec that timed out stopped the
+// sandbox (autoDelete=0 deletes it), the runner kept the dead entry, and every
+// later exec in that task answered 502 "sandbox task not found" — which the
+// agent reads as a broken backend and gives up on. Intents 27608..27653 on one
+// task were lost that way.
+func TestDaytonaExecReplacesStaleSandbox(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	// A non-empty workspace is what makes the push reach the sandbox; an empty
+	// tree short-circuits before any toolbox call.
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "note.txt"), []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatalf("first exec: %v", err)
+	}
+	if f.created != 1 {
+		t.Fatalf("sandboxes created = %d, want 1", f.created)
+	}
+
+	// Simulate Daytona dropping the sandbox behind the runner's back: the cached
+	// entry stays, its toolbox is gone.
+	b.mu.Lock()
+	for _, dt := range b.tasks {
+		delete(f.sandboxes, dt.id)
+	}
+	b.mu.Unlock()
+
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatalf("exec after the sandbox vanished: %v", err)
+	}
+	if f.created != 2 {
+		t.Fatalf("stale entry was not replaced (created = %d, want 2)", f.created)
 	}
 }

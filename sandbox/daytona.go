@@ -49,8 +49,10 @@ type DaytonaConfig struct {
 	// RemoteWorkspace is the directory inside the sandbox that mirrors it.
 	RemoteWorkspace string
 
-	// CPU, MemoryGiB and DiskGiB size each task sandbox. Zero takes Daytona's
-	// default for the snapshot.
+	// CPU, MemoryGiB and DiskGiB size each task sandbox. They are refused by
+	// NewDaytonaBackend because this backend always creates from a snapshot and
+	// Daytona rejects resources alongside one; the sizing belongs in the
+	// snapshot. Kept so the env vars are parsed and reported, not ignored.
 	CPU       int
 	MemoryGiB int
 	DiskGiB   int
@@ -203,6 +205,14 @@ func NewDaytonaBackend(cfg DaytonaConfig) (*DaytonaBackend, error) {
 		// reconcile: Recover only adopts running sandboxes, so nothing would ever
 		// delete it. Refuse the configuration instead of leaking them.
 		return nil, errors.New("daytona backend: auto_delete_interval must be 0 (delete on stop); a lingering sandbox would be an orphan")
+	}
+	if cfg.CPU > 0 || cfg.MemoryGiB > 0 || cfg.DiskGiB > 0 {
+		// Daytona rejects a create that names both a snapshot and resources
+		// ("Cannot specify Sandbox resources when using a snapshot"). The sizing
+		// therefore lives in the snapshot and setting it here only produces an
+		// HTTP 400 on every exec — which reaches the agent as "the sandbox
+		// backend is broken" and burns a whole intent. Say it once, at startup.
+		return nil, errors.New("daytona backend: ARTEX_DAYTONA_CPU/MEMORY_GIB/DISK_GIB cannot be set with a snapshot (Daytona refuses resources alongside a snapshot); size the snapshot instead")
 	}
 	if cfg.SyncTimeout <= 0 {
 		cfg.SyncTimeout = 5 * time.Minute
@@ -357,7 +367,23 @@ func (b *DaytonaBackend) Exec(ctx context.Context, taskID string, req ExecReques
 	}
 	local := filepath.Join(b.cfg.WorkspaceRoot, taskID)
 	if err := b.pushWorkspace(ctx, dt, local); err != nil {
-		return ExecResponse{}, err
+		// A sandbox the runner still has cached can be gone on Daytona's side: it
+		// was stopped, it expired, or it was deleted after a timeout in an earlier
+		// exec. The cached toolbox URL then 404s or 502s for the rest of the
+		// task's life, and the agent reads that as "the sandbox backend is
+		// broken" — the exact failure that burned intents 27608..27653. Drop the
+		// stale entry and create a fresh sandbox once; the workspace is on the
+		// panel side, so nothing is lost.
+		if !sandboxGone(err) {
+			return ExecResponse{}, err
+		}
+		b.forgetTask(taskID, dt)
+		if dt, err = b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs); err != nil {
+			return ExecResponse{}, err
+		}
+		if err := b.pushWorkspace(ctx, dt, local); err != nil {
+			return ExecResponse{}, err
+		}
 	}
 
 	timeout := time.Duration(req.TimeoutMS) * time.Millisecond
@@ -488,15 +514,6 @@ func (b *DaytonaBackend) createSandbox(ctx context.Context, taskID, scopeHash st
 	}
 	if b.cfg.Target != "" {
 		body["target"] = b.cfg.Target
-	}
-	if b.cfg.CPU > 0 {
-		body["cpu"] = b.cfg.CPU
-	}
-	if b.cfg.MemoryGiB > 0 {
-		body["memory"] = b.cfg.MemoryGiB
-	}
-	if b.cfg.DiskGiB > 0 {
-		body["disk"] = b.cfg.DiskGiB
 	}
 	if allow := daytonaAllowList(scopeDomains, scopeCIDRs); allow != nil {
 		if len(allow.domains) > 0 {
@@ -852,6 +869,31 @@ func (b *DaytonaBackend) pullDir(ctx context.Context, dt *daytonaTask, remote, l
 		}
 	}
 	return nil
+}
+
+// sandboxGone reports whether err means the cached sandbox no longer exists.
+// Daytona answers a dead sandbox with 404, and the toolbox proxy in front of it
+// answers 502 — both mean "the entry this runner holds is stale", not "the
+// backend is broken".
+func sandboxGone(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errDaytonaNotFound) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "HTTP 502") || strings.Contains(msg, "HTTP 404")
+}
+
+// forgetTask drops the cached sandbox for taskID, but only when it is still the
+// entry the caller saw fail: a concurrent exec may already have replaced it.
+func (b *DaytonaBackend) forgetTask(taskID string, dt *daytonaTask) {
+	b.mu.Lock()
+	if b.tasks[taskID] == dt {
+		delete(b.tasks, taskID)
+	}
+	b.mu.Unlock()
 }
 
 // errDaytonaNotFound marks a 404 from the toolbox or control plane.
