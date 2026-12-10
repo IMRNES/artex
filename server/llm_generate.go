@@ -65,10 +65,15 @@ func (s *Server) llmGenerate(ctx context.Context, profileID int64, system, user 
 
 // llmGenerateOne generates with a single profile (the former llmGenerate body).
 func (s *Server) llmGenerateOne(ctx context.Context, pid int64, system, user string, maxTokens int) (string, error) {
-	prov, _, ok := s.providerForProfile(pid)
+	prov, cfg, ok := s.providerForProfile(pid)
 	if !ok {
 		return "", fmt.Errorf("generation model profile %d unavailable", pid)
 	}
+	// The profile's own output cap is the operator's setting and wins over the
+	// caller's fallback. A reasoning model spends the cap on reasoning before any
+	// text, so a caller's 4096 cut the answer mid-token and the caller then read
+	// the short text as a bad model answer (#24922, #25172, #25345).
+	maxTokens = collectBudget(cfg, maxTokens)
 	// Hard wall-clock backstop: the norma qwen/openai compatibility layer may ignore the ctx timeout for streams with no first chunk
 	// or long output (observed: skeleton mutation requests hanging for 6h+) — goroutine output + select on two channels; when the wall
 	// clock fires we return an error immediately and the stuck stream goroutine is reclaimed by GC (connection closed by server/gateway).
