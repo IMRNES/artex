@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +70,26 @@ var scanReaders = map[string]func(io.Reader, *scanIngest) error{
 	"syft-json":     readSyftJSON,
 	"osv-json":      readOsvJSON,
 	"semgrep-json":  readSemgrepJSON,
+}
+
+// formatTool names the scanner behind an ingest format, so a receipt always
+// says which tool ran rather than which parser read the file.
+var formatTool = map[string]string{
+	"nmap-xml":         "nmap",
+	"nuclei-jsonl":     "nuclei",
+	"httpx-jsonl":      "httpx",
+	"ffuf-json":        "ffuf",
+	"naabu-jsonl":      "naabu",
+	"dnsx-jsonl":       "dnsx",
+	"tlsx-jsonl":       "tlsx",
+	"urls-txt":         "gau",
+	"kiterunner-jsonl": "kiterunner",
+	"arjun-json":       "arjun",
+	"graphql-cop":      "graphql-cop",
+	"gitleaks-json":    "gitleaks",
+	"syft-json":        "syft",
+	"osv-json":         "osv-scanner",
+	"semgrep-json":     "semgrep",
 }
 
 // scanFormats is the enum of ingest_scan_output, in the order the tool
@@ -200,6 +222,10 @@ func (t *ToolSet) ingestScanOutput() actool.CoreTool {
 			"format": map[string]any{"type": "string", "enum": scanFormats,
 				"description": "scanner output format"},
 			"path": str("path of the output file, relative to your working directory"),
+			"exit_code": map[string]any{"type": "integer",
+				"description": "optional: the exit status of the scanner that wrote the file. Pass it so the receipt records that the run ended cleanly (0) or wrote partial output and exited non-zero. Omit it when the command was not run through a shell you can read the status from."},
+			"intent_id": map[string]any{"type": "integer",
+				"description": "optional: the intent this scan ran under. Recorded on the receipt so the run is attributable to the work that asked for it, as record_fact does."},
 		}, "format", "path"),
 		Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision { return acperm.Allowed() },
 		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
@@ -215,8 +241,10 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 		return actool.Errorf("ingest_scan_output is not enabled: AssetStore is not initialized"), nil
 	}
 	var a struct {
-		Format string `json:"format"`
-		Path   string `json:"path"`
+		Format   string `json:"format"`
+		Path     string `json:"path"`
+		ExitCode *int   `json:"exit_code"`
+		IntentID *int64 `json:"intent_id"`
 	}
 	if err := json.Unmarshal(in, &a); err != nil {
 		return actool.Errorf("invalid input: " + err.Error()), nil
@@ -234,11 +262,44 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 		return actool.Errorf(err.Error()), nil
 	}
 	defer f.Close()
+	// The receipt is opened before the file is read and closed after the
+	// assets and facts land: a row left in 'running' is a scan that started and
+	// never reported, which is exactly the state the audit could not see before.
+	receiptID, receiptDB, receiptErr := t.openScanReceipt(a.Format, a.IntentID)
+	if receiptErr != nil {
+		out0 := map[string]any{"receipt_error": receiptErr.Error()}
+		return jsonResult(out0)
+	}
+	closeReceipt := func(status, reason, sha string, s *scanIngest) error {
+		if receiptDB == nil {
+			return nil
+		}
+		return receiptDB.FinishScanReceipt(receiptID, status, db.ScanReceipt{
+			TaskID:        t.taskID,
+			ExplorationID: t.ts.ID(),
+			Tool:          receiptTool(a.Format),
+			Format:        a.Format,
+			Target:        scanTarget(s),
+			Status:        status,
+			Reason:        reason,
+			OutputPath:    a.Path,
+			OutputSHA256:  sha,
+			AssetsWritten: len(s.Assets),
+			FactsWritten:  len(s.Facts),
+			Events:        s.Events,
+			ExitCode:      a.ExitCode,
+		})
+	}
+	// The receipt records what the file hashed to, so a later reader can tell
+	// whether the same bytes were ingested twice.
+	hasher := sha256.New()
 	s := newScanIngest()
-	if err := read(io.LimitReader(f, scanMaxFileBytes), s); err != nil {
+	if err := read(io.TeeReader(io.LimitReader(f, scanMaxFileBytes), hasher), s); err != nil {
 		// The parser error can quote the file; it is not returned.
+		_ = closeReceipt(db.ScanFailed, "output could not be parsed as "+a.Format+": "+err.Error(), hex.EncodeToString(hasher.Sum(nil)), s)
 		return actool.Errorf("the file could not be read as " + a.Format + " output"), nil
 	}
+	sha := hex.EncodeToString(hasher.Sum(nil))
 
 	out := map[string]any{
 		"format": a.Format, "hosts": len(s.hosts), "ports": s.Ports, "urls": len(s.urls), "events": s.Events,
@@ -251,6 +312,7 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 		raw, _ := json.Marshal(map[string]any{"assets": s.Assets})
 		r, err := t.insertAssets().Call(ctx, raw, nil)
 		if err != nil || r.IsError {
+			_ = closeReceipt(db.ScanFailed, "writing the ingested assets failed", sha, s)
 			return r, err
 		}
 		var res struct {
@@ -271,13 +333,70 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 	}
 	written, existing, errs, err := t.recordScanFacts(s.Facts)
 	if err != nil {
+		_ = closeReceipt(db.ScanFailed, "writing the ingested facts failed: "+err.Error(), sha, s)
 		return actool.Errorf("facts: " + err.Error()), nil
 	}
 	out["facts_written"], out["facts_existing"] = written, existing
 	if len(errs) > 0 {
 		out["fact_errors"] = errs
 	}
+	// The receipt is closed last, after the assets and facts landed, so a
+	// completed receipt always means the output was ingested and not merely
+	// read. A zero-match scan is a completed receipt with zero counts.
+	if rerr := closeReceipt(db.ScanCompleted, "", sha, s); rerr != nil {
+		out["receipt_error"] = rerr.Error()
+	}
 	return jsonResult(out)
+}
+
+// receiptTool names the scanner behind an ingest format, so a receipt always
+// says which tool ran rather than which parser read the file.
+func receiptTool(format string) string {
+	if tool := formatTool[format]; tool != "" {
+		return tool
+	}
+	return format
+}
+
+// scanTarget is the target a receipt names: the first host or URL the output
+// covered. An empty answer is honest — some formats (a syft inventory, a
+// gitleaks report on a repo) have no network target.
+func scanTarget(s *scanIngest) string {
+	for u := range s.urls {
+		return u
+	}
+	for h := range s.hosts {
+		return h
+	}
+	return ""
+}
+
+// openScanReceipt opens a receipt for this ingest. A task-less run (a test, a
+// maintenance pass) writes no receipt: there is no task for it to belong to,
+// and nil, nil means exactly that.
+func (t *ToolSet) openScanReceipt(format string, intentID *int64) (int64, *db.DB, error) {
+	if t.ts == nil || t.taskID <= 0 {
+		return 0, nil, nil
+	}
+	d := t.ts.DB()
+	if d == nil {
+		return 0, nil, errors.New("scan receipt needs a database store")
+	}
+	var intent int64
+	if intentID != nil {
+		intent = *intentID
+	}
+	id, err := d.StartScanReceipt(db.ScanReceipt{
+		TaskID:        t.taskID,
+		ExplorationID: t.ts.ID(),
+		IntentID:      intent,
+		Tool:          receiptTool(format),
+		Format:        format,
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return id, d, nil
 }
 
 // ingestDiagnosis explains a run that produced nothing while lines were skipped.

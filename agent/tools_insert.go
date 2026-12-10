@@ -731,6 +731,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.ingestBbot(),
 		// scanner output (nmap -oX) by path, without the raw output.
 		t.ingestScanOutput(),
+		// a deliberate skip is a receipt too: without it the assessment gate
+		// could only be satisfied by scanning, even when the RoE forbids it.
+		t.recordScanSkip(),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),

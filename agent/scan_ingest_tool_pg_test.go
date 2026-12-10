@@ -37,9 +37,11 @@ func TestIngestScanOutputPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	tool := tsx.ingestScanOutput()
+	// The intent the scan ran under, so the receipt is attributable to it.
+	intentID := addGuardNode(t, store, db.KindIntent, map[string]any{"title": "baseline port scan"}, "open")
 	call := func(path string) (map[string]any, actool.Result) {
 		t.Helper()
-		in, _ := json.Marshal(map[string]string{"format": "nmap-xml", "path": path})
+		in, _ := json.Marshal(map[string]any{"format": "nmap-xml", "path": path, "intent_id": intentID})
 		res, err := tool.Call(context.Background(), in, &actool.ToolContext{WorkingDir: dir})
 		if err != nil {
 			t.Fatal(err)
@@ -74,6 +76,26 @@ func TestIngestScanOutputPG(t *testing.T) {
 	if res.IsError || first["facts_written"] != 2.0 || first["assets_written"] != 6.0 || first["fact_errors"] != nil || first["asset_errors"] != nil {
 		t.Fatalf("first ingestion: %s", res.Flatten())
 	}
+	// F1/F6: the ingest leaves a completed receipt naming the scanner, what it
+	// produced and the file's hash. Without it "the scan matched nothing" and
+	// "no scan ran" are the same state, which is what the audit could not tell
+	// apart.
+	recs, rerr := d.ListScanReceipts(task.ID, 0)
+	if rerr != nil || len(recs) != 1 {
+		t.Fatalf("want one scan receipt after the first ingest, got %d (%v)", len(recs), rerr)
+	}
+	if rec := recs[0]; rec.Status != db.ScanCompleted || rec.Tool != "nmap" || rec.Format != "nmap-xml" {
+		t.Fatalf("receipt = %+v, want a completed nmap/nmap-xml receipt", rec)
+	}
+	if recs[0].OutputSHA256 == "" || recs[0].OutputPath != "scan.xml" {
+		t.Fatalf("receipt must record the file and its hash, got path=%q sha=%q", recs[0].OutputPath, recs[0].OutputSHA256)
+	}
+	if recs[0].Events != 3 || recs[0].FactsWritten != 2 {
+		t.Fatalf("receipt counts = events %d facts %d, want 3 events and 2 facts", recs[0].Events, recs[0].FactsWritten)
+	}
+	if recs[0].IntentID != intentID {
+		t.Fatalf("receipt intent = %d, want %d: a run must be attributable to the intent that asked for it", recs[0].IntentID, intentID)
+	}
 	if n := count(`SELECT count(*) FROM assets WHERE type='ip' AND ip IN ('198.51.100.77','2001:db8::77')`); n != 2 {
 		t.Fatalf("%d ip assets, want 2", n)
 	}
@@ -101,6 +123,9 @@ func TestIngestScanOutputPG(t *testing.T) {
 	if a, f := count(`SELECT count(*) FROM assets WHERE `+assetsWhere), facts(); a != assets || f != nFacts {
 		t.Fatalf("re-ingestion: %d assets and %d facts, first run %d and %d", a, f, assets, nFacts)
 	}
+	if recs, _ := d.ListScanReceipts(task.ID, 0); len(recs) != 2 {
+		t.Fatalf("re-ingestion must leave its own receipt, got %d", len(recs))
+	}
 
 	// A symlink in the working directory leading outside it is refused.
 	outside := filepath.Join(t.TempDir(), "secret.xml")
@@ -114,6 +139,11 @@ func TestIngestScanOutputPG(t *testing.T) {
 		if _, res := call(p); !res.IsError {
 			t.Fatalf("%s accepted: %s", p, res.Flatten())
 		}
+	}
+	// A refused path never opened a receipt: the refusal happens before the
+	// file is read, so nothing is left in 'running'.
+	if sum, _ := d.ScanReceiptsForTask(task.ID); len(sum.Running) != 0 {
+		t.Fatalf("a refused path left %d running receipt(s)", len(sum.Running))
 	}
 }
 

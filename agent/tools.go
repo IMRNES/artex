@@ -1653,6 +1653,15 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			if err != nil || goalNode == nil || goalNode.Kind != db.KindGoal {
 				return actool.Errorf("goal_id must be a goal node of this task (related-task goals are read-only)"), nil
 			}
+			// F1/F6: a goal whose text claims the target was assessed needs a
+			// scanner receipt, not just evidence that one thing was proved. The
+			// gate reads receipts, never finding counts, so a zero-match scan
+			// counts and a scanner nobody ran does not.
+			if claimText := goalText(goalNode); isAssessmentClaim(claimText + " " + a.Reason) {
+				if serr := missingScanReceiptErrorForClaim(t.ts, t.taskID, claimText+" "+a.Reason); serr != nil {
+					return actool.Errorf(serr.Error()), nil
+				}
+			}
 			// Task-local only: evidence from a linked/source task must never close this task's goal.
 			evidenceNode, err := t.ts.GetNode(ev)
 			if err != nil || evidenceNode == nil || (evidenceNode.Kind != db.KindFact && evidenceNode.Kind != db.KindFinding) {
@@ -1798,6 +1807,11 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 				if gerr := missingDiscoveryCoverageErrorForClaim(t.ts, a.Reason); gerr != nil {
 					return actool.Errorf(gerr.Error()), nil
 				}
+			}
+			// F1/F6: the same receipt gate prove_goal applies, checked here too so
+			// goal_met cannot be the path that skips it.
+			if serr := missingScanReceiptErrorForClaim(t.ts, t.taskID, a.Reason); serr != nil {
+				return actool.Errorf(serr.Error()), nil
 			}
 			goals, err := t.ts.ListByKind(db.KindGoal, 1000)
 			if err != nil {
