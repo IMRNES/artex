@@ -306,6 +306,14 @@ func run() int {
 	} else {
 		server.LogSandboxOffBanner()
 	}
+	// Tool availability is read where commands run: the runner image in sandbox
+	// mode, the panel host when the sandbox is off. Never from this process when
+	// tasks execute elsewhere.
+	if c, ok := sandboxClient.(server.ToolProbeClient); ok {
+		server.InstallToolProbe(c, sandboxCfg.Mode)
+	} else {
+		server.InstallToolProbe(nil, sandboxCfg.Mode)
+	}
 
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	// Cross-task memory (docs/hindsight-memory-plan.md). Off unless

@@ -37,6 +37,8 @@ func TestEmbeddedIntelDatasets(t *testing.T) {
 	if !repOnly401.AuthFailureDetected {
 		t.Fatalf("expected AuthFailureDetected when only 401 is present, got %+v", repOnly401)
 	}
+	SetToolProbe(LookPathProbe())
+	defer SetToolProbe(nil)
 	cat := SearchToolCatalog("recon", "dns_tls", "", "")
 	if len(cat) == 0 {
 		t.Fatal("expected dns_tls recon tools in catalog")

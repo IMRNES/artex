@@ -118,6 +118,15 @@ func (c *Client) Exec(ctx context.Context, taskID string, req ExecRequest) (Exec
 	return out, err
 }
 
+// ProbeTools calls POST /v1/tools/probe and returns the binaries the runner
+// image reports carrying. Unknown is true when the runner could not answer,
+// which the caller must report as unknown availability, not as absent tools.
+func (c *Client) ProbeTools(ctx context.Context, names []string) (ToolProbeResponse, error) {
+	var out ToolProbeResponse
+	err := c.doJSON(ctx, http.MethodPost, "/v1/tools/probe", ToolProbeRequest{Names: names}, &out)
+	return out, err
+}
+
 // Kill calls POST /v1/tasks/{id}/kill.
 func (c *Client) Kill(ctx context.Context, taskID string) (KillResponse, error) {
 	if err := ValidateTaskID(taskID); err != nil {

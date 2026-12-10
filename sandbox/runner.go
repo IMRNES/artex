@@ -50,6 +50,7 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
+	rs.mux.HandleFunc("POST /v1/tools/probe", rs.withAuth(rs.handleToolProbe))
 	return rs, nil
 }
 
@@ -155,6 +156,36 @@ func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, DeleteResponse{Deleted: true})
+}
+
+// ToolProber is a Backend that can say which binaries its worker image carries.
+// A backend that cannot answer (Daytona, Kubernetes today) leaves availability
+// unknown, which is reported as such rather than as "absent".
+type ToolProber interface {
+	ProbeWorkerTools(ctx context.Context, names []string) ([]ToolProbe, error)
+}
+
+func (rs *RunnerServer) handleToolProbe(w http.ResponseWriter, r *http.Request) {
+	var req ToolProbeRequest
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<16))
+	if err := dec.Decode(&req); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	prober, ok := rs.backend.(ToolProber)
+	if !ok {
+		writeRunnerJSON(w, http.StatusOK, ToolProbeResponse{Unknown: true, Reason: "this backend has no worker tool probe"})
+		return
+	}
+	tools, err := prober.ProbeWorkerTools(r.Context(), req.Names)
+	if err != nil {
+		// The probe did not run: say unknown, never an empty list, which would
+		// read as "the image carries none of them".
+		log.Printf("[runner] tool probe failed: %v", err)
+		writeRunnerJSON(w, http.StatusOK, ToolProbeResponse{Unknown: true, Reason: err.Error()})
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, ToolProbeResponse{Tools: tools})
 }
 
 func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {

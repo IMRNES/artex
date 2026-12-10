@@ -110,6 +110,22 @@ type DeleteResponse struct {
 	Deleted bool `json:"deleted"`
 }
 
+// ToolProbeRequest is the body of POST /v1/tools/probe: the binaries to ask the
+// runner image about.
+type ToolProbeRequest struct {
+	Names []string `json:"names"`
+}
+
+// ToolProbeResponse is the body of POST /v1/tools/probe. Tools lists only the
+// binaries the image reports carrying; Unknown is set when the backend cannot
+// answer at all (no probe implementation, image missing), which the panel
+// reports as unknown availability rather than absent.
+type ToolProbeResponse struct {
+	Tools   []ToolProbe `json:"tools"`
+	Unknown bool        `json:"unknown,omitempty"`
+	Reason  string      `json:"reason,omitempty"`
+}
+
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
 	OK                    bool   `json:"ok"`
