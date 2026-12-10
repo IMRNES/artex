@@ -1,0 +1,30 @@
+2026/12/09 16:51:35 INFO [egress] noise profile active profile=off
+--- FAIL: TestWebFetchDialerWiredOnEveryAgentKind (3.52s)
+    --- FAIL: TestWebFetchDialerWiredOnEveryAgentKind/worker (0.89s)
+        webfetch_dialer_test.go:183: pinned: hits=0 dialled [], want the pinned address
+    --- FAIL: TestWebFetchDialerWiredOnEveryAgentKind/planner (0.90s)
+        webfetch_dialer_test.go:183: pinned: hits=0 dialled [], want the pinned address
+    --- FAIL: TestWebFetchDialerWiredOnEveryAgentKind/pentest (0.80s)
+        webfetch_dialer_test.go:183: pinned: hits=0 dialled [], want the pinned address
+    --- FAIL: TestWebFetchDialerWiredOnEveryAgentKind/chat (0.93s)
+        webfetch_dialer_test.go:183: pinned: hits=0 dialled [], want the pinned address
+--- FAIL: TestWebFetchProxiedDialIsTheProxy (0.88s)
+    webfetch_dialer_test.go:218: dialled [] after 0 lookups, want the proxy only
+--- FAIL: TestWebFetchRetryAfterLiveSwitchIsPinned (0.97s)
+    webfetch_dialer_test.go:254: pinned target through the retry: error=true out="Error fetching URL: Get \"http://a.example:39919/\": dial tcp: lookup a.example on 100.100.100.100:53: no such host"
+--- FAIL: TestWebFetchRedirectCheckWiredOnEveryAgentKind (3.49s)
+    --- FAIL: TestWebFetchRedirectCheckWiredOnEveryAgentKind/worker (0.98s)
+        webfetch_redirect_test.go:154: the redirect was followed to a target no pin covers
+    --- FAIL: TestWebFetchRedirectCheckWiredOnEveryAgentKind/planner (0.88s)
+        webfetch_redirect_test.go:154: the redirect was followed to a target no pin covers
+    --- FAIL: TestWebFetchRedirectCheckWiredOnEveryAgentKind/pentest (0.79s)
+        webfetch_redirect_test.go:154: the redirect was followed to a target no pin covers
+    --- FAIL: TestWebFetchRedirectCheckWiredOnEveryAgentKind/chat (0.84s)
+        webfetch_redirect_test.go:154: the redirect was followed to a target no pin covers
+--- FAIL: TestWebFetchGatedScopeHasNoDirectRetry (0.34s)
+    webfetch_redirect_test.go:182: proxied fetch: error=false out="[200 OK] http://127.0.0.1:36547/start\nredirect-target-reached", want the proxy's error
+--- FAIL: TestResetWorkerSessionClearsTranscriptAndStartsFresh (0.46s)
+    worker_restart_test.go:79: fresh run messages = 2, want 1
+FAIL
+FAIL	github.com/Autumn-27/artex/agent	9.846s
+FAIL

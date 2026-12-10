@@ -1,0 +1,35 @@
+{
+  "source_revision": "8a3b65e8b28bfc37592be1d53b8a4ffd3dfdbd19",
+  "image": "ghcr.io/imrnes/artex-worker:sha-a8e4be84805192370ac140b2b267f419425af13c",
+  "network": "none; fixture target/proxy on same container loopback",
+  "uid": 10001,
+  "gid": 10001,
+  "nuclei_version": "3.11.1",
+  "nuclei_templates_visible": 13899,
+  "files": {
+    "ffuf.json": {
+      "bytes": 2061,
+      "sha256": "ef6c1caf60815596ff02d8b857c5681cd8441cdaed21d1d230f152d4e04faff7"
+    },
+    "gitleaks.json": {
+      "bytes": 432,
+      "sha256": "523dc164371dd2e980cba5e141ee1278be107cc2b1a265614824e96f2500f370"
+    },
+    "httpx.jsonl": {
+      "bytes": 502,
+      "sha256": "16970f350de7665e54404672bcd0b6cf298dbfbc05ae5fcdb84a09d05e33b66f"
+    },
+    "katana.jsonl": {
+      "bytes": 1140,
+      "sha256": "d34fde89b5e1014c377bc01d92804ff63983dcaa4f1fa524f67a97d0cf9a8a09"
+    },
+    "nuclei.jsonl": {
+      "bytes": 1670,
+      "sha256": "8801591fb3daaa157c246c77043fd871cf48a8f83b6d757216bd3c543fd3013b"
+    },
+    "syft.json": {
+      "bytes": 1184,
+      "sha256": "03238c7e6ac726c3fcc8c5476c773a143d10760d464b1367efe33597f4f10f3e"
+    }
+  }
+}

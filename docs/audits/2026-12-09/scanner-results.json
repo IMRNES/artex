@@ -1,0 +1,39 @@
+{
+  "nuclei": {
+    "exit": 0,
+    "target_requests": 1,
+    "proxy_requests": 1,
+    "stderr_tail": ""
+  },
+  "httpx": {
+    "exit": 0,
+    "target_requests": 1,
+    "proxy_requests": 1,
+    "stderr_tail": ""
+  },
+  "ffuf": {
+    "exit": 0,
+    "target_requests": 2,
+    "proxy_requests": 2,
+    "stderr_tail": ""
+  },
+  "katana": {
+    "exit": 0,
+    "target_requests": 2,
+    "proxy_requests": 3,
+    "stderr_tail": ""
+  },
+  "gitleaks": {
+    "exit": 1,
+    "target_requests": 0,
+    "proxy_requests": 0,
+    "stderr_tail": "\u001b[90m4:54PM\u001b[0m \u001b[32mINF\u001b[0m \u001b[1mscanned ~10585 bytes (10.59 KB) in 4.44ms\u001b[0m\n\u001b[90m4:54PM\u001b[0m \u001b[33mWRN\u001b[0m \u001b[1mleaks found: 1\u001b[0m\n"
+  },
+  "syft": {
+    "exit": 0,
+    "target_requests": 0,
+    "proxy_requests": 0,
+    "stderr_tail": ""
+  },
+  "assertions": "passed: nuclei match via proxy; httpx 200; ffuf marker; gitleaks synthetic token; syft requests package"
+}

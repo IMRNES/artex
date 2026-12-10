@@ -1,0 +1,5 @@
+--- FAIL: TestBuiltinScanSkillsAreVisibleByDefault (3.03s)
+    skill_visibility_test.go:204: agent "reporter" missing: <nil>
+FAIL
+FAIL	github.com/Autumn-27/artex/db	3.041s
+FAIL

@@ -1,0 +1,22 @@
+[
+ {
+  "RuleID": "artex-audit-token",
+  "Description": "Synthetic audit marker",
+  "StartLine": 1,
+  "EndLine": 1,
+  "StartColumn": 1,
+  "EndColumn": 28,
+  "Match": "REDACTED",
+  "Secret": "REDACTED",
+  "File": "fixture-secret.txt",
+  "SymlinkFile": "",
+  "Commit": "",
+  "Entropy": 4.324863,
+  "Author": "",
+  "Email": "",
+  "Date": "",
+  "Message": "",
+  "Tags": [],
+  "Fingerprint": "fixture-secret.txt:artex-audit-token:1"
+ }
+]

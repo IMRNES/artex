@@ -1,0 +1,68 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	actool "github.com/Autumn-27/norma/tool"
+	"os"
+)
+
+func main() {
+	dsn, _, err := db.DSN()
+	must(err)
+	d, err := db.Open(dsn)
+	must(err)
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("workflow audit real scanner outputs", "[targetless] Parse loopback fixture scan output only", db.TaskCreateOptions{})
+	must(err)
+	defer d.DeleteTask(task.ID)
+	ts := d.Exploration(task.ExplorationID)
+	tools := agent.NewToolSet(ts, "audit-worker")
+	tools.SetTaskID(task.ID)
+	tools.SetAssetStore(d.Assets(), d.Companies())
+	var tool actool.CoreTool
+	for _, candidate := range tools.WorkerTools() {
+		if candidate.Name() == "ingest_scan_output" {
+			tool = candidate
+			break
+		}
+	}
+	if tool == nil {
+		panic("ingest tool missing")
+	}
+	ctx := context.Background()
+	tc := &actool.ToolContext{WorkingDir: os.Args[1]}
+	for _, pair := range [][2]string{{"nuclei-jsonl", "nuclei.jsonl"}, {"httpx-jsonl", "httpx.jsonl"}, {"ffuf-json", "ffuf.json"}, {"gitleaks-json", "gitleaks.json"}, {"syft-json", "syft.json"}} {
+		input, _ := json.Marshal(map[string]string{"format": pair[0], "path": pair[1]})
+		for i := 0; i < 2; i++ {
+			r, e := tool.Call(ctx, input, tc)
+			must(e)
+			if r.IsError {
+				panic(r.Flatten())
+			}
+			fmt.Printf("%s pass %d: %s\n", pair[0], i+1, r.Flatten())
+			var out map[string]any
+			must(json.Unmarshal([]byte(r.Flatten()), &out))
+			if pair[0] == "nuclei-jsonl" && i == 0 && out["events"] != float64(1) {
+				panic("expected real nuclei match")
+			}
+			if i == 1 && out["facts_written"] != float64(0) {
+				panic("duplicate fact")
+			}
+		}
+	}
+	var n int
+	must(d.QueryRow("SELECT COUNT(*) FROM findings WHERE task_id=$1", task.ID).Scan(&n))
+	if n != 0 {
+		panic("scan ingestion created unverified finding")
+	}
+	fmt.Println("PASS: actual scanner outputs ingested; repeat ingestion is idempotent; no finding auto-created")
+}
+func must(e error) {
+	if e != nil {
+		panic(e)
+	}
+}

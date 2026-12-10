@@ -1,0 +1,174 @@
+{
+  "status": "completed_not_clean",
+  "checks": {
+    "go_build": "passed",
+    "go_vet": "passed",
+    "web_typecheck": "passed",
+    "web_static_build": "passed",
+    "web_tests": {
+      "passed": 348,
+      "failed": 0,
+      "skipped": 0
+    },
+    "shellcheck": "passed",
+    "python_compileall": "passed",
+    "scanner_runtime": "passed",
+    "actual_output_ingest": "passed"
+  },
+  "previous_run": {
+    "status": "not_clean",
+    "notes": [
+      "DB and server initially exceeded 180s per-package deadline.",
+      "DB rerun at 600s: 727 pass and 1 failure (missing reporter fixture).",
+      "Server rerun lost PostgreSQL test connectivity; connection-refused failures are environment failures.",
+      "Temporary raw logs disappeared during environment restart; committed-workspace audit artifacts preserved."
+    ],
+    "failure_events_preserved": {
+      "assertion_or_parent_failure": 72,
+      "environment_database_unavailable": 122
+    }
+  },
+  "current_run": {
+    "command": "ARTEX_PG_DSN=<dedicated-loopback-test-db> go test -json -p 2 -timeout 600s ./...",
+    "database": "artex-workflow-audit-pg on 127.0.0.1:55439",
+    "log": "/root/.cache/artex-workflow-audit-20261209/go-test.jsonl",
+    "status": "failed",
+    "test_events": {
+      "pass": 5458,
+      "skip": 29,
+      "fail": 80
+    },
+    "package_results": {
+      "pass": 37,
+      "skip": 5,
+      "fail": 4
+    },
+    "failed_packages": [
+      "github.com/Autumn-27/artex/agent",
+      "github.com/Autumn-27/artex/intercept",
+      "github.com/Autumn-27/artex/db",
+      "github.com/Autumn-27/artex/server"
+    ],
+    "timeouts": [],
+    "test_db_connection_refused_events": 0,
+    "skipped_tests": [
+      {
+        "package": "github.com/Autumn-27/artex/agent",
+        "test": "TestRunAsFileToolIdentityFailsClosed"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/agent",
+        "test": "TestLiveFindingRoundTrip"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/agent",
+        "test": "TestLiveRecallAbstains"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/sandbox",
+        "test": "TestArtexPotArtifactClassesStayContained"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/sandbox",
+        "test": "TestDockerSandboxE2EContainment"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/sandbox",
+        "test": "TestDockerTimeoutRemovesDetachedChild"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/sandbox",
+        "test": "TestDockerCommandExit124KeepsWorker"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/sandbox",
+        "test": "TestKubeChartPolicy"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/sandbox",
+        "test": "TestKubeSandboxE2E"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaCarrierEndToEndInJVM"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestClientJavaCarrierRoundTrip"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestBuildJavaPayload"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaPayloadRunsInJVM"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaPayloadFileOps"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaPayloadProcList"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaPayloadNetList"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaPayloadNetScan"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaPayloadDB"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaPayloadServletList"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaPayloadJarLoad"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaPayloadScreenshot"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaPayloadZip"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/webshell",
+        "test": "TestJavaPayloadZipSlip"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/server",
+        "test": "TestExecDropShimNoNewPrivsHelper"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/server",
+        "test": "TestResolveExecPrivilegeWithoutRoot"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/server",
+        "test": "TestLiveContextReview"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/server",
+        "test": "TestFindLocalTaskPIDsSelectsOnlyItsTask/executor_uid"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/server",
+        "test": "TestReportVisualSample"
+      },
+      {
+        "package": "github.com/Autumn-27/artex/server",
+        "test": "TestTaskArchiveSandboxDocker"
+      }
+    ],
+    "database_auth_initial": "loopback trust: three password-refusal assertions invalid; rerun under SCRAM separately"
+  }
+}
