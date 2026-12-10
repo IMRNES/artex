@@ -2284,6 +2284,18 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
+	// Every declared credential is checked before the task row exists: a bad
+	// entry used to fail the request after the task and its exploration had
+	// already committed, so the UI showed a failed create beside a partial task.
+	for _, c := range req.Credentials {
+		if err := db.ValidateTaskCredentialInput(db.TaskCredentialInput{
+			Domain: c.Domain, Username: c.Username, Password: c.Password,
+			Source: "user", Note: c.Note,
+		}); err != nil {
+			writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
+			return
+		}
+	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,

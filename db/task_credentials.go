@@ -38,6 +38,14 @@ type TaskCredentialInput struct {
 
 var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
 
+// ValidateTaskCredentialInput reports whether one upsert would be accepted,
+// without writing anything: the create path checks every declared credential
+// before the task row exists, so a bad entry cannot leave a partial task.
+func ValidateTaskCredentialInput(in TaskCredentialInput) error {
+	_, err := in.normalize()
+	return err
+}
+
 func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	in.Domain = strings.TrimSpace(in.Domain)
 	in.Username = strings.TrimSpace(in.Username)

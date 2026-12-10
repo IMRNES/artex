@@ -18,6 +18,11 @@ func TestTaskCredentialsFlow(t *testing.T) {
 	var created struct {
 		ID string `json:"id"`
 	}
+	// The rejected create is asserted against the highest id that exists before
+	// it, not against a count by description: rows from an earlier run of this
+	// test (or from the pre-fix binary) share the description and would make a
+	// count read as a row this request wrote.
+	beforeTask, beforeExpl := maxID(t, s.m.PG(), "tasks"), maxID(t, s.m.PG(), "explorations")
 	resp := request("POST", "/api/tasks", `{
 		"description": "credential flow test",
 		"goal": "Verify credential handling against the lab target at http://127.0.0.1:9/v1 and record the outcome.",
@@ -28,6 +33,20 @@ func TestTaskCredentialsFlow(t *testing.T) {
 	}`)
 	if resp.Code != http.StatusBadRequest {
 		t.Fatalf("an entry without a username must be rejected, got HTTP %d: %s", resp.Code, resp.Body.String())
+	}
+	// The rejection is atomic: no task and no exploration row is left behind,
+	// so a failed create cannot be mistaken for a half-configured one.
+	for _, q := range []struct {
+		table  string
+		what   string
+		before int64
+	}{
+		{"tasks", "task", beforeTask},
+		{"explorations", "exploration", beforeExpl},
+	} {
+		if after := maxID(t, s.m.PG(), q.table); after != q.before {
+			t.Fatalf("the rejected create wrote %s row(s) up to id %d (before: %d)", q.what, after, q.before)
+		}
 	}
 
 	resp = request("POST", "/api/tasks", `{
@@ -51,10 +70,6 @@ func TestTaskCredentialsFlow(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		_ = s.m.pg.DeleteTask(id)
-		// The first POST with an invalid credential entry returns 400 after
-		// creating a task/exploration row; remove any remaining fixture rows.
-		_, _ = s.m.PG().Exec(`DELETE FROM tasks WHERE description = 'credential flow test'`)
-		_, _ = s.m.PG().Exec(`DELETE FROM explorations WHERE description = 'credential flow test'`)
 		_, _ = s.m.PG().Exec(`DELETE FROM assets WHERE type = 'ip' AND ip = '127.0.0.1'`)
 	})
 
@@ -116,4 +131,14 @@ func TestTaskCredentialsFlow(t *testing.T) {
 	if resp.Code != http.StatusNotFound {
 		t.Fatalf("foreign credential delete must 404, got HTTP %d", resp.Code)
 	}
+}
+
+// maxID is the highest id in a table, 0 when it is empty.
+func maxID(t *testing.T, pg *db.DB, table string) int64 {
+	t.Helper()
+	var id int64
+	if err := pg.QueryRow(`SELECT COALESCE(max(id),0) FROM ` + table).Scan(&id); err != nil {
+		t.Fatalf("read max id of %s: %v", table, err)
+	}
+	return id
 }
