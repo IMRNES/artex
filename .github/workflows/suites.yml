@@ -17,6 +17,10 @@ on:
       - "**.go"
       - "go.mod"
       - "go.sum"
+      # A migration-only change (db/migrations/NNNN_*.sql) must run this job:
+      # the "online index scripts" step is the only place the migration set is
+      # applied to a real database, and a broken one is a production incident.
+      - "db/**"
       - "web/**"
       - "scripts/**"
       - ".github/workflows/suites.yml"
