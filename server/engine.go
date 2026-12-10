@@ -102,7 +102,13 @@ type Engine struct {
 	sandboxMode       string
 	sandboxDataDir    string
 	m                 *Manager
-	debounce          time.Duration
+	// sandboxUnavailable is called when the runner cannot be reached when a task
+	// should start. The server wires it to pauseTaskForSandboxFailure so the
+	// pause is persisted with the sandbox cause and the autonomous recovery loop
+	// resumes the task once the runner is healthy again. Without this hook a
+	// reboot that races with the runner leaves every task paused forever.
+	sandboxUnavailable func(taskID string, err error)
+	debounce           time.Duration
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
@@ -241,6 +247,15 @@ func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
 	e.sandboxClient = client
 	e.sandboxMode = mode
 	e.sandboxDataDir = dataDir
+}
+
+// SetSandboxUnavailableHook installs a callback invoked when the sandbox runner
+// is unavailable when an intent's run should start (for example during startup,
+// when the runner may still be coming up). The server wires this to
+// pauseTaskForSandboxFailure so the pause is persisted with the sandbox cause
+// and the autonomous recovery loop resumes the task once the runner is healthy.
+func (e *Engine) SetSandboxUnavailableHook(fn func(taskID string, err error)) {
+	e.sandboxUnavailable = fn
 }
 
 func (e *Engine) killSandboxTask(taskID string) {
@@ -1010,6 +1025,9 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 					IsError: true,
 					Summary: "sandbox runner unavailable (ARTEX_SANDBOX=required): task paused, no local fallback",
 				})
+			}
+			if e.sandboxUnavailable != nil {
+				e.sandboxUnavailable(t.ID, err)
 			}
 			return
 		}

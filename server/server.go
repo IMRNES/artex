@@ -257,6 +257,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	// A task that cannot start because the runner is not up (a reboot that races
+	// the runner) is paused with the sandbox cause, so the autonomous recovery
+	// loop resumes it once the runner answers.
+	s.engine.SetSandboxUnavailableHook(s.pauseTaskForSandboxFailure)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,
