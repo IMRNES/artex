@@ -188,31 +188,52 @@ nuclei/httpx/naabu/dnsx/tlsx/kiterunner JSONL, ffuf JSON, gau URL lists, arjun
 JSON, graphql-cop, gitleaks, syft, osv-scanner and semgrep JSON) or `ingest_bbot`
 for bbot's own output, rather than being read into the model as raw text.
 
+Every `ingest_scan_output` call writes a row to `scan_receipts`: the tool, the
+format, the target, the output path and its SHA-256, what the ingest produced
+(assets, facts, events) and the status — `completed`, `failed` or `skipped`. The
+row is opened before the file is read and closed after the assets and facts
+land, so a row left in `running` is a scan that started and never reported.
+A zero-match scan is a `completed` receipt with zero counts: that is a real
+answer, and it is the reason the receipt exists separately from the finding
+count. A scanner deliberately not run is recorded with `record_scan_skip` and
+its reason (RoE forbids scanning, target is not HTTP, no template applies).
+
+The receipt is what a completion claim is checked against. `prove_goal` and
+`goal_met` refuse a claim that the target was assessed while the task has no
+`completed` or `skipped` receipt: `command -v nuclei`, a dry run, a timeout and
+a missing template all leave no receipt, so none of them reads as coverage. A
+`failed` receipt does not satisfy the gate either — a scanner that errored
+assessed nothing. `GET /api/tasks/{id}/scan-receipts` returns the same records,
+so an operator sees what ran and what was skipped rather than taking the gate's
+word for it.
+
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The
 worker has no default route and stock nmap ignores `ALL_PROXY`, so
 `/usr/bin/nmap` reports every port of an approved target `filtered
 (net-unreach)`. The shim makes one SOCKS5 CONNECT through the task proxy per
-target and port, so the proxy's scope, never-list and audit log decide every
-connection. A port is `open` only when the proxy made the connection. Every
-other port is `inconclusive`, because the proxy answers the same refusal for a
-name it cannot resolve, a closed port, a filtered port and an unreachable host
-alike; the policy itself no longer refuses an address (full-auto mode, above),
-so an out-of-scope or denylisted address is dialled and reads `inconclusive` on
-the failed dial like any other. A scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
--6 -p -oN -oX --open --reason -v -d -T --max-rate --max-retries
---unprivileged` and single IP address or host name targets, refuses raw SYN,
-UDP, ICMP and other raw-packet modes, and is bounded to 1024 connections per
-run, 16 in flight (1 at `-T0` to `-T2`), 10 seconds per connection and 5
-minutes per run. Version detection (`-sV`), default scripts (`-sC`) and other
-script options (`--script`) are not supported and are refused with the list of
-supported options; OS detection (`-O`) and `-A` are refused as raw-packet
-modes. Results of the stock `/usr/bin/nmap` in the worker, `filtered` or
-`net-unreach`, are inconclusive, not evidence that a port is closed or
-filtered. Without `-p` it scans
-the 1000 most frequent ports of nmap's services file. The proxy resolves a host
-name target, so the `-oX` output of such a scan has no address and
-`ingest_scan_output` skips it: scan the address to ingest the result.
+target and port, so the proxy's audit log records every connection, and the
+target gate is what decides whether the call naming that target was allowed
+(the proxy's scope and never-list admit everything in full-auto mode). A port
+is `open` only when the proxy made the connection. Every other port is
+`inconclusive`, because the proxy answers the same refusal for a name it
+cannot resolve, a closed port, a filtered port and an unreachable host alike;
+the policy itself no longer refuses an address (full-auto mode, above), so an
+out-of-scope or denylisted address is dialled and reads `inconclusive` on the
+failed dial like any other. A scan with no usable proxy says so and exits 1.
+It takes `-sT -Pn -n -6 -p -oN -oX --open --reason -v -d -T --max-rate
+--max-retries --unprivileged` and single IP address or host name targets,
+refuses raw SYN, UDP, ICMP and other raw-packet modes, and is bounded to 1024
+connections per run, 16 in flight (1 at `-T0` to `-T2`), 10 seconds per
+connection and 5 minutes per run. Version detection (`-sV`), default scripts
+(`-sC`) and other script options (`--script`) are not supported and are refused
+with the list of supported options; OS detection (`-O`) and `-A` are refused as
+raw-packet modes. Results of the stock `/usr/bin/nmap` in the worker,
+`filtered` or `net-unreach`, are inconclusive, not evidence that a port is
+closed or filtered. Without `-p` it scans the 1000 most frequent ports of nmap's
+services file. The proxy resolves a host name target, so the `-oX` output of
+such a scan has no address and `ingest_scan_output` skips it: scan the address
+to ingest the result.
 
 In required mode, a finding retest gets its own worker, egress proxy and
 workspace at `tasks/retest-<conversation-id>`. Bash and the confined file tools
@@ -286,7 +307,7 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 
 - **Tamper-proof egress audit log**: `artex-egress-<id>` writes JSONL connection logs to a proxy-only bind mount (`/app/data/egress-audit/<id>/egress.jsonl`, mounted at `/audit:rw` inside the proxy) and stdout. The worker container only mounts `/app/data/tasks/<id>:/workspace:rw` and cannot read, truncate, or forge the egress audit log.
 - **Kernel-backed kill-switch (no agent-writable state)**: `artex-worker-<id>` runs `/usr/local/bin/artex-exec-wrap --init` as PID 1 (reaping all orphaned children). On `POST /v1/tasks/{id}/kill`, `artex-runner` executes `/usr/local/bin/artex-exec-wrap --kill-uid 10001` as uid `10001` (preserving `--cap-drop ALL`) scanning `/proc` directly (defeating `setsid`, `nohup`, nested double-forked daemons, `trap '' TERM`, and `/tmp` tampering), verifies zero non-PID-1 uid-10001 processes remain, and falls back to force-removing the worker container if any check fails.
-- **Browser & `WebFetch` containment**: In `ARTEX_SANDBOX=required` mode, local stdio MCP servers are skipped on the panel. The browser is therefore not a stdio MCP: it is gomoufox (Camoufox) run as a sidecar inside the panel container by `start.sh`, an HTTP MCP the console reaches at `http://127.0.0.1:9420/mcp` with the `CAMOUFOX_AGENT_TOKEN` bearer. The sidecar binds loopback only, so nothing outside the container can reach it, and the token is the second lock. It ships in the panel image: there is no separate `artex-camoufox` image to build, publish, roll back or prune. HTTP and SSE MCP servers are platform-owned transports and keep working under sandbox; `WebFetch` enforces the task's `sandbox.EgressPolicy` on every URL, redirect hop, and pinned dial (with direct retry disabled); and the opt-in panel-hosted shared browser MCP is only attached when `target_gate` is enabled or an explicit egress proxy is configured, with every browser navigation URL gated against the task's `sandbox.EgressPolicy` (execution containment + scope-gated panel fetch/browser; full subresource browser network isolation requires running the shared browser behind `egress-guard` in `EGRESS_MODE=enforce`).
+- **Browser & `WebFetch` containment**: In `ARTEX_SANDBOX=required` mode, local stdio MCP servers are skipped on the panel. The browser is therefore not a stdio MCP: it is gomoufox (Camoufox) run as a sidecar inside the panel container by `start.sh`, an HTTP MCP the console reaches at `http://127.0.0.1:9420/mcp` with the `CAMOUFOX_AGENT_TOKEN` bearer. The sidecar binds loopback only, so nothing outside the container can reach it, and the token is the second lock. It ships in the panel image: there is no separate `artex-camoufox` image to build, publish, roll back or prune. HTTP and SSE MCP servers are platform-owned transports and keep working under sandbox; `WebFetch` carries no scope enforcement of its own — it is the governed wrapper (egress noise profile) around Norma's tool, and the target gate decides whether a URL may be reached (full-auto mode allows every address, see component 4 above); and the opt-in panel-hosted shared browser MCP is only attached when `target_gate` is enabled or an explicit egress proxy is configured, with every browser navigation URL gated against the task's target gate (execution containment + target-gated panel fetch/browser; full subresource browser network isolation requires running the shared browser behind `egress-guard` in `EGRESS_MODE=enforce`).
 
 - **No scope drift (`approved_by_operator`)**: Only operator-approved `task_scope` rows (`approved_by_operator = true`, set exclusively via the operator API/UI or `TaskCreateOptions.CompanyIDs`) and operator `task_intercept_rules` are what the target gate treats as already granted for Bash, `WebFetch`, and the shared browser. Agent-added (`add_task_scope`), auto-added (`insert_assets`), and expanded rows are coverage-only (`approved_by_operator = false`). The per-task egress proxy no longer refuses a dial for its address (full-auto mode), so this split governs the gate, not the socket; it is still what makes an unapproved entry leave its target needing approval.
 

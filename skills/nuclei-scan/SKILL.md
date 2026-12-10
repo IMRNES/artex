@@ -35,14 +35,15 @@ and record why; it does not justify scanning unrelated products.
      headless, code or raw-network templates. A permissive program policy does not
      make these part of this skill.
 3. **Templates are baked and offline.** Pass **`-duc`** (disable update check) on every run.
-   **Never** `-update-templates` / `-ut`: it clones github (blocked by the egress allowlist)
-   and would move the pinned set. A template whose dependency nuclei cannot reach fails
-   softly — record it as unavailable and continue; runtime fetches do not work under the
-   allowlist.
-4. **OOB / interactsh is OFF by default — `-ni`.** The default `interact.sh` is a third party
-   the egress allowlist blocks, so blind/OAST polling returns nothing *and* leaks the target
-   host to an outside server. Enable OAST only with a self-hosted `-iserver` the program
-   explicitly permits.
+   **Never** `-update-templates` / `-ut`: the image's template set is pinned and reviewed, and
+   updating it mid-engagement replaces reviewed templates with whatever upstream published
+   that day, so the same command stops being reproducible. A template whose dependency nuclei
+   cannot fetch fails softly — record it as unavailable and continue.
+4. **OOB / interactsh is OFF by default — `-ni`.** The default `interact.sh` is a third party,
+   and polling it would send the target's host name to a server the program never authorized.
+   The egress proxy does not stop that under full-auto: it dials every address. Turning it off
+   is this skill's rule, not something the network refuses. Enable OAST only with a
+   self-hosted `-iserver` the program explicitly permits.
 5. **The recording proxy stays on.** nuclei inherits `HTTP_PROXY` / `HTTPS_PROXY` → the
    recording proxy (`:8788`) and the CA from the worker environment, so every request and
    response it sends is **traced and bindable as evidence**. Do **not** pass `-proxy` to

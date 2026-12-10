@@ -35,7 +35,8 @@ a single host. ffuf wordlists are bundled at `/opt/wordlists/` in the image
 5. **Never** run the `kitchen-sink` preset on a live bounty target.
 6. Module deps are preinstalled in the image, so every run passes `--no-deps`.
    If a module still complains about a dependency, record it as unavailable
-   and continue without it: runtime pip does not work under egress allowlists.
+   and continue without it: a scan-time pip install makes the run depend on
+   whatever upstream published that moment, so it is never the answer.
 
 ## Modes and module sets (v3.0.2, all keyless)
 
@@ -74,8 +75,8 @@ Run bbot from your working directory (this intent's work directory, the
 default CWD) and keep `-o` relative: the output must land inside that
 directory, because `ingest_bbot` refuses any path outside it.
 `--no-deps` is mandatory: module dependencies are baked into the image, and a
-scan-time dependency check would run pip, which fails (or hangs) under a
-program's egress allowlist. One scan per intent, named after it
+scan-time dependency check would run pip, which makes the run depend on
+upstream at scan time instead of on the image. One scan per intent, named after it
 (`passive-subdoms`, `takeover`, `params`).
 
 0. Sanity first: `bbot --version && bbot -l | head -40` (the table lists each
