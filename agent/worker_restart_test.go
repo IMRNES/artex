@@ -75,12 +75,32 @@ func TestResetWorkerSessionClearsTranscriptAndStartsFresh(t *testing.T) {
 	if len(freshMsgs) == 0 {
 		t.Fatal("fresh provider was not called")
 	}
-	if len(freshMsgs[0]) != 1 {
-		t.Fatalf("fresh run messages = %d, want 1", len(freshMsgs[0]))
+	// A fresh run sends the launch turn and nothing else. The date reminder is
+	// not part of the transcript: agentcore prepends it to every request
+	// (agentcore.buildSystemReminder -> harness.QueryInput.SystemReminder), so
+	// it is one extra message on the wire and never a resumed turn. What must
+	// not appear is the resumed "Continue." turn.
+	userTurns := freshUserTurns(freshMsgs[0])
+	if len(userTurns) != 1 {
+		t.Fatalf("fresh run user turns = %d (%q), want 1", len(userTurns), userTurns)
 	}
-	if got := msgText(freshMsgs[0][0]); got == "Continue." || !strings.Contains(got, "session probe") {
+	if got := userTurns[0]; got == "Continue." || !strings.Contains(got, "session probe") {
 		t.Fatalf("fresh run input = %q, want fresh intent task prompt", got)
 	}
+}
+
+// freshUserTurns is the user-authored messages of one provider request, without
+// the per-request date reminder agentcore prepends to every call.
+func freshUserTurns(msgs []llm.Message) []string {
+	var out []string
+	for _, m := range msgs {
+		text := msgText(m)
+		if strings.HasPrefix(text, "<system-reminder>") {
+			continue
+		}
+		out = append(out, text)
+	}
+	return out
 }
 
 func TestResetWorkerSessionRecoversDamagedTranscript(t *testing.T) {
