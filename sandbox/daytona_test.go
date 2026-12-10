@@ -1039,3 +1039,37 @@ func TestEgressProxyAddrResolvesName(t *testing.T) {
 		t.Fatalf("empty proxy became %q", got)
 	}
 }
+
+// The proxy is resolved per exec, not cached when the sandbox is created: a
+// container whose address moves (a compose recreate, a VPN restart, a reboot)
+// must be followed on the next command, not pinned for the sandbox's lifetime.
+func TestDaytonaExecResolvesProxyPerExec(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	b.cfg.EgressProxy = "http://127.0.0.1:8888"
+
+	var seen []string
+	f.execFunc = func(sb *fakeSandbox, body map[string]any) (int, string) {
+		if envs, ok := body["envs"].(map[string]any); ok {
+			if v, ok := envs["HTTP_PROXY"].(string); ok {
+				seen = append(seen, v)
+			}
+		}
+		return 0, ""
+	}
+
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	// The name now resolves somewhere else; the next exec must use the new value.
+	b.cfg.EgressProxy = "http://127.0.0.1:9999"
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if len(seen) < 2 {
+		t.Fatalf("no proxy env observed: %v", seen)
+	}
+	if !strings.HasSuffix(seen[len(seen)-1], ":9999") {
+		t.Fatalf("proxy not re-resolved per exec: %v", seen)
+	}
+}

@@ -103,11 +103,6 @@ type daytonaTask struct {
 	// from, so a later exec with a different scope replaces the sandbox instead
 	// of silently running under the old one.
 	scopeHash string
-	// proxy is the egress proxy address this sandbox was created with. The
-	// sandbox gets it as HTTP_PROXY, and it is re-resolved per task so a
-	// container whose address moved (a reboot, a recreated stack) is followed
-	// instead of leaving a dead proxy in every sandbox's environment.
-	proxy     string
 	cleanupMu sync.Mutex
 }
 
@@ -561,13 +556,6 @@ func (b *DaytonaBackend) ensureTask(ctx context.Context, taskID string, scopeDom
 	b.mu.Unlock()
 	if dt != nil {
 		if dt.scopeHash == hash {
-			// The env is per exec, so a proxy whose address moved is picked up
-			// without replacing the sandbox: re-resolving here is what lets a
-			// reboot that reassigns the proxy container's IP heal on the next
-			// exec instead of leaving every sandbox pointed at a dead address.
-			b.mu.Lock()
-			dt.proxy = proxyAddr
-			b.mu.Unlock()
 			return dt, nil
 		}
 		if err := b.deleteSandbox(ctx, dt.id); err != nil {
@@ -582,7 +570,6 @@ func (b *DaytonaBackend) ensureTask(ctx context.Context, taskID string, scopeDom
 	if err != nil {
 		return nil, err
 	}
-	created.proxy = proxyAddr
 	b.mu.Lock()
 	b.tasks[taskID] = created
 	b.mu.Unlock()
@@ -789,7 +776,7 @@ func (b *DaytonaBackend) execCommand(ctx context.Context, dt *daytonaTask, req E
 	if req.Workdir != "" {
 		body["cwd"] = daytonaRemoteWorkdir(b.cfg.RemoteWorkspace, req.Workdir)
 	}
-	if envs := daytonaExecEnvWithProxy(req.Env, dt.proxy); len(envs) > 0 {
+	if envs := daytonaExecEnvWithProxy(req.Env, b.egressProxyAddr(ctx)); len(envs) > 0 {
 		body["envs"] = envs
 	}
 	raw, err := b.toolbox(ctx, dt, http.MethodPost, "/process/execute", body)
