@@ -1,0 +1,20 @@
+[Unit]
+Description=ARTEX egress proxy host entry (/etc/hosts)
+Documentation=file:/opt/artex/docs/workflow-audit-live-2026-12-10.md
+# The container has to exist first; the runner resolves the proxy name when it
+# probes readiness, so this runs before it.
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+Before=artex-runner.service
+
+[Service]
+Type=simple
+ExecStart=/opt/artex/egress-proxy-hosts.sh
+Restart=always
+RestartSec=3s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=artex-egress-hosts
+
+[Install]
+WantedBy=multi-user.target
