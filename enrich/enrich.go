@@ -228,19 +228,17 @@ func containsString(list []string, want string) bool {
 // buildClient returns an HTTP client that dials via the recording proxy (resolved
 // per-request via proxy(), so the traffic-capture toggle applies live) and skips
 // TLS verification (the proxy re-signs with its MITM CA; targets are often
-// self-signed — this is a pentest probe). Every connection goes through
-// intercept.PinnedDialer, under the target scope of the request's context: a
-// probe without a scope is refused. When the scope's gate is on, the probe
-// connects to the target itself, without the proxy, so that the dialer decides
-// on the target and connects only to the addresses a pin covers. Every request
-// goes through the egress governor current at that request (the noise profile;
-// off by default), so a changed profile applies without rebuilding the client.
+// self-signed — this is a pentest probe). When the scope's gate is on, the probe
+// connects to the target itself, without the proxy, so that the probe reaches
+// what the hook's target gate approved on the URL. The dial itself takes no
+// second decision (full-auto mode). Every request goes through the egress
+// governor current at that request (the noise profile; off by default), so a
+// changed profile applies without rebuilding the client.
 func buildClient(proxy func() string) *http.Client {
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: httpTimeout,
-		DialContext:         intercept.PinnedDialer("enrich", true),
 	}
 	if proxy != nil {
 		tr.Proxy = func(req *http.Request) (*url.URL, error) {
@@ -271,14 +269,12 @@ func (e *Engine) SetSandboxPolicy(policy func(context.Context) *sandbox.EgressPo
 }
 
 // sandboxClient probes through the task's sandbox egress policy: every connection
-// is resolved, checked and pinned by the policy, with no proxy and no environment
-// proxy, so a proxy cannot route around it. The pinned address then goes through
-// the target gate's pinned dialer, as on the recording-proxy client: a probe
-// without a target scope is refused, and a gated scope still needs a pin. This
-// is the order the WebFetch and http tool sandbox dialers use. Redirects stay
-// off, as on the recording-proxy client.
+// is resolved and checked by the policy, with no proxy and no environment proxy,
+// so a proxy cannot route around it. The policy's resolved address is then
+// dialled directly (full-auto mode: the target gate decided on the URL, and the
+// dial takes no second decision). This is the order the WebFetch and http tool
+// sandbox dialers use. Redirects stay off, as on the recording-proxy client.
 func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
-	gate := intercept.PinnedDialer("enrich", true)
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		DisableKeepAlives:   true,
@@ -296,7 +292,8 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 			if err != nil {
 				return nil, fmt.Errorf("sandbox enrich blocked: %w", err)
 			}
-			return gate(ctx, network, net.JoinHostPort(ip.String(), portStr))
+			var d net.Dialer
+			return d.DialContext(ctx, network, net.JoinHostPort(ip.String(), portStr))
 		},
 	}
 	return &http.Client{

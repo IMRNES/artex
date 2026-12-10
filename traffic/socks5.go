@@ -100,7 +100,7 @@ type SOCKS5Config struct {
 	// PaceTimeout bounds waiting on the egress governor before refusing the dial.
 	PaceTimeout time.Duration
 	// DialContext opens the outbound TCP connection after policy checks.
-	// Defaults to intercept.PinnedDialer("socks5", false).
+	// Defaults to a plain net.Dialer; the server wires Interceptor.DialSOCKS5.
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 	// BaseContext, when non-nil, derives the context passed to the egress
 	// governor and DialContext (e.g. carrying an intercept.TargetScope).
@@ -210,7 +210,7 @@ func (c SOCKS5Config) withDefaults() SOCKS5Config {
 		c.PaceTimeout = DefaultSOCKS5PaceTimeout
 	}
 	if c.DialContext == nil {
-		c.DialContext = intercept.PinnedDialer("socks5", false)
+		c.DialContext = (&net.Dialer{Timeout: DefaultSOCKS5DialTimeout, KeepAlive: 30 * time.Second}).DialContext
 	}
 	if c.UDPMaxDatagrams <= 0 {
 		c.UDPMaxDatagrams = DefaultSOCKS5UDPMaxDatagrams
@@ -662,7 +662,7 @@ func (s *socks5Server) dialTarget(host string, port int, targetAddr string) (net
 	}()
 
 	// Run through the same egress governor (egress.Do) and target gate dialer
-	// (intercept.PinnedDialer / Interceptor.DialSOCKS5) the HTTP path uses.
+	// (Interceptor.DialSOCKS5) the HTTP path uses.
 	govCtx, govCancel := context.WithTimeout(stopCtx, s.cfg.PaceTimeout)
 	defer govCancel()
 

@@ -44,3 +44,41 @@ func TestWebFetchProfileDoesNotCache(t *testing.T) {
 			checks.Load(), pair.startHits.Load(), pair.finalHits.Load())
 	}
 }
+
+// The factory's WebFetch is the governed one: under a profile, every call it
+// builds is paced by the governor. This is the wiring the audit found missing —
+// withWebFetch appended the plain tool, so the profile had no effect on it.
+func TestWebFetchFactoryIsGoverned(t *testing.T) {
+	pair := newRedirectPair(t)
+	balanced := egress.New(egress.Profiles["balanced"])
+	old := egressGovernor
+	egressGovernor = func() *egress.Governor { return balanced }
+	t.Cleanup(func() { egressGovernor = old })
+
+	tools := withWebFetch(t.Context(), nil, "", "")
+	if len(tools) != 1 {
+		t.Fatalf("withWebFetch built %d tools", len(tools))
+	}
+	if _, ok := tools[0].(governedFetch); !ok {
+		t.Fatalf("withWebFetch built %T; the egress governor cannot pace it", tools[0])
+	}
+	if got := NewWebFetchTool(t.Context(), "", ""); got == nil {
+		t.Fatal("NewWebFetchTool built no tool")
+	} else if _, ok := got.(governedFetch); !ok {
+		t.Fatalf("NewWebFetchTool built %T; the egress governor cannot pace it", got)
+	}
+
+	// The governor's own state moves when the tool runs: a token is taken from
+	// the host's bucket.
+	res, err := tools[0].Call(t.Context(), json.RawMessage(fetchInputJSON(pair.start)), &actool.ToolContext{})
+	if err != nil || res.IsError {
+		t.Fatalf("WebFetch: err=%v result=%q", err, res.Flatten())
+	}
+	var sent int
+	for _, h := range balanced.Snapshot() {
+		sent += h.RPM
+	}
+	if sent != 1 {
+		t.Fatalf("the governor recorded %d send(s), want 1: %+v", sent, balanced.Snapshot())
+	}
+}

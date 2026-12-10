@@ -9,10 +9,12 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// withWebFetch returns tools plus a plain WebFetch tool of an agent session.
-// No scope, gate, redirect or egress enforcement: full-auto mode.
+// withWebFetch returns tools plus the WebFetch tool of an agent session. No
+// scope, gate or redirect enforcement: full-auto mode. The tool is still the
+// governed one, so the egress noise profile paces every call (see
+// governedFetch).
 func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string) []actool.CoreTool {
-	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert})
+	webFetch := governedFetch{actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert})}
 	return append(tools[:len(tools):len(tools)], webFetch)
 }
 
@@ -47,8 +49,10 @@ func (f governedFetch) Call(ctx context.Context, input json.RawMessage, tc *acto
 	})
 }
 
-// NewWebFetchTool builds a WebFetch tool configured for ctx (including
-// ARTEX_SANDBOX=required scope enforcement when SandboxRequired() is true).
+// NewWebFetchTool builds a WebFetch tool configured for ctx: the governed
+// wrapper around Norma's tool, with the proxy and CA the caller passes.
+// It carries no scope enforcement of its own — the target gate decides what may
+// be reached, and full-auto mode allows every address (see docs/SANDBOX.md).
 func NewWebFetchTool(ctx context.Context, proxy, caCert string) actool.CoreTool {
 	tools := withWebFetch(ctx, nil, proxy, caCert)
 	return tools[len(tools)-1]

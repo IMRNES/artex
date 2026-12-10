@@ -63,7 +63,7 @@ func TestPinnedDialNeverNameOnly(t *testing.T) {
 			proxied.Store(tc.proxyNow)
 			toolProxied.Store(tc.toolProxyNow)
 			res.set("app.example.com", "10.0.0.5")
-			_, err := PinnedDialer("WebFetch", true)(ctx, "tcp", "app.example.com:"+port)
+			_, err := dialWith(ctx, "app.example.com:"+port)
 			if code, ok := IsTargetBlocked(err); !ok || code != TargetApprovalPending || !strings.Contains(err.Error(), "outside pin v1") {
 				t.Fatalf("rebound dial: %v, want %s", err, TargetApprovalPending)
 			}
@@ -83,7 +83,7 @@ func TestPinnedDialNeverNameOnly(t *testing.T) {
 			// Back on the pinned address, the dial goes to that address only.
 			res.set("app.example.com", "203.0.113.7")
 			rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
-			conn, err := PinnedDialer("WebFetch", true)(ctx, "tcp", "app.example.com:"+port)
+			conn, err := dialWith(ctx, "app.example.com:"+port)
 			if err != nil {
 				t.Fatalf("pinned dial: %v", err)
 			}

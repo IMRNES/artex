@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http/httptest"
 	"slices"
@@ -40,7 +41,7 @@ func TestPinnedDialGateSwitchedOffAfterRequestUsesBaseDialer(t *testing.T) {
 	var reads atomic.Int32
 	scope.Enabled = func() bool { return reads.Add(1) < 3 }
 
-	conn, err := PinnedDialer("WebFetch", true)(WithTargetScope(t.Context(), scope), "tcp", addr)
+	conn, err := ic.DialSOCKS5(WithTargetScope(t.Context(), scope), "tcp", addr)
 	if err != nil {
 		t.Fatalf("dial after the post-open gate switch-off: %v", err)
 	}
@@ -118,7 +119,7 @@ func TestPinAddressChangedBetweenCheckAndDialNotReachable(t *testing.T) {
 
 	res.set("app.example.com", "203.0.113.9")
 	began := time.Now()
-	_, err := get(ctx, pinnedClient(true), u)
+	_, err := dialWith(ctx, "app.example.com:"+port)
 	want := "TARGET_APPROVAL_PENDING: the connection to app.example.com:" + port + " was not opened: app.example.com now resolves to 203.0.113.9, outside pin v1 (203.0.113.7) of task " + scope.TaskID
 	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "Retry the same call after the approval") {
 		t.Fatalf("dial after the rebind: %v", err)
@@ -131,14 +132,16 @@ func TestPinAddressChangedBetweenCheckAndDialNotReachable(t *testing.T) {
 	}
 	detail, tgt := openTarget(t, d, scope)
 	if tgt.Reason != "new_ip" || !slices.Equal(tgt.ResolvedIPs, []string{"203.0.113.9"}) || tgt.PinVersion != 1 ||
-		!slices.Equal(tgt.PinnedIPs, []string{"203.0.113.7"}) || detail.ToolName != "WebFetch" || !strings.Contains(string(detail.ToolInput), `"dial": "app.example.com:`+port+`"`) {
+		!slices.Equal(tgt.PinnedIPs, []string{"203.0.113.7"}) || detail.ToolName != "socks5" || !strings.Contains(string(detail.ToolInput), `"dial": "app.example.com:`+port+`"`) {
 		t.Fatalf("request = %+v, target %+v", detail, tgt)
 	}
 
 	approveAll(t, d, ic, scope)
-	if body, err := get(ctx, pinnedClient(true), u); err != nil || body != "rebound" {
-		t.Fatalf("after the approval: %q, %v", body, err)
+	conn, err := dialWith(ctx, "app.example.com:"+port)
+	if err != nil {
+		t.Fatalf("after the approval: %v", err)
 	}
+	conn.Close()
 	if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.9:" + port}) {
 		t.Fatalf("dialled %v, want the new address", got)
 	}
@@ -156,7 +159,7 @@ func TestPinnedDialPartialOverlapNotReachable(t *testing.T) {
 	scope := taskScope(t, d, ic, time.Minute)
 	pinURL(t, d, ic, scope, "https://app.example.com/")
 	res.set("app.example.com", "203.0.113.7", "203.0.113.8")
-	_, err := PinnedDialer("WebFetch", true)(WithTargetScope(t.Context(), scope), "tcp", "app.example.com:443")
+	_, err := ic.DialSOCKS5(WithTargetScope(t.Context(), scope), "tcp", "app.example.com:443")
 	if err == nil || !strings.Contains(err.Error(), TargetApprovalPending) || len(rec.calls()) != 0 {
 		t.Fatalf("dial: %v, dialled %v", err, rec.calls())
 	}
@@ -177,7 +180,7 @@ func TestPinnedDialRevokedBetweenCheckAndDial(t *testing.T) {
 	if _, err := d.RevokeTargetPin(scope.dbRef(t), ps[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	_, err := PinnedDialer("WebFetch", true)(WithTargetScope(t.Context(), scope), "tcp", "app.example.com:443")
+	_, err := ic.DialSOCKS5(WithTargetScope(t.Context(), scope), "tcp", "app.example.com:443")
 	if err == nil || !strings.Contains(err.Error(), TargetApprovalPending) || !strings.Contains(err.Error(), "is not approved for task") || len(rec.calls()) != 0 {
 		t.Fatalf("dial: %v, dialled %v", err, rec.calls())
 	}
@@ -198,14 +201,15 @@ func TestPinnedDialStoredExemptionDialsCheckedAddresses(t *testing.T) {
 	storedExemptions(t, d, db.TargetExemption{Host: "pkg.example", Port: atoiPort(t, port)})
 	scope := taskScope(t, d, ic, time.Minute)
 	ctx := WithTargetScope(t.Context(), scope)
-	u := "http://pkg.example:" + port + "/"
 
 	res.set("pkg.example", "198.51.100.20")
-	if body, err := get(ctx, pinnedClient(true), u); err != nil || body != "package" {
-		t.Fatalf("exempt fetch: %q, %v", body, err)
+	conn, err := dialWith(ctx, "pkg.example:"+port)
+	if err != nil {
+		t.Fatalf("exempt dial: %v", err)
 	}
+	conn.Close()
 	res.set("pkg.example", "10.0.0.5")
-	if _, err := get(ctx, pinnedClient(true), u); err == nil || !strings.Contains(err.Error(), TargetApprovalPending) {
+	if _, err := dialWith(ctx, "pkg.example:"+port); err == nil || !strings.Contains(err.Error(), TargetApprovalPending) {
 		t.Fatalf("void exemption: %v", err)
 	}
 	if got := rec.calls(); !slices.Equal(got, []string{"198.51.100.20:" + port}) {
@@ -226,14 +230,16 @@ func TestPinnedDialIPLiteralPin(t *testing.T) {
 	scope := taskScope(t, d, ic, time.Minute)
 	ctx := WithTargetScope(t.Context(), scope)
 	pinURL(t, d, ic, scope, "http://198.51.100.7:"+port+"/")
-	if body, err := get(ctx, pinnedClient(true), "http://198.51.100.7:"+port+"/"); err != nil || body != "literal" {
-		t.Fatalf("literal: %q, %v", body, err)
+	conn, err := dialWith(ctx, "198.51.100.7:"+port)
+	if err != nil {
+		t.Fatalf("literal: %v", err)
 	}
+	conn.Close()
 	if res.total() != 0 {
 		t.Fatalf("%d lookups for an IP literal", res.total())
 	}
 	res.set("lit.example", "198.51.100.7")
-	if _, err := get(ctx, pinnedClient(true), "http://lit.example:"+port+"/"); err == nil || !strings.Contains(err.Error(), TargetApprovalPending) {
+	if _, err := dialWith(ctx, "lit.example:"+port); err == nil || !strings.Contains(err.Error(), TargetApprovalPending) {
 		t.Fatalf("a name on the pinned address: %v", err)
 	}
 	if got := rec.calls(); !slices.Equal(got, []string{"198.51.100.7:" + port}) {
@@ -260,12 +266,12 @@ func TestPinnedDialPortPrecedence(t *testing.T) {
 	}
 	pinURL(t, d, ic, scope, "https://web.example.com/")
 
-	conn, err := PinnedDialer("WebFetch", true)(ctx, "tcp", "app.example.com:8443")
+	conn, err := ic.DialSOCKS5(ctx, "tcp", "app.example.com:8443")
 	if err != nil {
 		t.Fatalf("(host, 0) pin, port 8443: %v", err)
 	}
 	conn.Close()
-	if _, err := PinnedDialer("WebFetch", true)(ctx, "tcp", "web.example.com:80"); err == nil || !strings.Contains(err.Error(), TargetApprovalPending) {
+	if _, err := ic.DialSOCKS5(ctx, "tcp", "web.example.com:80"); err == nil || !strings.Contains(err.Error(), TargetApprovalPending) {
 		t.Fatalf("(host, 443) pin, port 80: %v", err)
 	}
 	if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.7:8443"}) {
@@ -276,8 +282,10 @@ func TestPinnedDialPortPrecedence(t *testing.T) {
 	}
 }
 
-// D-5: a redirect hop is checked by the redirect policy and then dialled
-// against the pin of the hop's (host, port), never the origin's.
+// D-5: a redirect hop is dialled against the pin of the hop's (host, port),
+// never the origin's. Full-auto mode removed the redirect policy's decision, so
+// the hop's own connection is the only place the pin still applies — through
+// the SOCKS5 gate, which decides on the address it is asked to connect to.
 func TestRedirectHopDialledAgainstHopPinNotOrigin(t *testing.T) {
 	d := targetTestDB(t)
 	final, finalHits, finalPort := pinnedServer(t, "hop-b")
@@ -301,9 +309,12 @@ func TestRedirectHopDialledAgainstHopPinNotOrigin(t *testing.T) {
 
 	t.Run("each hop at its own pin", func(t *testing.T) {
 		ctx, _, _, rec := setup(t, true)
-		before := finalHits.Load()
-		if body, err := get(ctx, pinnedClient(true), aURL); err != nil || body != "hop-b" || finalHits.Load() != before+1 {
-			t.Fatalf("redirect: %q, %v", body, err)
+		for _, hop := range []string{"a.example:" + startPort, "b.example:" + finalPort} {
+			conn, err := dialWith(ctx, hop)
+			if err != nil {
+				t.Fatalf("hop %s: %v", hop, err)
+			}
+			conn.Close()
 		}
 		if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.1:" + startPort, "203.0.113.2:" + finalPort}) {
 			t.Fatalf("dialled %v", got)
@@ -311,15 +322,14 @@ func TestRedirectHopDialledAgainstHopPinNotOrigin(t *testing.T) {
 	})
 	t.Run("hop resolving to the origin's pinned address", func(t *testing.T) {
 		ctx, scope, res, rec := setup(t, true)
-		// The cache still holds b's pinned answer: the redirect policy passes.
+		// The pin holds 203.0.113.2; the name now answers the origin's address.
 		res.set("b.example", "203.0.113.1")
-		before := finalHits.Load()
-		_, err := get(ctx, pinnedClient(true), aURL)
+		_, err := dialWith(ctx, "b.example:"+finalPort)
 		if err == nil || !strings.Contains(err.Error(), "TARGET_APPROVAL_PENDING: the connection to b.example:"+finalPort+" was not opened") {
 			t.Fatalf("hop: %v", err)
 		}
-		if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.1:" + startPort}) || finalHits.Load() != before {
-			t.Fatalf("dialled %v, b hits %d; want the origin only", got, finalHits.Load()-before)
+		if got := rec.calls(); len(got) != 0 || finalHits.Load() != 0 {
+			t.Fatalf("dialled %v, b hits %d; want nothing", got, finalHits.Load())
 		}
 		if _, tgt := openTarget(t, d, scope); tgt.Host != "b.example" || tgt.Port != atoiPort(t, finalPort) || tgt.Reason != "new_ip" {
 			t.Fatalf("request target %+v, want new_ip on b.example", tgt)
@@ -327,18 +337,27 @@ func TestRedirectHopDialledAgainstHopPinNotOrigin(t *testing.T) {
 	})
 	t.Run("hop without a pin", func(t *testing.T) {
 		ctx, scope, _, rec := setup(t, false)
-		before := finalHits.Load()
-		_, err := get(ctx, pinnedClient(true), aURL)
-		if err == nil || !strings.Contains(err.Error(), "redirects to b.example:"+finalPort) || !strings.Contains(err.Error(), "not followed") {
+		_, err := dialWith(ctx, "b.example:"+finalPort)
+		if err == nil || !strings.Contains(err.Error(), "b.example:"+finalPort) || !strings.Contains(err.Error(), "is not approved for") {
 			t.Fatalf("hop: %v", err)
 		}
-		if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.1:" + startPort}) || finalHits.Load() != before {
-			t.Fatalf("dialled %v; want the dialer never called for b", got)
+		if got := rec.calls(); len(got) != 0 || finalHits.Load() != 0 {
+			t.Fatalf("dialled %v; want the gate to refuse before any connection", got)
 		}
 		if _, tgt := openTarget(t, d, scope); tgt.Host != "b.example" || tgt.Reason != "no_pin" {
 			t.Fatalf("request target %+v", tgt)
 		}
 	})
+}
+
+// dialWith opens a connection through the interceptor of ctx: the live dial-time
+// decision of full-auto mode.
+func dialWith(ctx context.Context, addr string) (net.Conn, error) {
+	scope, ok := TargetScopeFromContext(ctx)
+	if !ok || scope.Interceptor == nil {
+		return nil, errors.New("the test context carries no interceptor")
+	}
+	return scope.Interceptor.DialSOCKS5(ctx, "tcp", addr)
 }
 
 // hopRedirect is a server that redirects every request to location.
@@ -363,16 +382,22 @@ func TestDialMismatchOpensOneNewIPRequest(t *testing.T) {
 	pinURL(t, d, ic, scope, u)
 	res.set("app.example.com", "203.0.113.9")
 
-	fetchBoth := func() []error {
+	dialBoth := func() []error {
 		var wg sync.WaitGroup
 		errs := make([]error, 2)
 		for n := range errs {
-			wg.Go(func() { _, errs[n] = get(ctx, pinnedClient(true), u) })
+			wg.Go(func() {
+				conn, err := dialWith(ctx, "app.example.com:"+port)
+				if err == nil {
+					conn.Close()
+				}
+				errs[n] = err
+			})
 		}
 		wg.Wait()
 		return errs
 	}
-	for n, err := range fetchBoth() {
+	for n, err := range dialBoth() {
 		if err == nil || !strings.Contains(err.Error(), TargetApprovalPending) {
 			t.Fatalf("dial %d: %v", n, err)
 		}
@@ -384,7 +409,7 @@ func TestDialMismatchOpensOneNewIPRequest(t *testing.T) {
 		t.Fatalf("dialled %v", rec.calls())
 	}
 	approveAll(t, d, ic, scope)
-	for n, err := range fetchBoth() {
+	for n, err := range dialBoth() {
 		if err != nil {
 			t.Fatalf("retry %d: %v", n, err)
 		}

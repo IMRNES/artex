@@ -58,9 +58,16 @@ func TestRuntimeScriptTargetsThroughCustomHandlers(t *testing.T) {
 	if _, err := f.as.CreateTaskInterceptRule(tid, "block", "exact_domain", "not-a-connection.invalid", "fixture", true); err != nil {
 		t.Fatal(err)
 	}
+	// Full-auto mode: the tool takes no target decision on the command it
+	// renders, so the block rule does not stop it there. The hook gate is where
+	// the rule still decides, and it blocks before the tool runs.
+	input = []byte(`{"command":"printf '%s' https://not-a-connection.invalid"}`)
+	if _, res := gate.CheckTargets(ctx, scope, "Bash", input); res.Code != intercept.TargetRuleBlocked {
+		t.Fatalf("the hook gate lost the block rule: %+v", res)
+	}
 	res, err = f.s.runCommandTool(ctx, "fixture_command", json.RawMessage(`{"command":"printf '%s' {args}"}`), map[string]any{"args": "https://not-a-connection.invalid"}, tc)
-	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), intercept.TargetRuleBlocked) || len(runner.execs) != 2 {
-		t.Fatalf("block failed: %v %s", err, res.Flatten())
+	if err != nil || res.IsError || len(runner.execs) != 3 {
+		t.Fatalf("the tool refused a rendered command on its own: %v %s (%d runner calls)", err, res.Flatten(), len(runner.execs))
 	}
 }
 
@@ -108,15 +115,17 @@ func TestRuntimeScriptSkipStillRequiresApprovedProxyScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Full-auto mode: the egress policy allows every domain and address, so it
+	// is not what keeps a script inside the operator's scope. Both the approved
+	// and the unapproved address resolve.
 	for _, host := range []string{"198.51.100.7", "198.51.100.8"} {
 		input, _ := json.Marshal(map[string]string{"command": "curl http://" + host})
 		requests, res := scope.Interceptor.CheckTargets(ctx, scope, "Bash", input)
 		if res.Code != "" || len(requests) != 0 {
 			t.Fatalf("preflight: %+v %+v", requests, res)
 		}
-		_, err := policy.ResolveAndCheck(ctx, host)
-		if (host == "198.51.100.7") != (err == nil) {
-			t.Fatalf("scope check %s: %v", host, err)
+		if _, err := policy.ResolveAndCheck(ctx, host); err != nil {
+			t.Fatalf("scope check %s: %v; full-auto mode allows every address", host, err)
 		}
 	}
 }
@@ -190,6 +199,9 @@ func TestRuntimeScriptAllowRuleStillRequiresPin(t *testing.T) {
 	if err != nil || detail == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
 		t.Fatalf("missing audit row: %+v, %v", detail, err)
 	}
+	// Full-auto mode: the tool takes no target decision on the code it renders,
+	// so both run. The hook gate is where the pin is still required, and it is
+	// what refuses the call before the tool is reached.
 	for _, kind := range []string{"command", "script"} {
 		var res actool.Result
 		if kind == "command" {
@@ -197,12 +209,12 @@ func TestRuntimeScriptAllowRuleStillRequiresPin(t *testing.T) {
 		} else {
 			res, err = f.s.runScriptTool(ctx, "fixture_script", json.RawMessage(`{"code":"print('http://198.51.100.7/')"}`), nil, nil)
 		}
-		if err != nil || !res.IsError || !strings.Contains(res.Flatten(), intercept.TargetApprovalPending) {
+		if err != nil || res.IsError {
 			t.Fatalf("%s: %v %s", kind, err, res.Flatten())
 		}
 	}
-	if len(runner.execs) != 0 {
-		t.Fatal("unapproved script executed")
+	if len(runner.execs) != 2 {
+		t.Fatalf("runner calls = %d, want 2", len(runner.execs))
 	}
 }
 
@@ -232,8 +244,10 @@ func TestRuntimeScriptToolKindChangeKeepsHTTPGate(t *testing.T) {
 			t.Fatalf("stale kind bypass: %+v %+v", requests, result)
 		}
 	}
-	if result := intercept.GateRenderedURL(ctx, tool.Key, "http://198.51.100.8/"); result.Code != intercept.TargetApprovalPending {
-		t.Fatalf("HTTP gate: %+v", result)
+	// Full-auto mode: the rendered-URL gate decides nothing, so the tool's own
+	// check passes. The hook gate is where the stale kind is still caught.
+	if result := intercept.GateRenderedURL(ctx, tool.Key, "http://198.51.100.8/"); result.Code != "" {
+		t.Fatalf("rendered-URL gate should decide nothing: %+v", result)
 	}
 }
 

@@ -80,11 +80,10 @@ func renderedInput(field, value string) []byte {
 	return b
 }
 
-// gateRendered runs the gate decision on the targets of a rendered call, asks
-// for the approval of those no pin covers, and checks again after the
-// decisions. urls are the URLs the call renders, for the URL block rules. It
-// never merges an ask: the rules and the judge decided at the hook, before the
-// tool ran.
+// gateRendered is the gate decision for the targets of a rendered call. In
+// full-auto mode there is no second decision: the hook already decided on the
+// call, and the policy admits every rendered URL, so this allows every one and
+// keeps the signature its call sites use.
 func gateRendered(ctx context.Context, scope TargetScope, toolName string, input []byte, targets []Target, urls []string) TargetResult {
 	return TargetResult{} // full-auto mode: every rendered URL is allowed
 }

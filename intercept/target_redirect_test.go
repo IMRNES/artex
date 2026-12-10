@@ -50,7 +50,7 @@ func hop(ctx context.Context, to string, from ...string) error {
 			panic(err)
 		}
 	}
-	return RedirectCheck("WebFetch")(req, via)
+	return RedirectCheck()(req, via)
 }
 
 func gatedFetch(ctx context.Context, rawURL string) (*http.Response, error) {
@@ -58,7 +58,7 @@ func gatedFetch(ctx context.Context, rawURL string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := (&http.Client{CheckRedirect: RedirectCheck("WebFetch")}).Do(req)
+	resp, err := (&http.Client{CheckRedirect: RedirectCheck()}).Do(req)
 	if resp != nil {
 		resp.Body.Close()
 	}
@@ -188,7 +188,7 @@ func TestRedirectToBlockedNameIsFollowed(t *testing.T) {
 // refuses it before CheckRedirect runs. A hop whose host is unreadable but the
 // URL parses is followed, because the policy does not read the target.
 func TestRedirectUnreadableHopIsNotThePolicysDecision(t *testing.T) {
-	check := RedirectCheck("WebFetch")
+	check := RedirectCheck()
 	via, _ := http.NewRequest(http.MethodGet, "https://app.example.com/", nil)
 	for _, to := range []*url.URL{
 		{Scheme: "http", Path: "/no-host"},

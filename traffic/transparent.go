@@ -447,7 +447,7 @@ func (s *transparentServer) dialTarget(targetAddr string) (net.Conn, error) {
 	}()
 
 	// Reuse the exact same egress governor (egress.Do) and target gate dialer
-	// (intercept.PinnedDialer / Interceptor.DialSOCKS5) used by HTTP and SOCKS5.
+	// (Interceptor.DialSOCKS5) used by HTTP and SOCKS5.
 	govCtx, govCancel := context.WithTimeout(stopCtx, s.cfg.PaceTimeout)
 	defer govCancel()
 

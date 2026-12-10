@@ -224,10 +224,14 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 	return actool.Text(out)
 }
 
-// SandboxEgressPolicy is the task's sandbox.EgressPolicy for ctx, the one
-// WebFetch enforces in ARTEX_SANDBOX=required mode: the scope domains and CIDRs
-// of the run, or, when they do not parse or the run carries none, a policy that
-// allows nothing.
+// SandboxEgressPolicy is the task's sandbox.EgressPolicy for ctx: the scope
+// domains and CIDRs of the run, or, when they do not parse or the run carries
+// none, a policy that allows nothing.
+//
+// It is what the custom http tool checks its own dial and redirect hops
+// against. WebFetch does not consult it: full-auto mode leaves the decision to
+// the target gate, and the policy's domain and CIDR checks admit everything
+// (see sandbox/policy.go), so wiring it into WebFetch would add no limit.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	info, _ := ResolveSandboxRunInfo(ctx)
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)

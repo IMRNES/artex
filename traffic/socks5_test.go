@@ -491,8 +491,9 @@ func TestSOCKS5HandshakeFailuresUnsupportedCommandsAndMalformedInput(t *testing.
 
 // Full-auto mode: a SOCKS5 CONNECT is not refused for its target, whatever the
 // scope says. The old test wired a gated scope with no interceptor and expected
-// PinnedDialer to fail closed before any socket was opened; that refusal is what
-// was removed, so the connection must now reach the upstream.
+// a fail-closed refusal before any socket was opened; that refusal is what was
+// removed, so the connection must now reach the upstream. The server's default
+// dialer is a plain net.Dialer, which is what this test exercises.
 func TestSOCKS5TargetReachesUpstreamUnderAGatedScope(t *testing.T) {
 	prev := egress.CurrentProfile()
 	t.Cleanup(func() { egress.SetProfile(prev) })
@@ -518,7 +519,6 @@ func TestSOCKS5TargetReachesUpstreamUnderAGatedScope(t *testing.T) {
 				Enabled: func() bool { return true },
 			})
 		},
-		DialContext: intercept.PinnedDialer("socks5", true),
 	})
 	if err != nil {
 		t.Fatal(err)

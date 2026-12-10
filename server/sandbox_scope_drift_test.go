@@ -22,11 +22,14 @@ import (
 
 // TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser verifies that
 // agent-added (add_task_scope / AddAgentScope) and auto-added (insert_assets /
-// AddAutoScope) task_scope rows are strictly coverage-only and NEVER grant
-// egress to the sandbox proxy, WebFetch, or shared browser. Only operator-
-// approved rows (AddOperatorScope / operator API) and operator-selected
-// companies (TaskCreateOptions.CompanyIDs) grant egress, with strict domain
-// suffix matching and deny-by-default when no approved scope exists.
+// AddAutoScope) task_scope rows are strictly coverage-only and never grant
+// egress. Full-auto mode took the address decision out of the egress policy and
+// the per-task proxy dials every address it is asked for, so the decision these
+// rows feed is the target gate: an operator-approved row (AddOperatorScope or
+// TaskCreateOptions.CompanyIDs) satisfies the gate for its target, while an
+// agent-added or auto-added row does not, and the target is requested instead.
+// The scope is still what the runner computes and reports; the gate is what
+// reads it.
 func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if dsn == "" {
@@ -132,24 +135,67 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		return
 	}
 
-	assertAllDenied := func(t *testing.T, label, targetURL string,
+	// gateAsks reports whether the target gate still demands an approval for
+	// targetURL on taskID: a target an operator granted is covered, an
+	// agent-added or auto-added one is not. It is the decision the egress policy
+	// no longer makes (full-auto mode), so it is what the drift cases assert.
+	gateAsks := func(t *testing.T, taskID int64, targetURL string) bool {
+		t.Helper()
+		grants, err := pg.TaskEgressGrants(taskID)
+		if err != nil {
+			t.Fatalf("TaskEgressGrants: %v", err)
+		}
+		u, err := url.Parse(targetURL)
+		if err != nil {
+			t.Fatalf("parse %q: %v", targetURL, err)
+		}
+		host := u.Hostname()
+		if ip, err := netip.ParseAddr(host); err == nil {
+			for _, g := range grants {
+				if g.Kind != "domain" && (g.Value == ip.String() || strings.HasPrefix(g.Value, ip.String()+"/")) {
+					return false
+				}
+			}
+			return true
+		}
+		for _, g := range grants {
+			if g.Kind != "domain" {
+				continue
+			}
+			h := strings.ToLower(host)
+			if h == g.Value || strings.HasSuffix(h, "."+g.Value) {
+				return false
+			}
+		}
+		return true
+	}
+
+	assertAllDenied := func(t *testing.T, taskID int64, label, targetURL string,
 		proxyCheck func(string) (int, error),
 		webFetchCheck func(string) (bool, string),
 		browserCheck func(string) (bool, string),
 	) {
 		t.Helper()
-		if code, err := proxyCheck(targetURL); err == nil && code != http.StatusForbidden {
-			t.Fatalf("%s: proxy unexpectedly allowed %s (HTTP %d)", label, targetURL, code)
+		if !gateAsks(t, taskID, targetURL) {
+			t.Fatalf("%s: %s is covered by an operator grant, so the drift case proves nothing", label, targetURL)
 		}
-		if ok, body := webFetchCheck(targetURL); ok {
-			t.Fatalf("%s: WebFetch unexpectedly allowed %s (body=%q)", label, targetURL, body)
-		} else if !strings.Contains(body, "target-gate approval only clears the tool gate") {
-			t.Fatalf("%s: WebFetch denial missing non-silent gate/scope guidance: %q", label, body)
+		// Full-auto mode removed the address decision from the policy
+		// (docs/SANDBOX.md), so neither the proxy, WebFetch nor the browser
+		// refuses on scope. A name that does not resolve still fails on the
+		// lookup: that is the resolver, not the policy. What must never appear
+		// is an egress denial naming the scope.
+		if code, err := proxyCheck(targetURL); err == nil && code == http.StatusForbidden {
+			t.Fatalf("%s: the proxy refused %s on scope (HTTP 403)", label, targetURL)
 		}
-		if ok, body := browserCheck(targetURL); ok {
-			t.Fatalf("%s: shared browser unexpectedly allowed %s (body=%q)", label, targetURL, body)
-		} else if !strings.Contains(body, "target-gate approval only clears the tool gate") {
-			t.Fatalf("%s: browser denial missing non-silent gate/scope guidance: %q", label, body)
+		// The policy's denial text, and the hint it appends, are what a scope
+		// refusal looks like; neither may appear for a target the operator did
+		// not approve, because the policy no longer refuses on scope.
+		const scopeRefusal = "target-gate approval only clears the tool gate"
+		if _, body := webFetchCheck(targetURL); strings.Contains(body, "egress denied") || strings.Contains(body, scopeRefusal) {
+			t.Fatalf("%s: WebFetch refused %s on scope: %q", label, targetURL, body)
+		}
+		if _, body := browserCheck(targetURL); strings.Contains(body, "egress denied") || strings.Contains(body, scopeRefusal) {
+			t.Fatalf("%s: the shared browser refused %s on scope: %q", label, targetURL, body)
 		}
 	}
 
@@ -216,7 +262,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		"http://forged-manual-" + suffix + ".example.com/",
 		"http://169.254.169.254/latest/meta-data/",
 	} {
-		assertAllDenied(t, "unapproved-drift", target, proxy1, wf1, br1)
+		assertAllDenied(t, tUnscoped.ID, "unapproved-drift", target, proxy1, wf1, br1)
 	}
 
 	// -----------------------------------------------------------------------
@@ -260,7 +306,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		"http://" + agentDom + "/",
 		"http://" + agentCompDom + "/",
 	} {
-		assertAllDenied(t, "suffix-enforcement", badSuffixURL, proxy2, wf2, br2)
+		assertAllDenied(t, tUnscoped.ID, "suffix-enforcement", badSuffixURL, proxy2, wf2, br2)
 	}
 
 	// -----------------------------------------------------------------------
@@ -304,8 +350,8 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		t.Fatalf("WebFetch should allow operator-selected company CIDR, got ok=%v body=%q", ok, body)
 	}
 	// Agent-added second company and lookalike suffix DENIED:
-	assertAllDenied(t, "agent-added-second-company", "http://"+agentCompDom+"/", proxy3, wf3, br3)
-	assertAllDenied(t, "op-company-bad-suffix", "http://evil-"+opCompDom+"/", proxy3, wf3, br3)
+	assertAllDenied(t, tOpComp.ID, "agent-added-second-company", "http://"+agentCompDom+"/", proxy3, wf3, br3)
+	assertAllDenied(t, tOpComp.ID, "op-company-bad-suffix", "http://evil-"+opCompDom+"/", proxy3, wf3, br3)
 
 	// -----------------------------------------------------------------------
 	// Case 4: Operator RetargetTask sets approved_by_operator=true for newHost
@@ -330,7 +376,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	if ok, body := br4("https://" + newRetargetHost + "/"); !ok || body != "NAVIGATED" {
 		t.Fatalf("browser should allow operator-retargeted host %s, got ok=%v body=%q", newRetargetHost, ok, body)
 	}
-	assertAllDenied(t, "old-retargeted-host-removed", "http://"+oldRetargetHost+"/", proxy4, wf4, br4)
+	assertAllDenied(t, tRetarget.ID, "old-retargeted-host-removed", "http://"+oldRetargetHost+"/", proxy4, wf4, br4)
 
 	// Agent-spawned task (spawn_task sets CompanyScopeByAgent=true) inherits a
 	// company whose whole inventory the operator approved (#830, on top of
@@ -399,7 +445,7 @@ VALUES ($1, 'domain', $2, $2, false)`, halfID, "agent-row-"+suffix+".test"); err
 	if len(info6.ScopeDomains) != 0 || len(info6.ScopeCIDRs) != 0 {
 		t.Fatalf("company holding an agent row must stay coverage-only: domains=%v cidrs=%v", info6.ScopeDomains, info6.ScopeCIDRs)
 	}
-	assertAllDenied(t, "half-approved-company", "http://"+halfDom+"/", proxy6, wf6, br6)
+	assertAllDenied(t, tHalf.ID, "half-approved-company", "http://"+halfDom+"/", proxy6, wf6, br6)
 	// A company with no scope rows at all grants nothing: an id the LLM
 	// invented, or an empty inventory, is not standing consent.
 	emptyID, _, _, _, _, err := pg.Companies().CreateCompanyWithScope("EmptyCo-"+suffix, "", nil, "test", true)
@@ -440,7 +486,7 @@ VALUES ($1, 'domain', $2, $2, false)`, halfID, "agent-row-"+suffix+".test"); err
 	if len(info8.ScopeDomains) != 0 || len(info8.ScopeCIDRs) != 0 {
 		t.Fatalf("spawn without a task caller must stay coverage-only: domains=%v cidrs=%v", info8.ScopeDomains, info8.ScopeCIDRs)
 	}
-	assertAllDenied(t, "no-caller-spawn", "http://api."+opCompDom+"/v1", proxy8, wf8, br8)
+	assertAllDenied(t, tNoCaller.ID, "no-caller-spawn", "http://api."+opCompDom+"/v1", proxy8, wf8, br8)
 }
 
 func containsStr(list []string, want string) bool {

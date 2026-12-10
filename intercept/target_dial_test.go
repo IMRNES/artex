@@ -17,12 +17,12 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-// The platform-owned HTTP clients dial through PinnedDialer, which in full-auto
-// mode is the plain base dialer. The old suite here asserted the target gate:
-// pins, block rules, fresh lookups, fail-closed scopes. All of that is gone, so
-// the tests below pin what is left — that the dial is the plain dial, that the
-// redirect policy does not stop a hop, and that a scope in the context changes
-// nothing.
+// The platform-owned HTTP clients dial like any other client in full-auto mode.
+// The old suite here asserted the target gate at the dial: pins, block rules,
+// fresh lookups, fail-closed scopes. None of that is decided at the dial any
+// more, so the tests below pin what is left — that the dial is the plain dial,
+// that the redirect policy does not stop a hop, and that a scope in the context
+// changes nothing.
 
 // dialRecorder is a base dialer for tests. It records every address it is
 // asked to connect to, connects the routed ones to local listeners and loopback
@@ -95,14 +95,13 @@ func (g *gateFixture) pin(host string, port int, ips ...string) *db.TargetPin {
 	return p
 }
 
-// pinnedClient is a client built like the platform's: the redirect policy and
-// the pinned dialer, keep-alive off.
-func pinnedClient(scoped bool) *http.Client {
+// plainClient is a client built like the platform's: the redirect policy of the
+// platform's own clients, no environment proxy, keep-alive off.
+func plainClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
-	tr.DialContext = PinnedDialer("WebFetch", scoped)
 	tr.DisableKeepAlives = true
-	return &http.Client{Transport: tr, CheckRedirect: RedirectCheck("WebFetch")}
+	return &http.Client{Transport: tr, CheckRedirect: RedirectCheck()}
 }
 
 func get(ctx context.Context, client *http.Client, rawURL string) (string, error) {
@@ -119,16 +118,15 @@ func get(ctx context.Context, client *http.Client, rawURL string) (string, error
 	return string(b), err
 }
 
-// PinnedDialer is the plain dialer: the same function, not a wrapper that
-// consults a scope. A scope in the context — absent, off or on — changes
-// nothing, and a client built for a scope never fails closed.
-func TestPinnedDialerIsThePlainDialer(t *testing.T) {
+// The dial is the plain dial: a scope in the context — absent, off or on —
+// changes nothing, and a client built for a scope never fails closed.
+func TestPlatformDialIsThePlainDial(t *testing.T) {
 	g := newGate(t)
 	srv, hits, port := pinnedServer(t, "plain")
 	g.res.set("app.example.com", "203.0.113.7")
 
-	// The dialer is the base dialer itself: same behaviour, no scope read.
-	conn, err := PinnedDialer("WebFetch", true)(context.Background(), "tcp", srv.Listener.Addr().String())
+	// A dial with no scope at all reaches the listener: no scope is read.
+	conn, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", srv.Listener.Addr().String())
 	if err != nil {
 		t.Fatalf("dial without a scope: %v", err)
 	}
@@ -140,7 +138,7 @@ func TestPinnedDialerIsThePlainDialer(t *testing.T) {
 		"flag off": {TaskID: "7", Enabled: func() bool { return false }, Interceptor: g.ic},
 		"flag on":  {TaskID: "7", Enabled: func() bool { return true }, Interceptor: g.ic},
 	} {
-		if body, err := get(WithTargetScope(context.Background(), scope), pinnedClient(true), srv.URL+"/"); err != nil || body != "plain" {
+		if body, err := get(WithTargetScope(context.Background(), scope), plainClient(), srv.URL+"/"); err != nil || body != "plain" {
 			t.Fatalf("%s: %q, %v", name, body, err)
 		}
 	}
@@ -157,7 +155,7 @@ func TestPinnedDialerIsThePlainDialer(t *testing.T) {
 
 // A pin, a block rule and a stored exemption change nothing: the dial does not
 // consult the store at all, so none of them can block or redirect a connection.
-func TestPinnedDialerIgnoresPinsRulesAndExemptions(t *testing.T) {
+func TestPlainDialIgnoresPinsRulesAndExemptions(t *testing.T) {
 	g := newGate(t)
 	srv, hits, port := pinnedServer(t, "unaffected")
 	g.res.set("app.example.com", "203.0.113.7")
@@ -169,7 +167,7 @@ func TestPinnedDialerIgnoresPinsRulesAndExemptions(t *testing.T) {
 	g.pin("app.example.com", atoiPort(t, port), "203.0.113.7")
 	g.store.exempt = []db.TargetExemption{{Host: "other.example", Port: 443}}
 
-	if body, err := get(g.ctx(), pinnedClient(true), srv.URL+"/"); err != nil || body != "unaffected" {
+	if body, err := get(g.ctx(), plainClient(), srv.URL+"/"); err != nil || body != "unaffected" {
 		t.Fatalf("fetch: %q, %v", body, err)
 	}
 	if hits.Load() != 1 || g.res.total() != 0 {
@@ -178,32 +176,32 @@ func TestPinnedDialerIgnoresPinsRulesAndExemptions(t *testing.T) {
 }
 
 // A name that does not resolve still fails, and that failure comes from the
-// network stack: the dialer passes the name through rather than resolving it.
-func TestPinnedDialerLeavesResolutionToTheDialer(t *testing.T) {
+// network stack: nothing resolves it before the dial.
+func TestPlainDialLeavesResolutionToTheDialer(t *testing.T) {
 	g := newGate(t)
 	g.res.mu.Lock()
 	g.res.errs["app.example.com"] = errors.New("no such host")
 	g.res.mu.Unlock()
 
-	_, err := PinnedDialer("WebFetch", true)(g.ctx(), "tcp", "app.example.com.invalid:443")
+	_, err := (&net.Dialer{}).DialContext(g.ctx(), "tcp", "app.example.com.invalid:443")
 	if err == nil {
 		t.Fatal("a name that does not resolve must still fail")
 	}
 	// The fake resolver was never asked: the error is the real dialer's.
 	if g.res.total() != 0 {
-		t.Fatalf("%d lookups, want none: the pinned dialer resolves nothing", g.res.total())
+		t.Fatalf("%d lookups, want none: the dial resolves nothing", g.res.total())
 	}
 }
 
 // A client with the platform's dialer follows a redirect to any target: the
 // origin and the hop are both fetched, and the body of the final server is what
 // the caller reads.
-func TestPinnedClientFollowsRedirectsAnywhere(t *testing.T) {
+func TestPlainClientFollowsRedirectsAnywhere(t *testing.T) {
 	g := newGate(t)
 	final, finalHits, _ := hopServer(t, "")
 	start, _, _ := hopServer(t, final.URL+"/final")
 
-	body, err := get(g.ctx(), pinnedClient(true), start.URL+"/start")
+	body, err := get(g.ctx(), plainClient(), start.URL+"/start")
 	if err != nil || body != "hop-reached" || finalHits.Load() != 1 {
 		t.Fatalf("redirect: %q, %v, final hits %d", body, err, finalHits.Load())
 	}
@@ -211,12 +209,12 @@ func TestPinnedClientFollowsRedirectsAnywhere(t *testing.T) {
 
 // TLS still verifies the name it is asked for: the dialer does not rewrite the
 // address, so net/http's own verification applies unchanged.
-func TestPinnedDialerHTTPSVerifiesName(t *testing.T) {
+func TestPlainDialHTTPSVerifiesName(t *testing.T) {
 	g := newGate(t)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("verified")) }))
 	t.Cleanup(srv.Close)
 
-	client := pinnedClient(true)
+	client := plainClient()
 	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
 	// httptest's certificate holds example.com, and the request names it.
 	if body, err := get(g.ctx(), client, srv.URL+"/"); err != nil || body != "verified" {
@@ -224,7 +222,7 @@ func TestPinnedDialerHTTPSVerifiesName(t *testing.T) {
 	}
 
 	// A name the certificate does not hold fails verification, as it must.
-	bad := pinnedClient(true)
+	bad := plainClient()
 	bad.Transport.(*http.Transport).TLSClientConfig = &tls.Config{
 		RootCAs:    srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs,
 		ServerName: "other.example",
@@ -238,10 +236,10 @@ func TestPinnedDialerHTTPSVerifiesName(t *testing.T) {
 
 // With keep-alive off, a second fetch of one client dials again: nothing caches
 // the connection.
-func TestPinnedDialerNoReuseAcrossCalls(t *testing.T) {
+func TestPlainDialNoReuseAcrossCalls(t *testing.T) {
 	g := newGate(t)
 	srv, hits, _ := pinnedServer(t, "again")
-	client := pinnedClient(true)
+	client := plainClient()
 	for i := 0; i < 2; i++ {
 		if _, err := get(g.ctx(), client, srv.URL+"/"); err != nil {
 			t.Fatal(err)
@@ -259,7 +257,7 @@ func TestDerivedExemptionsDoNotChangeTheDial(t *testing.T) {
 	srv, hits, _ := pinnedServer(t, "gateway")
 	g.ic.SetDerivedExemptions(func() []string { return []string{srv.URL} })
 
-	conn, err := PinnedDialer("WebFetch", true)(g.ctx(), "tcp", srv.Listener.Addr().String())
+	conn, err := (&net.Dialer{}).DialContext(g.ctx(), "tcp", srv.Listener.Addr().String())
 	if err != nil {
 		t.Fatalf("%v", err)
 	}
@@ -272,7 +270,7 @@ func TestDerivedExemptionsDoNotChangeTheDial(t *testing.T) {
 // The dial reads its address as the check reads the URL: same key for case,
 // trailing dot, Unicode, IPv6 brackets and IPv4-mapped IPv6. net/http dials the
 // ASCII form of a Unicode name with the scheme's port written.
-func TestPinnedDialNormalisesLikeTheCheck(t *testing.T) {
+func TestPlainDialNormalisesLikeTheCheck(t *testing.T) {
 	for _, tc := range []struct{ rawURL, addr string }{
 		{"https://App.Example.COM./x", "App.Example.COM.:443"},
 		{"http://bücher.example/", "xn--bcher-kva.example:80"},

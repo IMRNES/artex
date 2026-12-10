@@ -347,7 +347,7 @@ func TestTransparentTCPMalformedOrigDstAndSelfLoopRefusedBeforeDial(t *testing.T
 func TestTransparentTCPTargetReachesUpstreamAndGovernorRefusesBeforeDial(t *testing.T) {
 	// Full-auto mode: a transparent TCP connection is not refused for its
 	// target. The old test wired a gated scope with no interceptor and expected
-	// PinnedDialer to fail closed before any socket was opened; that refusal was
+	// a fail-closed refusal before any socket was opened; that refusal was
 	// removed, so the connection must reach the upstream and carry data.
 	t.Run("target_reaches_upstream_under_a_gated_scope", func(t *testing.T) {
 		prev := egress.CurrentProfile()
@@ -373,7 +373,6 @@ func TestTransparentTCPTargetReachesUpstreamAndGovernorRefusesBeforeDial(t *test
 					Enabled: func() bool { return true },
 				})
 			},
-			DialContext: intercept.PinnedDialer("transparent", true),
 			origDst: func(net.Conn) (net.IP, int, error) {
 				return echoAddr.IP.To4(), echoAddr.Port, nil
 			},

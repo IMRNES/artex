@@ -725,10 +725,11 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		return actool.Errorf(originErr.Error()), nil
 	}
 	// ARTEX_SANDBOX=required: the request leaves from the panel process, not from
-	// the task's worker container and its egress proxy. The task's egress policy,
-	// the one WebFetch enforces, applies here to the URL, to every redirect hop
-	// and to every connection (see sandboxHTTPTransport); a refusal is final,
-	// there is no direct fallback.
+	// the task's worker container and its egress proxy. The task's egress policy
+	// applies here to the URL, to every redirect hop and to every connection
+	// (see sandboxHTTPTransport); a refusal is final, there is no direct
+	// fallback. WebFetch is not covered by this and does not enforce it: under
+	// full-auto the target gate decides there.
 	var sbPolicy *sandbox.EgressPolicy
 	var policyFn func(context.Context) *sandbox.EgressPolicy
 	if agent.SandboxRequired() {
@@ -791,8 +792,9 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		req.Header.Set(k, renderTemplate(v, params, identity))
 	}
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
-	// Every redirect hop goes through the target gate, as the rendered URL did.
-	client.CheckRedirect = intercept.RedirectCheck(key)
+	// The hop limit net/http would otherwise lose when a policy is set. The gate
+	// does not re-decide a hop in full-auto mode (see intercept.RedirectCheck).
+	client.CheckRedirect = intercept.RedirectCheck()
 	if intercept.ApplyAssessmentUserAgent(req) {
 		client.CheckRedirect = assessmentRedirectCheck(client.CheckRedirect)
 	}
@@ -1007,19 +1009,13 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 
 // httpToolTransport is the transport of one http tool call, or nil
 // (http.DefaultTransport). A call through a proxy keeps httpProxyTransport: it
-// dials the proxy, which makes the connection to the target. A direct call in
-// a gated scope connects through the pinned dialer, to addresses a pin covers;
-// so does the tool's own proxy outside required mode. In required mode the
-// proxy was gated in runHTTPTool and the sandbox dialer connects only to the
+// dials the proxy, which makes the connection to the target. A direct call
+// dials like any other client (full-auto mode: the hook's target gate decided
+// on the rendered URL, and the dial takes no second decision). In required mode
+// the proxy was gated in runHTTPTool and the sandbox dialer connects only to the
 // in-scope address it resolved (sandboxHTTPTransport).
 func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExec) (*http.Transport, bool) {
 	if tr, recorder := s.httpProxyTransport(spec); tr != nil {
-		if intercept.GateOn(ctx) && !agent.SandboxRequired() && s.toolOwnProxy(spec) != "" {
-			// The proxy hop is direct: the dial resolves and pins its addresses,
-			// so a proxy name that later answers another address is refused.
-			tr.DialContext = intercept.PinnedDialerDirect(key)
-			tr.DisableKeepAlives = true
-		}
 		return tr, recorder
 	}
 	if !intercept.GateOn(ctx) {
@@ -1032,7 +1028,6 @@ func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExe
 	tr := base.Clone()
 	// An environment proxy would be dialled instead of the target.
 	tr.Proxy = nil
-	tr.DialContext = intercept.PinnedDialer(key, true)
 	// One request per call: no idle connection outlives the call.
 	tr.DisableKeepAlives = true
 	return tr, false

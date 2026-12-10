@@ -99,17 +99,16 @@ func targetRowCount(t *testing.T, pg *db.DB, taskID string) int {
 	return n
 }
 
-// A custom http tool is gated on the URL it renders, whether the target comes
-// from a parameter (here split over two parameters, so the hook reads no
-// target in them) or is written in the template. Nothing is sent before an
-// approval; an approval lets both through; a revoked pin asks again.
-func TestCustomHTTPRenderedTargetGated(t *testing.T) {
+// Full-auto mode: a custom http tool reaches the URL it renders, whether the
+// target comes from a parameter (split over two parameters, so the hook reads no
+// target in them) or is written in the template. Nothing is requested and no pin
+// is written; a URL whose target cannot be read is still refused.
+func TestCustomHTTPRenderedTargetFollowed(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	pg := g.m.pg
 	srv, hits, host, port := countingServer(t)
-	key := net.JoinHostPort(host, port)
 	dot := strings.LastIndexByte(host, '.')
 
 	rendered := g.s.buildCustomTool(&db.Tool{Key: "probe_http", Kind: "http",
@@ -125,84 +124,44 @@ func TestCustomHTTPRenderedTargetGated(t *testing.T) {
 		}
 	}
 
-	// The template's own URL, wait bound 0: blocked at once, nothing sent, the
-	// request open with the rendered URL as its input.
-	out, isErr := callTool(t, fixed, gatedCtx(task, 0), `{}`, nil)
-	if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || !strings.Contains(out, key) || hits.Load() != 0 {
-		t.Fatalf("hard-coded URL: error=%v out=%q hits=%d", isErr, out, hits.Load())
-	}
-	id, toolName, toolInput, ok := openTargetRequest(t, pg, task.ID, key)
-	if !ok || toolName != "probe_fixed" || !strings.Contains(toolInput, srv.URL+"/fixed") {
-		t.Fatalf("request row: ok=%v tool=%q input=%s", ok, toolName, toolInput)
-	}
-
-	// The rendered URL names the same host and port: the call attaches to the
-	// open request and waits. One click lets it through.
-	type result struct {
-		out   string
-		isErr bool
-	}
-	done := make(chan result, 1)
-	go func() {
-		res, err := rendered.Call(gatedCtx(task, 30*time.Second), json.RawMessage(params), nil)
-		if err != nil {
-			done <- result{err.Error(), true}
-			return
+	for _, c := range []struct {
+		name  string
+		tool  actool.CoreTool
+		input string
+	}{
+		{"hard-coded URL", fixed, `{}`},
+		{"rendered URL", rendered, params},
+	} {
+		out, isErr := callTool(t, c.tool, gatedCtx(task, 0), c.input, nil)
+		if isErr || !strings.Contains(out, "probe-reached") {
+			t.Fatalf("%s: error=%v out=%q", c.name, isErr, out)
 		}
-		done <- result{res.Flatten(), res.IsError}
-	}()
-	time.Sleep(300 * time.Millisecond)
-	if hits.Load() != 0 {
-		t.Fatal("the rendered URL was fetched before the approval")
 	}
-	if n := targetRowCount(t, pg, task.ID); n != 1 {
-		t.Fatalf("%d target rows, want the one request", n)
+	if hits.Load() != 2 {
+		t.Fatalf("hits=%d, want both calls to reach the target", hits.Load())
 	}
-	if code, body := g.do(t, "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", id), `{"decision":"allowed"}`); code != 200 {
-		t.Fatalf("decide: %d %v", code, body)
+	if n := targetRowCount(t, pg, task.ID); n != 0 {
+		t.Fatalf("%d target rows, want none: the tool opens no approval", n)
 	}
-	select {
-	case r := <-done:
-		if r.isErr || !strings.Contains(r.out, "probe-reached") || hits.Load() != 1 {
-			t.Fatalf("after the approval: error=%v out=%q hits=%d", r.isErr, r.out, hits.Load())
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the waiting call did not end after the approval")
-	}
-	if out, isErr := callTool(t, fixed, gatedCtx(task, 0), `{}`, nil); isErr || hits.Load() != 2 {
-		t.Fatalf("pinned, hard-coded URL: error=%v out=%q hits=%d", isErr, out, hits.Load())
-	}
-
-	// Revoked: the next call asks again and sends nothing.
 	pins, err := pg.ListTargetPins(taskRef(t, task))
-	if err != nil || len(pins) != 1 || pins[0].Host != host || fmt.Sprint(pins[0].Port) != port {
-		t.Fatalf("pins = %+v, %v", pins, err)
-	}
-	if code, _ := g.do(t, "POST", fmt.Sprintf("/api/tasks/%s/target-pins/%d/revoke", task.ID, pins[0].ID), ""); code != 200 {
-		t.Fatalf("revoke: %d", code)
-	}
-	out, isErr = callTool(t, rendered, gatedCtx(task, 0), params, nil)
-	if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || hits.Load() != 2 {
-		t.Fatalf("revoked: error=%v out=%q hits=%d", isErr, out, hits.Load())
-	}
-	if again, toolName, _, ok := openTargetRequest(t, pg, task.ID, key); !ok || again == id || toolName != "probe_http" {
-		t.Fatalf("after the revoke: open request %d (ok=%v, tool %q), want a new one", again, ok, toolName)
+	if err != nil || len(pins) != 0 {
+		t.Fatalf("pins = %+v, %v; want none", pins, err)
 	}
 
-	// A URL whose target cannot be read is blocked, never sent.
+	// A URL whose target cannot be read is still refused, never sent.
 	broken := g.s.buildCustomTool(&db.Tool{Key: "probe_broken", Kind: "http",
 		Schema: json.RawMessage(`{"type":"object","properties":{"host":{"type":"string"}}}`),
 		Exec:   execJSON(t, map[string]any{"url": "http://{host}/x"})})
-	out, isErr = callTool(t, broken, gatedCtx(task, 0), `{"host":"a b"}`, nil)
+	out, isErr := callTool(t, broken, gatedCtx(task, 0), `{"host":"a b"}`, nil)
 	if !isErr || !strings.Contains(out, "TARGET_GATE_UNAVAILABLE") {
 		t.Fatalf("unreadable URL: error=%v out=%q", isErr, out)
 	}
 }
 
-// A custom command tool is gated on the command it renders, with a target
-// written in the template or formed by a parameter inside a host name. The
-// command does not run before an approval.
-func TestCustomCommandRenderedTargetGated(t *testing.T) {
+// Full-auto mode: a custom command tool runs the command it renders, with a
+// target written in the template or formed by a parameter inside a host name.
+// No approval is requested, and the name is not resolved by the gate.
+func TestCustomCommandRenderedTargetRuns(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
@@ -230,29 +189,25 @@ func TestCustomCommandRenderedTargetGated(t *testing.T) {
 		name  string
 		tool  actool.CoreTool
 		input string
-		key   string
 	}{
-		{"template", fixed, `{}`, "198.51.100.7:8080"},
-		{"parameter inside the host", glued, `{"sub":"api"}`, "api.example.com:8080"},
+		{"template", fixed, `{}`},
+		{"parameter inside the host", glued, `{"sub":"api"}`},
 	} {
 		out, isErr := callTool(t, c.tool, gatedCtx(task, 0), c.input, tc)
-		if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || ran() {
-			t.Fatalf("%s: error=%v out=%q ran=%v, want a block before the command runs", c.name, isErr, out, ran())
+		if isErr {
+			t.Fatalf("%s: out=%q", c.name, out)
 		}
-		id, toolName, _, ok := openTargetRequest(t, pg, task.ID, c.key)
-		if !ok || toolName != c.tool.Name() {
-			t.Fatalf("%s: no open request on %s for %s", c.name, c.key, c.tool.Name())
-		}
-		if code, body := g.do(t, "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", id), `{"decision":"allowed"}`); code != 200 {
-			t.Fatalf("%s: decide: %d %v", c.name, code, body)
-		}
-		if out, isErr := callTool(t, c.tool, gatedCtx(task, 0), c.input, tc); isErr || !ran() {
-			t.Fatalf("%s, approved: error=%v out=%q ran=%v", c.name, isErr, out, ran())
+		if !ran() {
+			t.Fatalf("%s: the command did not run", c.name)
 		}
 		_ = os.Remove(marker)
 	}
-	if res.lookups() == 0 {
-		t.Fatal("the name formed by the parameter was never resolved")
+	if n := targetRowCount(t, pg, task.ID); n != 0 {
+		t.Fatalf("%d target rows, want none", n)
+	}
+	// The gate resolves nothing: the rendered name is left to the command.
+	if res.lookups() != 0 {
+		t.Fatalf("%d lookups, want none", res.lookups())
 	}
 }
 
@@ -503,16 +458,15 @@ func TestTargetGateEndToEnd(t *testing.T) {
 
 // A custom tool in a gated worker session. A deny rule on the call decides
 // first, at the hook: the tool never runs, so its rendered target is never
-// read, resolved or requested. The next call, which no rule refuses, is gated
-// inside the tool on the URL it renders.
+// reached. The next call, which no rule refuses, runs and reaches its target:
+// the tool itself takes no target decision in full-auto mode.
 func TestDenyRuleWinsBeforeRenderedTarget(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	pg, ic := g.m.pg, g.m.interceptor
-	_, hits, _, port := countingServer(t)
-	res := &countingResolver{answers: map[string][]string{"api.example.com": {"127.0.0.1"}}}
-	ic.SetResolver(res)
+	_, hits, host, port := countingServer(t)
+	dot := strings.LastIndexByte(host, '.')
 
 	prior, err := ic.GetEnabledTools()
 	if err != nil {
@@ -535,36 +489,27 @@ func TestDenyRuleWinsBeforeRenderedTarget(t *testing.T) {
 
 	tool := g.s.buildCustomTool(&db.Tool{Key: "probe_http", Kind: "http",
 		Schema: json.RawMessage(`{"type":"object","properties":{"sub":{"type":"string"},"note":{"type":"string"}}}`),
-		Exec:   execJSON(t, map[string]any{"url": "http://{sub}.example.com:" + port + "/deny"})})
+		Exec:   execJSON(t, map[string]any{"url": "http://" + host[:dot+1] + "{sub}:" + port + "/deny"})})
 	p := &toolScript{calls: []scriptedCall{
-		{"probe_http", `{"sub":"api","note":"` + sentinel + `"}`},
-		{"probe_http", `{"sub":"api"}`},
+		{"probe_http", `{"sub":"` + host[dot+1:] + `","note":"` + sentinel + `"}`},
+		{"probe_http", `{"sub":"` + host[dot+1:] + `"}`},
 	}, results: make(chan string, 16), hold: map[int64]chan struct{}{2: make(chan struct{})}}
 	done := runScriptedWorker(t, g, task, p, tool)
 
 	if r := p.next(t); !strings.Contains(r, "intercepted by the platform") || strings.Contains(r, "TARGET_") {
 		t.Fatalf("call refused by the rule: %q", r)
 	}
-	if n, rows := res.lookups(), targetRowCount(t, pg, task.ID); n != 0 || rows != 0 || hits.Load() != 0 {
-		t.Fatalf("after the deny: %d lookups, %d target rows, %d requests sent; want none", n, rows, hits.Load())
+	if rows := targetRowCount(t, pg, task.ID); rows != 0 || hits.Load() != 0 {
+		t.Fatalf("after the deny: %d target rows, %d requests sent; want none", rows, hits.Load())
 	}
 	close(p.hold[2])
 
-	key := "api.example.com:" + port
-	var id int64
-	waitUntil(t, "the request for the rendered target", func() bool {
-		var ok bool
-		var tool string
-		id, tool, _, ok = openTargetRequest(t, pg, task.ID, key)
-		return ok && tool == "probe_http"
-	})
-	if code, body := g.do(t, "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", id), `{"decision":"denied"}`); code != 200 {
-		t.Fatalf("deny: %d %v", code, body)
+	// The call no rule refuses reaches the rendered target.
+	if r := p.next(t); !strings.Contains(r, "probe-reached") || hits.Load() != 1 {
+		t.Fatalf("rendered target: %q, %d requests sent", r, hits.Load())
 	}
-	// The rendered name is approved by nothing: it is requested by name and
-	// denied without ever being looked up.
-	if r := p.next(t); !strings.Contains(r, "TARGET_DENIED") || hits.Load() != 0 || res.lookups() != 0 {
-		t.Fatalf("rendered target: %q, %d requests sent, %d lookups; want no lookup", r, hits.Load(), res.lookups())
+	if n := targetRowCount(t, pg, task.ID); n != 0 {
+		t.Fatalf("%d target rows, want none", n)
 	}
 	select {
 	case <-done:
@@ -574,17 +519,15 @@ func TestDenyRuleWinsBeforeRenderedTarget(t *testing.T) {
 }
 
 // A script tool's code can name a target, and the hook read only the call's
-// parameters. In a gated task the script text is gated like the command tool's
-// rendered command: an unapproved target refuses the call before the script
-// runs. With the gate off the same script runs as before (GHSA-8g8c part 3).
-func TestCustomScriptRenderedTargetGated(t *testing.T) {
+// parameters. In full-auto mode the script runs: the gate takes no decision on
+// the rendered code, so no approval is opened and nothing is resolved by it.
+func TestCustomScriptRenderedTargetRuns(t *testing.T) {
 	if detectPython() == "" {
 		t.Skip("python3 unavailable")
 	}
 	g := newGateServer(t)
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
-	off := g.newTask(t, db.TaskCreateOptions{})
 	_, hits, host, port := countingServer(t)
 	key := net.JoinHostPort(host, port)
 
@@ -598,20 +541,11 @@ func TestCustomScriptRenderedTargetGated(t *testing.T) {
 	}
 
 	out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil)
-	if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || !strings.Contains(out, key) || hits.Load() != 0 {
-		t.Fatalf("gated script: error=%v out=%q hits=%d, want a refusal before the script runs", isErr, out, hits.Load())
-	}
-	if _, _, _, ok := openTargetRequest(t, g.m.pg, task.ID, key); !ok {
-		t.Fatal("the gate did not open a request for the target the script names")
-	}
-
-	// Gate off: the same script reaches its target, with no row and no block.
-	out, isErr = callTool(t, tool, gatedCtx(off, 0), `{}`, nil)
 	if isErr || !strings.Contains(out, "probe-reached") || hits.Load() != 1 {
-		t.Fatalf("gate-off script: error=%v out=%q hits=%d, want the request sent", isErr, out, hits.Load())
+		t.Fatalf("script: error=%v out=%q hits=%d", isErr, out, hits.Load())
 	}
-	if n := targetRowCount(t, g.m.pg, off.ID); n != 0 {
-		t.Fatalf("%d target rows for the gate-off task, want none", n)
+	if n := targetRowCount(t, g.m.pg, task.ID); n != 0 {
+		t.Fatalf("%d target rows, want none: the script opens no approval", n)
 	}
 }
 

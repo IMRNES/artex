@@ -39,6 +39,10 @@ var noTargetTools = strSet(
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "record_coverage",
+	// record_scan_skip writes a skipped receipt: its "target" is the subject of
+	// the note, not a connection the call makes. The gate would have asked a
+	// human to approve a host for a database write.
+	"record_scan_skip",
 	// taxonomy & local offline intel/forensic tools: never a network connection
 	"knowledge_lookup", "intel_lookup", "tool_catalog_lookup",
 	"jwt_inspect", "secret_scan", "artifact_hash",

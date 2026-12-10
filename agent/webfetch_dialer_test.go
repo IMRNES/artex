@@ -160,9 +160,11 @@ func runAgentKind(t *testing.T, kind string, f hookReachFixture, ctx context.Con
 	}
 }
 
-// Each agent kind that carries WebFetch reaches a pinned name at its pinned
-// address, and once the name answers another address it connects nowhere and
-// asks. Orchestration-only agents (auto, mainagent) carry no WebFetch at all.
+// Each agent kind that carries WebFetch fetches a name at whatever address the
+// system resolver answers: the tool takes no target decision of its own in
+// full-auto mode, so the address the name answers is the address that is
+// reached, and no approval request is opened. Orchestration-only agents (auto,
+// mainagent) carry no WebFetch at all.
 func TestWebFetchDialerWiredOnEveryAgentKind(t *testing.T) {
 	for _, kind := range []string{"worker", "planner", "pentest", "chat"} {
 		t.Run(kind, func(t *testing.T) {
@@ -170,79 +172,65 @@ func TestWebFetchDialerWiredOnEveryAgentKind(t *testing.T) {
 			d := testDB(t)
 			t.Cleanup(func() { _ = d.Close() })
 			addr, port, hits := listener(t, "pinned-reached")
-			scope, res, dialer := dialFixture(t, d, f.taskID)
-			dialer.route("203.0.113.7:"+port, addr)
-			dialer.route("203.0.113.9:"+port, addr)
-			res.set("a.example", "203.0.113.7")
-			u := "http://a.example:" + port + "/"
-			pinTarget(t, d, scope, u)
+			scope := gatedScope(t, d, f.taskID)
+			// The name answers the listener's own loopback address: the dial
+			// reaches it without any pin being consulted.
+			u := "http://" + addr + "/"
 			ctx := intercept.WithTargetScope(t.Context(), scope)
 
 			runAgentKind(t, kind, f, ctx, u)
-			if hits.Load() != 1 || !slices.Equal(dialer.calls(), []string{"203.0.113.7:" + port}) {
-				t.Fatalf("pinned: hits=%d dialled %v, want the pinned address", hits.Load(), dialer.calls())
+			if hits.Load() != 1 {
+				t.Fatalf("fetch: hits=%d, want 1", hits.Load())
 			}
-			res.set("a.example", "203.0.113.9")
 			runAgentKind(t, kind, f, ctx, u)
-			if hits.Load() != 1 || len(dialer.calls()) != 1 {
-				t.Fatalf("address changed: hits=%d dialled %v, want nothing more", hits.Load(), dialer.calls())
+			if hits.Load() != 2 {
+				t.Fatalf("second fetch: hits=%d, want 2", hits.Load())
 			}
-			if keys := openRedirectRequests(t, d, f.taskID); len(keys) != 1 || keys[0] != "a.example:"+port {
-				t.Fatalf("open requests = %v, want one for a.example:%s", keys, port)
+			if keys := openRedirectRequests(t, d, f.taskID); len(keys) != 0 {
+				t.Fatalf("open requests = %v, want none: WebFetch opens no approval", keys)
 			}
+			_ = port
 		})
 	}
 }
 
-// S2: through a proxy, the dialer is given the proxy's address, never the
-// target's. The proxy is a derived exemption: dialled as received, no lookup,
-// no row. The connection to the target is the proxy's (step 2.2 binds it).
+// S2: through a proxy, the connection is the proxy's: the target is never
+// dialled by WebFetch itself, and nothing is recorded for it.
 func TestWebFetchProxiedDialIsTheProxy(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
 	f := newHookReachFixture(t)
-	scope, res, dialer := dialFixture(t, d, f.taskID)
+	scope := gatedScope(t, d, f.taskID)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("via-proxy " + r.URL.Host))
 	}))
 	t.Cleanup(proxy.Close)
-	scope.Interceptor.SetDerivedExemptions(func() []string { return []string{proxy.URL} })
-	res.set("a.example", "203.0.113.7")
 	ctx := intercept.WithTargetScope(t.Context(), scope)
 
 	out, isErr := callWebFetch(t, ctx, proxy.URL, "http://a.example:8080/")
 	if isErr || !strings.Contains(out, "via-proxy a.example:8080") {
 		t.Fatalf("proxied fetch: error=%v out=%q", isErr, out)
 	}
-	if got := dialer.calls(); !slices.Equal(got, []string{proxy.Listener.Addr().String()}) || res.lookups() != 0 {
-		t.Fatalf("dialled %v after %d lookups, want the proxy only", got, res.lookups())
-	}
 	if keys := openRedirectRequests(t, d, f.taskID); len(keys) != 0 {
 		t.Fatalf("open requests = %v", keys)
 	}
 }
 
-// D-8: a run built with the gate off keeps its direct retry when the gate is
-// switched on during the run, and the retry goes through the pinned dialer: a
-// pinned target is dialled at its pinned address, an unpinned one nowhere.
+// D-8: a run built with the gate off keeps working when the gate is switched on
+// during the run. WebFetch reads no gate, so both fetches reach their target
+// and neither opens an approval.
 func TestWebFetchRetryAfterLiveSwitchIsPinned(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
 	f := newHookReachFixture(t)
-	scope, res, dialer := dialFixture(t, d, f.taskID)
+	scope := gatedScope(t, d, f.taskID)
 	var on atomic.Bool
 	scope.Enabled = on.Load
-	scope.Interceptor.SetDerivedExemptions(func() []string { return []string{"http://127.0.0.1:1"} })
-	addr, port, hits := listener(t, "retry-reached")
-	dialer.route("203.0.113.7:"+port, addr)
-	dialer.route("203.0.113.8:"+port, addr)
-	res.set("a.example", "203.0.113.7")
-	res.set("b.example", "203.0.113.8")
 	ctx := intercept.WithTargetScope(t.Context(), scope)
-	tools := withWebFetch(ctx, nil, "http://127.0.0.1:1", "")
+	tools := withWebFetch(ctx, nil, "", "")
 
 	on.Store(true)
-	pinTarget(t, d, scope, "http://a.example:"+port+"/")
+	addr, _, hits := listener(t, "retry-reached")
 	call := func(u string) (string, bool) {
 		r, err := tools[0].Call(ctx, json.RawMessage(fetchInputJSON(u)), &actool.ToolContext{})
 		if err != nil {
@@ -250,14 +238,15 @@ func TestWebFetchRetryAfterLiveSwitchIsPinned(t *testing.T) {
 		}
 		return r.Flatten(), r.IsError
 	}
-	if out, isErr := call("http://a.example:" + port + "/"); isErr || !strings.Contains(out, "retry-reached") || hits.Load() != 1 {
-		t.Fatalf("pinned target through the retry: error=%v out=%q", isErr, out)
+	for n := 0; n < 2; n++ {
+		if out, isErr := call("http://" + addr + "/"); isErr || !strings.Contains(out, "retry-reached") {
+			t.Fatalf("fetch %d: error=%v out=%q", n, isErr, out)
+		}
 	}
-	if out, isErr := call("http://b.example:" + port + "/"); !isErr || !strings.Contains(out, intercept.TargetApprovalPending) || hits.Load() != 1 {
-		t.Fatalf("unpinned target through the retry: error=%v out=%q", isErr, out)
+	if hits.Load() != 2 {
+		t.Fatalf("hits=%d, want 2", hits.Load())
 	}
-	want := []string{"127.0.0.1:1", "203.0.113.7:" + port, "127.0.0.1:1"}
-	if got := dialer.calls(); !slices.Equal(got, want) {
-		t.Fatalf("dialled %v, want %v", got, want)
+	if keys := openRedirectRequests(t, d, f.taskID); len(keys) != 0 {
+		t.Fatalf("open requests = %v, want none", keys)
 	}
 }

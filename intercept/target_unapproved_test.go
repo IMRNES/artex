@@ -197,7 +197,7 @@ func TestApprovingNameRequestPinsResolvedAddresses(t *testing.T) {
 	// Rebinding: the name now answers a private address. The dial resolves
 	// afresh, finds it outside the pin, and connects nowhere.
 	res.set("fresh.example.com", "10.0.0.5")
-	_, err = PinnedDialer("WebFetch", true)(ctx, "tcp", "fresh.example.com:443")
+	_, err = dialWith(ctx, "fresh.example.com:443")
 	if code, ok := IsTargetBlocked(err); !ok || code != TargetApprovalPending {
 		t.Fatalf("rebound dial: %v, want %s", err, TargetApprovalPending)
 	}
@@ -310,7 +310,7 @@ func TestApprovedNameResolvingToBlockedAddressIsNotPinned(t *testing.T) {
 	if reqs, out := ic.CheckTargets(ctx, scope, "WebFetch", fetchInput("http://blocked.example.com:"+port+"/")); out.Code != "" || len(reqs) != 1 || len(reqs[0].ResolvedIPs) != 0 {
 		t.Fatalf("after the refusal: %+v %+v, want a request by name", reqs, out)
 	}
-	if _, err := PinnedDialer("WebFetch", true)(ctx, "tcp", "blocked.example.com:"+port); err == nil {
+	if _, err := dialWith(ctx, "blocked.example.com:"+port); err == nil {
 		t.Fatal("the dial of the refused name was opened")
 	}
 	if got := rec.calls(); len(got) != 0 || hits.Load() != 0 {
@@ -325,7 +325,7 @@ func TestApprovedNameResolvingToBlockedAddressIsNotPinned(t *testing.T) {
 	if p := pinsOf("clean.example.com"); len(p) != 1 || !slices.Equal(p[0].PinnedIPs, []string{"203.0.113.8"}) {
 		t.Fatalf("clean pins = %+v", p)
 	}
-	conn, err := PinnedDialer("WebFetch", true)(ctx, "tcp", "clean.example.com:"+port)
+	conn, err := dialWith(ctx, "clean.example.com:"+port)
 	if err != nil {
 		t.Fatalf("clean dial: %v", err)
 	}
@@ -341,7 +341,7 @@ func TestApprovedNameResolvingToBlockedAddressIsNotPinned(t *testing.T) {
 	if _, out := ic.CheckTargets(ctx, scope, "WebFetch", fetchInput("http://clean.example.com:"+port+"/")); out.Code != TargetRuleBlocked {
 		t.Fatalf("check after the rebind: %+v, want %s", out, TargetRuleBlocked)
 	}
-	_, err = PinnedDialer("WebFetch", true)(ctx, "tcp", "clean.example.com:"+port)
+	_, err = dialWith(ctx, "clean.example.com:"+port)
 	if code, ok := IsTargetBlocked(err); !ok || code != TargetRuleBlocked {
 		t.Fatalf("dial after the rebind: %v, want %s", err, TargetRuleBlocked)
 	}

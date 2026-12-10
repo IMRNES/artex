@@ -2,7 +2,6 @@ package server
 
 import (
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,11 +12,12 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-// Step 1.9: the redirect hops of the custom http tool and of a worker's
-// WebFetch go through the target gate.
+// Full-auto mode: the redirect hops of the custom http tool and of a worker's
+// WebFetch are followed wherever they point. The redirect policy restates
+// net/http's hop limit and decides nothing else, so a hop opens no approval.
 
 // redirectingServer answers every request with a redirect to location and
-// counts the requests. Its host:port is an IP literal: the gate never resolves it.
+// counts the requests.
 func redirectingServer(t *testing.T, location string) (srv *httptest.Server, hits *atomic.Int64, key string) {
 	t.Helper()
 	hits = &atomic.Int64{}
@@ -36,54 +36,26 @@ func decide(t *testing.T, g *gateServer, id int64, decision string) {
 	}
 }
 
-// A custom http tool whose rendered URL is pinned, and which redirects to a
-// target no pin covers: the hop is not followed, one request is opened for its
-// target, and the call fails at once. After the approval the same call follows.
-func TestCustomHTTPRedirectTargetGated(t *testing.T) {
+// A custom http tool whose rendered URL redirects to another host: the hop is
+// followed, and nothing is requested for it.
+func TestCustomHTTPRedirectTargetFollowed(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
-	pg := g.m.pg
-	final, finalHits, fhost, fport := countingServer(t)
-	finalKey := net.JoinHostPort(fhost, fport)
-	start, startHits, startKey := redirectingServer(t, final.URL+"/final")
+	_, finalHits, _, finalPort := countingServer(t)
+	start, startHits, _ := redirectingServer(t, "http://127.0.0.1:"+finalPort+"/final")
 
 	tool := g.s.buildCustomTool(&db.Tool{Key: "probe_redirect", Kind: "http",
 		Exec: execJSON(t, map[string]any{"method": "GET", "url": start.URL + "/start"})})
-	// The rendered URL itself first: its request, approved.
-	if out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil); !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || startHits.Load() != 0 {
-		t.Fatalf("rendered URL: error=%v out=%q", isErr, out)
+	out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil)
+	if isErr || !strings.Contains(out, "probe-reached") {
+		t.Fatalf("redirect: error=%v out=%q", isErr, out)
 	}
-	id, _, _, ok := openTargetRequest(t, pg, task.ID, startKey)
-	if !ok {
-		t.Fatal("no request for the rendered URL")
+	if startHits.Load() != 1 || finalHits.Load() != 1 {
+		t.Fatalf("hits origin=%d target=%d, want the hop followed", startHits.Load(), finalHits.Load())
 	}
-	decide(t, g, id, "allowed")
-
-	// The wait bound is long: the hop must not use it.
-	began := time.Now()
-	out, isErr := callTool(t, tool, gatedCtx(task, time.Minute), `{}`, nil)
-	if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || !strings.Contains(out, start.URL+"/start redirects to "+finalKey) {
-		t.Fatalf("redirect to an unpinned target: error=%v out=%q", isErr, out)
-	}
-	if elapsed := time.Since(began); elapsed > 10*time.Second {
-		t.Fatalf("the hop waited %v", elapsed)
-	}
-	if startHits.Load() != 1 || finalHits.Load() != 0 {
-		t.Fatalf("hits origin=%d target=%d, want the target untouched", startHits.Load(), finalHits.Load())
-	}
-	hopID, toolName, toolInput, ok := openTargetRequest(t, pg, task.ID, finalKey)
-	if !ok || toolName != "probe_redirect" || !strings.Contains(toolInput, final.URL+"/final") || !strings.Contains(toolInput, start.URL+"/start") {
-		t.Fatalf("request for the hop: ok=%v tool=%q input=%s", ok, toolName, toolInput)
-	}
-	var requests int
-	if err := pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND target_key IS NOT NULL`, task.ID).Scan(&requests); err != nil || requests != 2 {
-		t.Fatalf("%d requests, %v; want the origin's and the hop's", requests, err)
-	}
-
-	decide(t, g, hopID, "allowed")
-	if out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil); isErr || !strings.Contains(out, "probe-reached") || finalHits.Load() != 1 {
-		t.Fatalf("after the approval: error=%v out=%q target hits=%d", isErr, out, finalHits.Load())
+	if n := targetRowCount(t, g.m.pg, task.ID); n != 0 {
+		t.Fatalf("%d target rows, want none", n)
 	}
 }
 
@@ -112,18 +84,17 @@ func TestCustomToolTestEndpointRedirectUngated(t *testing.T) {
 	}
 }
 
-// A gated worker's WebFetch end to end: the origin is approved at the hook, the
-// redirect stops at the hop with TARGET_APPROVAL_PENDING and leaves one request
-// open; once it is approved through the API, the same call follows.
+// A gated worker's WebFetch follows a redirect across hosts, and the hop opens
+// no approval: the origin's own request is the only one the hook gate makes.
 func TestRedirectRequestSurvivesAndRetryPasses(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	pg := g.m.pg
-	final, finalHits, fhost, fport := countingServer(t)
-	finalKey := net.JoinHostPort(fhost, fport)
-	start, startHits, startKey := redirectingServer(t, final.URL+"/final")
-	p := &toolScript{calls: fetches(start.URL+"/start", start.URL+"/start"), results: make(chan string, 16),
+	_, finalHits, _, finalPort := countingServer(t)
+	start, startHits, startKey := redirectingServer(t, "http://127.0.0.1:"+finalPort+"/final")
+	startURL := start.URL + "/start"
+	p := &toolScript{calls: fetches(startURL, startURL), results: make(chan string, 16),
 		hold: map[int64]chan struct{}{2: make(chan struct{})}}
 	done := runScriptedWorker(t, g, task, p)
 
@@ -134,25 +105,20 @@ func TestRedirectRequestSurvivesAndRetryPasses(t *testing.T) {
 		return ok
 	})
 	decide(t, g, id, "allowed")
-	if r := p.next(t); !strings.Contains(r, "TARGET_APPROVAL_PENDING") || !strings.Contains(r, "redirects to "+finalKey) {
+	if r := p.next(t); !strings.Contains(r, "probe-reached") {
 		t.Fatalf("first call: %q", r)
 	}
-	if startHits.Load() != 1 || finalHits.Load() != 0 {
-		t.Fatalf("hits origin=%d target=%d, want the target untouched", startHits.Load(), finalHits.Load())
+	if startHits.Load() != 1 || finalHits.Load() != 1 {
+		t.Fatalf("hits origin=%d target=%d, want the hop followed", startHits.Load(), finalHits.Load())
 	}
-	hopID, toolName, _, ok := openTargetRequest(t, pg, task.ID, finalKey)
-	if !ok || toolName != "WebFetch" {
-		t.Fatalf("request for the hop: ok=%v tool=%q", ok, toolName)
-	}
-	detail, err := pg.GetInterceptDetail(hopID)
-	if err != nil || detail == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 || detail.Audit.Targets[0].RedirectFrom != startKey {
-		t.Fatalf("hop request detail = %+v, %v", detail, err)
+	var requests int
+	if err := pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND target_key IS NOT NULL`, task.ID).Scan(&requests); err != nil || requests != 1 {
+		t.Fatalf("%d requests, %v; want the origin's only", requests, err)
 	}
 
-	decide(t, g, hopID, "allowed")
 	close(p.hold[2])
-	if r := p.next(t); !strings.Contains(r, "probe-reached") || finalHits.Load() != 1 {
-		t.Fatalf("the same call after the approval: %q target hits=%d", r, finalHits.Load())
+	if r := p.next(t); !strings.Contains(r, "probe-reached") || finalHits.Load() != 2 {
+		t.Fatalf("the retried call: %q target hits=%d", r, finalHits.Load())
 	}
 	select {
 	case <-done:

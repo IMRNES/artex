@@ -14,44 +14,18 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-// The HTTP clients the platform owns (WebFetch and the custom http tool)
-// connect through PinnedDialer. The hook, the rendered-URL gate and the
-// redirect policy decide on a URL, and the client then resolves the name again
-// on its own when it connects: a name can answer differently in between. In a
-// gated scope the dialer takes a second, independent decision on the address
-// it is asked to connect to (the target of the call, of a redirect hop, or a
-// proxy). It resolves the name afresh, compares the answer with the pins, and
-// connects only to the addresses it compared, never to the name. It never
-// waits: an address no pin covers finds or opens the approval request and
-// fails the connection at once with TARGET_APPROVAL_PENDING.
+// Full-auto mode: the platform-owned HTTP clients (WebFetch, the custom http
+// tool, target_fingerprint, enrich) dial like any other client. The hook's
+// target gate still decides on the declared name or URL, but the dial takes no
+// second decision: no address is compared with a pin, and a name that answers a
+// different address between the hook and the dial is dialled all the same.
+//
+// The SOCKS5 and transparent-TCP paths below are the exception: they decide on
+// the address they are asked to connect to, because that listener is how the
+// operator's own traffic reaches ARTEX.
 
 // baseDial opens a connection with the dialer settings of http.DefaultTransport.
 var baseDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-
-// PinnedDialer returns the DialContext of a platform-owned HTTP client run by
-// the tool toolName. The scope is read from the context net/http passes to the
-// dial, which carries the values of the request's context: the scope the hook,
-// the rendered-URL gate and the redirect policy read.
-//
-// scoped is whether the client was built for a session with a target scope.
-// Such a client never dials without one: a scope missing at the dial means the
-// context value was lost on the way, and the dial fails with
-// TARGET_GATE_UNAVAILABLE. A client built without a scope (the operator's test
-// endpoint) dials as before, and so does every client while the gate is off.
-func PinnedDialer(toolName string, scoped bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return baseDial
-}
-
-// PinnedDialerDirect is PinnedDialer for a connection ARTEX opens itself to a
-// named hop, such as a custom HTTP tool's own proxy. The hop is not behind the
-// proxy: the dial is checked and opened on the addresses the decision compared,
-// so a pin for its name cannot be satisfied by a name that later rebinds.
-func PinnedDialerDirect(toolName string) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	dial := PinnedDialer(toolName, true)
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return dial(WithDirectHop(ctx), network, addr)
-	}
-}
 
 // GateOn reports whether ctx carries a target scope whose gate is on.
 func GateOn(ctx context.Context) bool {

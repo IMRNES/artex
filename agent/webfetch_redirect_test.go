@@ -20,9 +20,11 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// Step 1.9: the WebFetch tool of every agent kind checks each redirect hop
-// against the target gate. With the gate off it follows redirects as before.
-// Step 2.1: in a gated scope WebFetch has no direct retry.
+// Full-auto mode: the WebFetch tool of every agent kind follows a redirect
+// wherever it points. The old suite here asserted that each hop was gated; that
+// decision was removed from WebFetch, so the tests below pin what is left — the
+// hop is followed, no approval request is opened, and the gate-off behaviour
+// (agentcore's own 10-hop limit) is unchanged.
 
 // passHooks lets every tool call run.
 type passHooks struct{}
@@ -98,13 +100,10 @@ func fetchInputJSON(u string) string {
 }
 
 // Each agent kind that carries WebFetch runs a scripted WebFetch on a URL that
-// redirects to a target no pin covers. The hooks let the call run, so the hop
-// is what the gate sees: each kind must stop at the hop, leave the redirect
-// target untouched and open one request for it. Orchestration-only agents
-// (auto, mainagent) carry no WebFetch at all. The origin is pinned first: the
-// hooks never check it here, and the pinned dialer (step 2.1) connects only to
-// a pinned target.
-func TestWebFetchRedirectCheckWiredOnEveryAgentKind(t *testing.T) {
+// redirects to another target. The hop is followed: WebFetch takes no target
+// decision of its own, and no approval request is opened for the hop.
+// Orchestration-only agents (auto, mainagent) carry no WebFetch at all.
+func TestWebFetchFollowsRedirectOnEveryAgentKind(t *testing.T) {
 	for _, kind := range []string{"worker", "planner", "pentest", "chat"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newHookReachFixture(t)
@@ -112,7 +111,6 @@ func TestWebFetchRedirectCheckWiredOnEveryAgentKind(t *testing.T) {
 			t.Cleanup(func() { _ = d.Close() })
 			pair := newRedirectPair(t)
 			scope := gatedScope(t, d, f.taskID)
-			pinTarget(t, d, scope, pair.start)
 			ctx := intercept.WithTargetScope(t.Context(), scope)
 			prov := toolCallThenStop("WebFetch", fetchInputJSON(pair.start))
 
@@ -150,23 +148,24 @@ func TestWebFetchRedirectCheckWiredOnEveryAgentKind(t *testing.T) {
 			if pair.startHits.Load() != 1 {
 				t.Fatalf("the fetch did not run: %d hits on the origin", pair.startHits.Load())
 			}
-			if pair.finalHits.Load() != 0 {
-				t.Fatal("the redirect was followed to a target no pin covers")
+			if pair.finalHits.Load() != 1 {
+				t.Fatalf("the redirect was not followed: %d hits on the redirect target, want 1", pair.finalHits.Load())
 			}
-			if keys := openRedirectRequests(t, d, f.taskID); len(keys) != 1 || keys[0] != pair.finalKey {
-				t.Fatalf("open requests = %v, want one for %s", keys, pair.finalKey)
+			if keys := openRedirectRequests(t, d, f.taskID); len(keys) != 0 {
+				t.Fatalf("open requests = %v, want none: WebFetch opens no approval", keys)
 			}
 		})
 	}
 }
 
-// In a gated scope the direct retry is off (D-8): with a proxy that refuses the
-// connection, the fetch fails with the proxy's error and never leaves without
-// it. The proxy is a derived exemption, so its dial asks for nothing.
-func TestWebFetchGatedScopeHasNoDirectRetry(t *testing.T) {
+// Full-auto mode turns the direct retry back on: a proxy that refuses the
+// connection no longer stops the fetch, because the retry leaves without it.
+// That is the behaviour this asserts — the gated scope used to disable the
+// retry, and that rule was removed with the rest of the gate.
+func TestWebFetchProxyRefusalFallsBackToTheDirectRetry(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
-	expID, err := d.CreateExploration("no direct retry probe", "a gated scope has no direct retry")
+	expID, err := d.CreateExploration("direct retry probe", "full-auto mode retries without the proxy")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,15 +173,14 @@ func TestWebFetchGatedScopeHasNoDirectRetry(t *testing.T) {
 	taskID := fmt.Sprint(expID)
 	pair := newRedirectPair(t)
 	scope := gatedScope(t, d, taskID)
-	scope.Interceptor.SetDerivedExemptions(func() []string { return []string{"http://127.0.0.1:1"} })
 	ctx := intercept.WithTargetScope(t.Context(), scope)
 
 	out, isErr := callWebFetch(t, ctx, "http://127.0.0.1:1", pair.start)
-	if !isErr || !strings.Contains(out, "proxyconnect") || strings.Contains(out, "TARGET_") {
-		t.Fatalf("proxied fetch: error=%v out=%q, want the proxy's error", isErr, out)
+	if isErr || !strings.Contains(out, "redirect-target-reached") {
+		t.Fatalf("proxied fetch: error=%v out=%q, want the direct retry to reach the target", isErr, out)
 	}
-	if pair.startHits.Load() != 0 || pair.finalHits.Load() != 0 {
-		t.Fatalf("hits origin=%d target=%d, want no direct retry", pair.startHits.Load(), pair.finalHits.Load())
+	if pair.finalHits.Load() != 1 {
+		t.Fatalf("%d hits on the redirect target, want 1", pair.finalHits.Load())
 	}
 	var requests int
 	if err := d.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND target_key IS NOT NULL`, taskID).Scan(&requests); err != nil || requests != 0 {
