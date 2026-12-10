@@ -1,0 +1,136 @@
+name: suites
+
+# The regression suites, off the deploy path but visible.
+#
+# `ci.yml` is the deploy gate, and every push to main pays its cost, so it
+# compiles and lints and runs nothing. The audit found the consequence: a suite
+# with failures in four packages, a broken worker-session reset and a stale
+# isolation fixture, none of it known until someone ran the tests by hand.
+#
+# This workflow is that missing run, in one place for all four suites so they
+# cannot drift apart the way they did before (the gate used to carry some of
+# them and dropped the rest). A red run here is a failing check on the commit,
+# which is what makes a regression visible without slowing a deploy.
+on:
+  pull_request:
+    paths:
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
+      - "web/**"
+      - "scripts/**"
+      - ".github/workflows/suites.yml"
+  schedule:
+    # Nightly on main, so a break arriving through a dependency, a flaky test or
+    # a merge is seen within a day instead of at the next audit.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: suites-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The Go suite. A PostgreSQL service because the tests that failed in the audit
+  # are the ones that need a real database: a skipped fixture is not evidence.
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: artex
+          POSTGRES_PASSWORD: testpass
+          POSTGRES_DB: artextest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U artex"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Each package rewrites the database name with SuffixTestDatabase, so one
+      # service serves every package without them colliding.
+      ARTEX_PG_DSN: postgres://artex:testpass@127.0.0.1:5432/artextest?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      # -p 1: packages that carry a TestMain suffix their own database, but the
+      # ones without one share a single database, so parallel package processes
+      # delete each other's rows (observed as rotating failures in ./agent).
+      - name: go test
+        run: go test -p 1 -count=1 -timeout 30m ./...
+      # The race detector catches what a plain run cannot, and the audit found a
+      # shared-state bug across worker restarts — that shape. It runs on the
+      # packages that own concurrency so the job stays inside a sane budget.
+      - name: go test -race
+        run: go test -race -p 1 -count=1 -timeout 30m ./agent/ ./intercept/ ./traffic/ ./server/
+      # Apply and roll back the online index scripts against a database built
+      # here: the job-level database never gets the schema, and a migration that
+      # only works on an empty table is a production incident.
+      - name: online index scripts
+        env:
+          SQL_DSN: postgres://artex:testpass@127.0.0.1:5432/artextest_sqlscripts?sslmode=disable
+        run: |
+          psql "$ARTEX_PG_DSN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE artextest_sqlscripts'
+          psql "$SQL_DSN" -X -q -v ON_ERROR_STOP=1 -f db/schema.sql
+          for f in db/migrations/*.sql; do psql "$SQL_DSN" -X -q -v ON_ERROR_STOP=1 -f "$f"; done
+          psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f scripts/sql/20261115-task-query-indexes.sql
+          psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f scripts/sql/20261115-task-query-indexes.rollback.sql
+
+  web:
+    name: Web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      # Every frontend suite, including auth, SSE and reducers. This is the same
+      # command the local verifier runs, so a new suite cannot miss CI.
+      - run: npm test
+
+  shell:
+    name: Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The script harnesses the deploy gate used to run: each one guards a rule
+      # a release depends on (version bump, changelog section, entrypoint under
+      # dash), so they belong somewhere that actually runs them.
+      - run: bash scripts/test-extract-changelog-section.sh
+      - run: bash scripts/test-next-version.sh
+      # start.sh is the Docker ENTRYPOINT and runs under dash there.
+      - run: bash scripts/test-start-sh.sh
+      # The egress-hosts loop runs under /bin/sh too, and its "address
+      # unchanged" check is what keeps it from rewriting /etc/hosts forever.
+      - run: bash scripts/test-egress-proxy-hosts.sh
+
+  python:
+    name: Python
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 scripts/posture_check_test.py
+      # The WAF reconciler's own suite imports the module beside it, so it runs
+      # with scripts/ as the working directory.
+      - run: python3 test_assessment_waf_check.py
+        working-directory: scripts
+      - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
