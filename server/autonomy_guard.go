@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmrec"
@@ -25,6 +26,7 @@ var autonomyHardDestructivePatterns = []*regexp.Regexp{
 }
 
 func (s *Server) wireAutonomyGuard() {
+	agent.AutoScopeApprover = s.approveAIAutoScope
 	if s.m == nil || s.m.interceptor == nil {
 		return
 	}
@@ -276,24 +278,34 @@ func (s *Server) resolveAutoTarget(ctx context.Context, scope intercept.TargetSc
 	}
 
 	var taskGoal, taskDesc string
+	var taskRef *Task
 	var grants []db.ScopeEgress
+	var scopes []db.TaskScope
 	pinnedIPs := map[string]bool{}
 	if taskID != "" && s.m != nil {
 		if t, ok := s.m.Task(taskID); ok && t != nil {
+			taskRef = t
 			taskGoal, taskDesc = t.Goal, t.Description
 		}
-		if tid, err := strconv.ParseInt(taskID, 10, 64); err == nil && tid > 0 && s.m.pg != nil {
-			if gs, err := s.m.pg.TaskEgressGrants(tid); err == nil {
-				grants = gs
+		if tid, err := strconv.ParseInt(taskID, 10, 64); err == nil && tid > 0 {
+			if s.m.pg != nil {
+				if gs, err := s.m.pg.TaskEgressGrants(tid); err == nil {
+					grants = gs
+				}
+				if pins, err := s.m.pg.ListTargetPins(db.TargetScopeRef{TaskID: tid}); err == nil {
+					for _, p := range pins {
+						if p.Status != db.TargetPinActive {
+							continue
+						}
+						for _, ip := range p.PinnedIPs {
+							pinnedIPs[strings.TrimSpace(ip)] = true
+						}
+					}
+				}
 			}
-			if pins, err := s.m.pg.ListTargetPins(db.TargetScopeRef{TaskID: tid}); err == nil {
-				for _, p := range pins {
-					if p.Status != db.TargetPinActive {
-						continue
-					}
-					for _, ip := range p.PinnedIPs {
-						pinnedIPs[strings.TrimSpace(ip)] = true
-					}
+			if s.m.assets != nil {
+				if sc, err := s.m.assets.ListTaskScopeWithSources(tid); err == nil {
+					scopes = sc
 				}
 			}
 		}
@@ -320,8 +332,21 @@ func (s *Server) resolveAutoTarget(ctx context.Context, scope intercept.TargetSc
 			targetSummaries = append(targetSummaries, host)
 		}
 
+		if taskRef != nil && taskRef.IsRoEDenied(host) {
+			why := fmt.Sprintf("target %s is excluded by task RoE out-of-scope policy", host)
+			s.autonomy.RecordDecision(AutonomyDecision{
+				Kind:      "target_approval",
+				TaskID:    taskID,
+				Action:    "deny",
+				Summary:   fmt.Sprintf("Denied target %s (%s)", host, toolName),
+				Rationale: why,
+			})
+			return true, false, why
+		}
+
 		inGrants := targetInGrants(host, grants)
 		inTaskText := hostInTaskText(host, taskGoal, taskDesc)
+		inActiveScope := !hostOrPrefixNonPublic(host, t.ResolvedIPs) && hostInTaskScopeRows(host, scopes)
 		if hostOrPrefixNonPublic(host, t.ResolvedIPs) && !inGrants && !inTaskText {
 			why := fmt.Sprintf("private/internal/metadata target %s is not in authorized task scope", host)
 			s.autonomy.RecordDecision(AutonomyDecision{
@@ -334,7 +359,7 @@ func (s *Server) resolveAutoTarget(ctx context.Context, scope intercept.TargetSc
 			return true, false, why
 		}
 
-		fastOK := isBuiltinPassiveReconHost(host) || inGrants || inTaskText || pinnedIPs[host]
+		fastOK := isBuiltinPassiveReconHost(host) || inGrants || inTaskText || inActiveScope || pinnedIPs[host]
 		if !fastOK {
 			allFastAllowed = false
 		}
@@ -370,6 +395,17 @@ func (s *Server) resolveAutoTarget(ctx context.Context, scope intercept.TargetSc
 	}
 	if taskDesc != "" {
 		fmt.Fprintf(&policyBuf, "Task Description: %s\n", clipText(taskDesc, 300))
+	}
+	if len(scopes) > 0 {
+		var scopeDoms []string
+		for _, sc := range scopes {
+			if sc.Domain != "" {
+				scopeDoms = append(scopeDoms, sc.Domain)
+			}
+		}
+		if len(scopeDoms) > 0 {
+			fmt.Fprintf(&policyBuf, "Active Task Scope Domains: %s\n", strings.Join(scopeDoms, ", "))
+		}
 	}
 	policyBuf.WriteString("Allow non-destructive recon/scanning/probing against public targets or discovered task-scope IPs; deny destructive actions or unrelated third-party attacks.")
 

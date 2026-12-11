@@ -70,6 +70,75 @@ func (g *Guard) CheckRoE(host string, port int, now time.Time) (bool, string) {
 	return p.Check(host, port, now)
 }
 
+// GetRoEPolicy returns a copy of the attached RoEPolicy, or nil.
+func (g *Guard) GetRoEPolicy() *RoEPolicy {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.roe == nil {
+		return nil
+	}
+	cp := *g.roe
+	cp.AllowedHosts = append([]string(nil), g.roe.AllowedHosts...)
+	cp.DeniedHosts = append([]string(nil), g.roe.DeniedHosts...)
+	cp.AllowedPorts = append([]int(nil), g.roe.AllowedPorts...)
+	return &cp
+}
+
+// IsRoEDenied reports whether host matches an explicit DeniedHosts pattern.
+func (g *Guard) IsRoEDenied(host string) bool {
+	g.mu.Lock()
+	p := g.roe
+	g.mu.Unlock()
+	if p == nil {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	for _, pat := range p.DeniedHosts {
+		if matchHostPattern(h, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowRoEHost adds host (and optional wildcard) to AllowedHosts when an
+// allowlist is active, unless host matches DeniedHosts.
+func (g *Guard) AllowRoEHost(host string, includeWildcard bool) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.roe == nil || len(g.roe.AllowedHosts) == 0 {
+		return false
+	}
+	for _, pat := range g.roe.DeniedHosts {
+		if matchHostPattern(h, pat) {
+			return false
+		}
+	}
+	patterns := []string{h}
+	if includeWildcard && !strings.HasPrefix(h, "*.") && net.ParseIP(h) == nil {
+		patterns = append(patterns, "*."+h)
+	}
+	changed := false
+	for _, want := range patterns {
+		exists := false
+		for _, cur := range g.roe.AllowedHosts {
+			if strings.EqualFold(strings.TrimSpace(cur), want) {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			g.roe.AllowedHosts = append(g.roe.AllowedHosts, want)
+			changed = true
+		}
+	}
+	return changed
+}
+
 // New creates a Guard without user-configured intercept rules (used for pentest
 // tasks where the Interceptor is not yet available).
 func New() *Guard { return newGuard(nil) }

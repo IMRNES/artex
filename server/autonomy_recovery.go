@@ -42,6 +42,7 @@ Output strictly ONE JSON object (no markdown fence, no extra prose):
 
 Rules:
 - Prefer "inject_intent" whenever there is any untried authorized attack surface, endpoint, parameter, auth/access-control angle, or verification step for an open goal.
+- Honor ALL active/AI-expanded domains and targets listed under "Active task scope" (do NOT narrow scope back to only the initial description/example target unless a target is explicitly marked out-of-scope).
 - Never repeat an already done or blocked intent verbatim; pivot to a different tool, endpoint, or verification angle.
 - Choose "conclude_task" ONLY when all actionable authorized surfaces have been exhausted or remaining goals cannot be achieved without out-of-band/external access.`
 
@@ -381,6 +382,19 @@ func (s *Server) decidePlannerRecovery(ctx context.Context, t *Task, progress db
 		for _, g := range goals {
 			if g.State == "open" {
 				fmt.Fprintf(&sb, "- #%d: %s\n", g.ID, clipText(string(g.Payload), 200))
+			}
+		}
+	}
+	if s.m != nil && s.m.assets != nil {
+		if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil && tid > 0 {
+			if scopes, err := s.m.assets.ListTaskScopeWithSources(tid); err == nil && len(scopes) > 0 {
+				sb.WriteString("\nActive task scope (including AI-expanded scope):\n")
+				for _, sc := range scopes {
+					val := orDefault(sc.Domain, orDefault(sc.Net, sc.Value))
+					if val != "" {
+						fmt.Fprintf(&sb, "- %s: %s (approved=%v)\n", sc.Kind, val, sc.ApprovedByOperator)
+					}
+				}
 			}
 		}
 	}

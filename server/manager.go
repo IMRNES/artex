@@ -1251,6 +1251,48 @@ func (t *Task) ApplyPolicies(roe *guard.RoEPolicy, safety *guard.SafetyPolicy) {
 	}
 }
 
+// AddRoEAllowedHost widens an active RoEPolicy allowlist on both Guard and
+// TargetGuard, returning the updated policy if changed.
+func (t *Task) AddRoEAllowedHost(host string, includeWildcard bool) *guard.RoEPolicy {
+	if t == nil {
+		return nil
+	}
+	changed := false
+	var latest *guard.RoEPolicy
+	if t.Guard != nil {
+		if t.Guard.AllowRoEHost(host, includeWildcard) {
+			changed = true
+		}
+		latest = t.Guard.GetRoEPolicy()
+	}
+	if t.TargetGuard != nil {
+		if t.TargetGuard.AllowRoEHost(host, includeWildcard) {
+			changed = true
+		}
+		if latest == nil {
+			latest = t.TargetGuard.GetRoEPolicy()
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return latest
+}
+
+// IsRoEDenied reports whether host is explicitly excluded by task RoE DeniedHosts.
+func (t *Task) IsRoEDenied(host string) bool {
+	if t == nil {
+		return false
+	}
+	if t.Guard != nil && t.Guard.IsRoEDenied(host) {
+		return true
+	}
+	if t.TargetGuard != nil && t.TargetGuard.IsRoEDenied(host) {
+		return true
+	}
+	return false
+}
+
 func (m *Manager) loadTaskPolicies(t *Task) {
 	if m == nil || m.pg == nil || t == nil {
 		return

@@ -494,12 +494,23 @@ func (s *Server) createAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if strings.EqualFold(plan.SafetyProfile.ScopeStrictness, "strict") && len(roePolicy.AllowedHosts) == 0 {
+	if strings.EqualFold(plan.SafetyProfile.ScopeStrictness, "strict") && len(roePolicy.AllowedHosts) == 0 && !aiAutoScopeEnabled(s.autonomy) {
 		for _, tok := range strings.Fields(req.Input + " " + plan.Description) {
 			tok = strings.Trim(tok, ".,;:()[]<>\"'")
 			if u, uerr := neturl.Parse(tok); uerr == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
 				roePolicy.AllowedHosts = append(roePolicy.AllowedHosts, u.Hostname())
 				break
+			}
+		}
+	}
+	if s.m != nil && s.m.assets != nil {
+		taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
+		if taskNum > 0 {
+			for _, tok := range strings.Fields(req.Input + " " + plan.Description) {
+				tok = strings.Trim(tok, ".,;:()[]<>\"'")
+				if u, uerr := neturl.Parse(tok); uerr == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
+					_, _ = s.m.assets.AddOperatorScope(taskNum, "root_domain", u.Hostname(), "[ai-auto-scope] initial target")
+				}
 			}
 		}
 	}

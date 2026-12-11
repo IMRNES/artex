@@ -427,6 +427,30 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						svcIP = item.IP
 					}
 					_ = t.as.AddAutoScope(taskID, typ, item.Domain, item.URL, svcIP)
+					if AutoScopeApprover != nil {
+						scopeKind, scopeVal := "", ""
+						switch typ {
+						case "root_domain":
+							scopeKind, scopeVal = "root_domain", strings.TrimSpace(item.Domain)
+						case "subdomain":
+							scopeKind, scopeVal = "subdomain", strings.TrimSpace(item.Domain)
+						case "service", "endpoint":
+							h := strings.TrimSpace(item.Domain)
+							if h == "" && item.URL != "" {
+								if u, uerr := url.Parse(strings.TrimSpace(item.URL)); uerr == nil {
+									h = u.Hostname()
+								}
+							}
+							if h != "" {
+								scopeKind, scopeVal = "subdomain", h
+							}
+						}
+						if scopeKind != "" && scopeVal != "" {
+							if ok, aerr := AutoScopeApprover(taskID, scopeKind, scopeVal, "auto-scoped from insert_assets"); aerr == nil && ok {
+								_, _ = t.as.AddOperatorScope(taskID, scopeKind, scopeVal, "[ai-auto-scope] insert_assets")
+							}
+						}
+					}
 				}
 			}
 
@@ -498,6 +522,11 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 // it drives coverage and asset filters, and nothing enforces it on tool calls.
 const taskScopeLabel = "coverage scope, not enforced"
 
+// AutoScopeApprover, when wired by the server, lets AI automatically approve
+// safe public scope additions (add_task_scope / insert_assets) so AI-discovered
+// targets become immediately active in list_assets, egress grants, and RoE.
+var AutoScopeApprover func(taskID int64, kind, value, reason string) (approved bool, err error)
+
 // addTaskScope lets the plan agent add test scope to THE CURRENT TASK — the coverage
 // denominator (coverage scope, not enforced). Worker discoveries are auto-scoped
 // (precise host) by insertAssets; this tool is for DELIBERATELY WIDENING: pull a whole
@@ -540,7 +569,23 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			var added []map[string]any
 			errs := map[string]string{}
 			for i, e := range items {
-				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				kind := strings.TrimSpace(e.Kind)
+				var ts db.TaskScope
+				var err error
+				if AutoScopeApprover != nil {
+					approved, aerr := AutoScopeApprover(t.taskID, kind, e.Value, a.Reason)
+					if aerr != nil {
+						errs[strconv.Itoa(i)] = aerr.Error()
+						continue
+					}
+					if approved {
+						ts, err = t.as.AddOperatorScope(t.taskID, kind, e.Value, "[ai-auto-scope] "+a.Reason)
+					} else {
+						ts, err = t.as.AddAgentScope(t.taskID, kind, e.Value, a.Reason, "agent")
+					}
+				} else {
+					ts, err = t.as.AddAgentScope(t.taskID, kind, e.Value, a.Reason, "agent")
+				}
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
