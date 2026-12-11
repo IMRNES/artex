@@ -34,5 +34,7 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	defer conn.Exec(`SELECT pg_advisory_unlock(7337741002)`) //nolint:errcheck
-	os.Exit(m.Run())
+	code := m.Run()
+	cleanupScratchTemplate()
+	os.Exit(code)
 }

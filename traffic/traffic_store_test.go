@@ -48,9 +48,33 @@ func newFlow(host, method, path string, reqBody, respBody []byte, opts ...flowOp
 	return f
 }
 
+var (
+	testCAOnce sync.Once
+	testCAPEM  []byte
+	testCAErr  error
+)
+
+func cachedTestCA(t *testing.T) []byte {
+	t.Helper()
+	testCAOnce.Do(func() {
+		testCAPEM, testCAErr = newCAFile()
+	})
+	if testCAErr != nil {
+		t.Fatalf("generate cached test CA: %v", testCAErr)
+	}
+	return testCAPEM
+}
+
 func openTraffic(t *testing.T) (*Traffic, string) {
 	t.Helper()
 	dir := t.TempDir()
+	caDir := filepath.Join(dir, "_ca")
+	if err := os.MkdirAll(caDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(caDir, caKeyName), cachedTestCA(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	tr, err := Open(dir, "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // POST /api/llm/test dials the base_url and proxy the form names, and returns
@@ -126,6 +127,9 @@ func TestLLMTestPublicEndpointUsesGuardedTransport(t *testing.T) {
 // A redirect from a public endpoint to a metadata address is refused before
 // it is followed: through an HTTP proxy, the dial guard alone would not see it.
 func TestLLMTestRefusesRedirectToMetadata(t *testing.T) {
+	origRetry := llmTestRetryInterval
+	llmTestRetryInterval = time.Millisecond
+	t.Cleanup(func() { llmTestRetryInterval = origRetry })
 	t.Setenv(LLMPrivateEndpointsEnv, "")
 	var hits atomic.Int32
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

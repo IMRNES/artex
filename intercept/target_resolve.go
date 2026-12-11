@@ -44,14 +44,13 @@ func (systemResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr,
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }
 
-const (
-	// resolveTimeout bounds one lookup.
-	resolveTimeout = 3 * time.Second
-	// resolveCacheTTL is how long a positive answer is reused. It bounds latency
-	// and resolver load when several calls name one host, and adds at most this
-	// much to the time a changed address goes unnoticed.
-	resolveCacheTTL = 10 * time.Second
-)
+// resolveTimeout bounds one lookup.
+var resolveTimeout = 3 * time.Second
+
+// resolveCacheTTL is how long a positive answer is reused. It bounds latency
+// and resolver load when several calls name one host, and adds at most this
+// much to the time a changed address goes unnoticed.
+const resolveCacheTTL = 10 * time.Second
 
 // resolution is one positive answer: canonical addresses, sorted, never empty.
 type resolution struct {

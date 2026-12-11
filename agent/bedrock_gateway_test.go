@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
@@ -369,6 +370,7 @@ func TestBedrockGatewayReasoningOnlyConnectionError(t *testing.T) {
 	defer server.Close()
 	cfg := ConfigFrom("bedrock-gateway", "test.model", server.URL, "synthetic-token", "")
 	cfg.Stream = false
+	cfg.Retry.ConnectInterval = time.Millisecond
 	_, _, err := TestConnection(context.Background(), cfg)
 	if err == nil || !strings.Contains(err.Error(), "reasoning") || !strings.Contains(err.Error(), "max_tokens") || strings.Contains(err.Error(), "still thinking") {
 		t.Fatalf("error = %v", err)
@@ -383,6 +385,7 @@ func TestBedrockGatewayUnexpectedShapeIsStructural(t *testing.T) {
 	defer server.Close()
 	cfg := ConfigFrom("bedrock-gateway", "test.model", server.URL, "synthetic-token", "")
 	cfg.Stream = false
+	cfg.Retry.ConnectInterval = time.Millisecond
 	_, _, err := TestConnection(context.Background(), cfg)
 	if err == nil || !strings.Contains(err.Error(), "chat completion") || !strings.Contains(err.Error(), "object=weird") || strings.Contains(err.Error(), "synthetic-token") {
 		t.Fatalf("error = %v", err)

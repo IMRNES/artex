@@ -10,10 +10,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -66,7 +68,7 @@ func TestBuildJavaPayload(t *testing.T) {
 }
 
 func TestJavaPayloadRunsInJVM(t *testing.T) {
-	ResetJavaPayloadCache()
+	t.Parallel()
 	class, err := BuildJavaPayload()
 	if err != nil {
 		t.Skip("本机无 JDK:", err)
@@ -89,12 +91,12 @@ func TestJavaPayloadRunsInJVM(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "forang", "Payload.class"), class, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	hostPath := filepath.Join(dir, "Host.java")
-	if err := os.WriteFile(hostPath, []byte(javaHost), 0o644); err != nil {
-		t.Fatal(err)
+	hostClass, err := compileCachedHostClass(javac)
+	if err != nil {
+		t.Fatalf("编译宿主失败: %v", err)
 	}
-	if out, err := exec.Command(javac, "-d", dir, hostPath).CombinedOutput(); err != nil {
-		t.Fatalf("编译宿主失败: %v\n%s", err, out)
+	if err := os.WriteFile(filepath.Join(dir, "Host.class"), hostClass, 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	run := func(op, arg string) string {
@@ -125,9 +127,36 @@ func TestJavaPayloadRunsInJVM(t *testing.T) {
 
 // javaRunner 编译宿主并返回一个可传多参的执行器，以及产物所在目录。
 // 文件操作要传 2-3 个参数，单参宿主覆盖不到。
+var (
+	cachedHostOnce  sync.Once
+	cachedHostClass []byte
+	cachedHostErr   error
+)
+
+func compileCachedHostClass(javac string) ([]byte, error) {
+	cachedHostOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "artex-host-cache-")
+		if err != nil {
+			cachedHostErr = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		hostPath := filepath.Join(dir, "Host.java")
+		if err := os.WriteFile(hostPath, []byte(javaHost), 0o644); err != nil {
+			cachedHostErr = err
+			return
+		}
+		if out, err := exec.Command(javac, "-d", dir, hostPath).CombinedOutput(); err != nil {
+			cachedHostErr = fmt.Errorf("%v\n%s", err, out)
+			return
+		}
+		cachedHostClass, cachedHostErr = os.ReadFile(filepath.Join(dir, "Host.class"))
+	})
+	return cachedHostClass, cachedHostErr
+}
+
 func javaRunner(t *testing.T) func(op string, args ...string) string {
 	t.Helper()
-	ResetJavaPayloadCache()
 	class, err := BuildJavaPayload()
 	if err != nil {
 		t.Skip("本机无 JDK:", err)
@@ -149,12 +178,12 @@ func javaRunner(t *testing.T) func(op string, args ...string) string {
 	if err := os.WriteFile(filepath.Join(dir, "forang", "Payload.class"), class, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	hostPath := filepath.Join(dir, "Host.java")
-	if err := os.WriteFile(hostPath, []byte(javaHost), 0o644); err != nil {
-		t.Fatal(err)
+	hostClass, err := compileCachedHostClass(javac)
+	if err != nil {
+		t.Fatalf("编译宿主失败: %v", err)
 	}
-	if out, err := exec.Command(javac, "-d", dir, hostPath).CombinedOutput(); err != nil {
-		t.Fatalf("编译宿主失败: %v\n%s", err, out)
+	if err := os.WriteFile(filepath.Join(dir, "Host.class"), hostClass, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	return func(op string, args ...string) string {
 		argv := append([]string{"-cp", dir, "Host", op}, args...)
@@ -172,6 +201,7 @@ func javaRunner(t *testing.T) func(op string, args ...string) string {
 // list 出 JSON 数组（name/size/is_dir/mtime）、read 出 base64、其余出 OK。
 // 前端按这套约定解析，格式一旦漂移，面板就是「目录解析失败」。
 func TestJavaPayloadFileOps(t *testing.T) {
+	t.Parallel()
 	run := javaRunner(t)
 
 	work := t.TempDir()

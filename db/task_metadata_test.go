@@ -69,7 +69,7 @@ func TestTaskPinOrderingAndRename(t *testing.T) {
 }
 
 func TestTargetGateChangeRollsBackOnActivityError(t *testing.T) {
-	d, err := Open(scratchDSN(t, "gate_activity"))
+	d, err := Open(scratchMigratedDSN(t, "gate_activity"))
 	if err != nil {
 		t.Fatal(err)
 	}

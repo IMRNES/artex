@@ -6,9 +6,13 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestDaytonaStopAndDeleteRetryOn409AndIgnore404(t *testing.T) {
+	origBackoff := daytonaConflictBackoff
+	daytonaConflictBackoff = func(int) time.Duration { return time.Millisecond }
+	t.Cleanup(func() { daytonaConflictBackoff = origBackoff })
 	var stopCalls atomic.Int32
 	var delCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

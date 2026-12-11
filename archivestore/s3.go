@@ -275,6 +275,8 @@ const (
 	archiveReadAttempts  = 5
 )
 
+var archiveReadBackoffBase = 250 * time.Millisecond
+
 func (s *Store) readArchiveChunk(ctx context.Context, key, etag string, start, end, total int64) ([]byte, error) {
 	var lastErr error
 	for attempt := range archiveReadAttempts {
@@ -282,7 +284,7 @@ func (s *Store) readArchiveChunk(ctx context.Context, key, etag string, start, e
 			return nil, err
 		}
 		if attempt > 0 {
-			timer := time.NewTimer((250 * time.Millisecond) << (attempt - 1))
+			timer := time.NewTimer(archiveReadBackoffBase << (attempt - 1))
 			select {
 			case <-ctx.Done():
 				timer.Stop()

@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/config"
@@ -173,15 +174,62 @@ func createDatabaseSQL(name string) string {
 	return "CREATE DATABASE " + pgx.Identifier{name}.Sanitize()
 }
 
+var (
+	openInitializedDSNs        sync.Map
+	embeddedMigrationCountOnce sync.Once
+	embeddedMigrationCount     int
+)
+
+// ForgetOpenCache clears the fast-path schema-initialized marker for dsn so the
+// next Open(dsn) runs the full ensureDatabase + schema + migration + seed path.
+func ForgetOpenCache(dsn string) {
+	openInitializedDSNs.Delete(dsn)
+}
+
+func getEmbeddedMigrationCount() int {
+	embeddedMigrationCountOnce.Do(func() {
+		if ms, err := loadMigrations(migrationsFS()); err == nil {
+			embeddedMigrationCount = len(ms)
+		}
+	})
+	return embeddedMigrationCount
+}
+
 // Open connects, applies the schema (idempotent) and the embedded versioned
 // migrations, and seeds builtin rows.
 func Open(dsn string) (*DB, error) {
-	return openWithMigrations(dsn, migrationsFS())
+	return openWithOptions(dsn, migrationsFS(), true)
 }
 
 // openWithMigrations is Open with the migration set as a parameter, so tests
 // can pass an fstest.MapFS.
 func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
+	return openWithOptions(dsn, migrations, false)
+}
+
+func openWithOptions(dsn string, migrations fs.FS, useFastPath bool) (*DB, error) {
+	if useFastPath {
+		if _, ok := openInitializedDSNs.Load(dsn); ok {
+			sqlDB, err := sql.Open("pgx", dsn)
+			if err == nil {
+				sqlDB.SetMaxOpenConns(maxOpenConns)
+				sqlDB.SetMaxIdleConns(maxOpenConns)
+				sqlDB.SetConnMaxLifetime(30 * time.Minute)
+				sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+				if sqlDB.Ping() == nil {
+					var migCount, agentCount int
+					if sqlDB.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migCount) == nil &&
+						migCount >= getEmbeddedMigrationCount() &&
+						sqlDB.QueryRow(`SELECT COUNT(*) FROM agents WHERE builtin = true`).Scan(&agentCount) == nil &&
+						agentCount >= len(builtinAgents) {
+						return &DB{sqlDB}, nil
+					}
+				}
+				_ = sqlDB.Close()
+			}
+			openInitializedDSNs.Delete(dsn)
+		}
+	}
 	if err := ensureDatabase(dsn); err != nil {
 		return nil, err
 	}
@@ -227,6 +275,9 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 	if err != nil {
 		sqlDB.Close()
 		return nil, err
+	}
+	if useFastPath {
+		openInitializedDSNs.Store(dsn, struct{}{})
 	}
 	return d, nil
 }

@@ -22,6 +22,9 @@ func TestChatUpload512MiBBoundary(t *testing.T) {
 	if maxChatUpload != 512<<20 {
 		t.Fatal("attachment limit must be 512 MiB")
 	}
+	if testing.Short() {
+		t.Skip("skipping 512 MiB streaming upload test in -short mode")
+	}
 	cases := []struct {
 		name   string
 		sizes  []int64

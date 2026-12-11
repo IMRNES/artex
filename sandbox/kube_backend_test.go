@@ -517,7 +517,21 @@ func TestKubeStaleKillSparesNewWorker(t *testing.T) {
 	wg.Wait()
 }
 
+func fastKubePolls(t *testing.T) {
+	t.Helper()
+	origReady, origDel, origProbe := kubePodReadyPollInterval, kubePodDeletePollInterval, kubeProbePollInterval
+	kubePodReadyPollInterval = 10 * time.Millisecond
+	kubePodDeletePollInterval = 10 * time.Millisecond
+	kubeProbePollInterval = 10 * time.Millisecond
+	t.Cleanup(func() {
+		kubePodReadyPollInterval = origReady
+		kubePodDeletePollInterval = origDel
+		kubeProbePollInterval = origProbe
+	})
+}
+
 func TestKubeFailedSetupLeavesNothing(t *testing.T) {
+	fastKubePolls(t)
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	f.podLinger = 2
@@ -546,6 +560,7 @@ func TestKubeFailedSetupLeavesNothing(t *testing.T) {
 }
 
 func TestKubeQueuedExecDoesNotResurrectDeletedTask(t *testing.T) {
+	fastKubePolls(t)
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	ctx := context.Background()
@@ -775,6 +790,7 @@ func TestKubeScopeAndNeverListInFullAutoMode(t *testing.T) {
 }
 
 func TestKubeIsolationProbesMustFailToConnect(t *testing.T) {
+	fastKubePolls(t)
 	for _, tc := range []struct {
 		worker bool   // probe in the worker (else the proxy)
 		out    string // what the probe prints
@@ -789,7 +805,7 @@ func TestKubeIsolationProbesMustFailToConnect(t *testing.T) {
 	} {
 		f, srv := newFakeKubeAPI(t)
 		b := newTestKubeBackend(t, f, srv)
-		b.cfg.PodReadyTimeout = time.Second
+		b.cfg.PodReadyTimeout = 150 * time.Millisecond
 		f.denyFn = func(_ string, argv []string) (string, string, int) {
 			if (argv[0] != "bash") == tc.worker {
 				return tc.out, "", 0

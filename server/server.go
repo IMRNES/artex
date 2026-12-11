@@ -1989,6 +1989,8 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 }
 
 // testLLM makes a real minimal completion to verify the config works.
+var llmTestRetryInterval time.Duration
+
 func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider         string  `json:"provider"`
@@ -2181,6 +2183,9 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// Retry params do [not] go into the connection test: the test has a 30s hard timeout, and stacking the configured retry counts/long intervals on top
 	// would only turn a perfectly usable endpoint into a "timeout failure". The test asks "does this endpoint work at all"; retry pacing
 	// is a runtime concern.
+	if llmTestRetryInterval > 0 {
+		cfg.Retry.ConnectInterval = llmTestRetryInterval
+	}
 	lat, reply, err := agent.TestConnection(r.Context(), cfg)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})

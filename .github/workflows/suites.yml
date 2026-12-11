@@ -67,16 +67,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      # -p 1: packages that carry a TestMain suffix their own database, but the
-      # ones without one share a single database, so parallel package processes
-      # delete each other's rows (observed as rotating failures in ./agent).
+      # Every PG-touching package isolates its own database via db.SuffixTestDatabase
+      # in TestMain, so packages can run in parallel without colliding.
       - name: go test
-        run: go test -p 1 -count=1 -timeout 30m ./...
-      # The race detector catches what a plain run cannot, and the audit found a
-      # shared-state bug across worker restarts — that shape. It runs on the
-      # packages that own concurrency so the job stays inside a sane budget.
-      - name: go test -race
-        run: go test -race -p 1 -count=1 -timeout 30m ./agent/ ./intercept/ ./traffic/ ./server/
+        run: go test -count=1 -timeout 15m ./...
       # Apply and roll back the online index scripts against a database built
       # here: the job-level database never gets the schema, and a migration that
       # only works on an empty table is a production incident.
@@ -89,6 +83,37 @@ jobs:
           for f in db/migrations/*.sql; do psql "$SQL_DSN" -X -q -v ON_ERROR_STOP=1 -f "$f"; done
           psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f scripts/sql/20261115-task-query-indexes.sql
           psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f scripts/sql/20261115-task-query-indexes.rollback.sql
+
+  go-race:
+    name: Go (-race)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: artex
+          POSTGRES_PASSWORD: testpass
+          POSTGRES_DB: artextest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U artex"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      ARTEX_PG_DSN: postgres://artex:testpass@127.0.0.1:5432/artextest?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      # The race detector catches what a plain run cannot, and the audit found a
+      # shared-state bug across worker restarts — that shape. It runs in parallel
+      # with the main Go suite on the packages that own concurrency.
+      - name: go test -race
+        run: go test -race -count=1 -timeout 15m ./agent/ ./intercept/ ./traffic/ ./server/
 
   web:
     name: Web

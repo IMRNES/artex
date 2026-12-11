@@ -11,7 +11,7 @@ import (
 // them. Unapproved and expanded rows grant nothing, and allow rules are not
 // part of the set.
 func TestTaskEgressGrants(t *testing.T) {
-	dsn := scratchDSN(t, "egress_grants")
+	dsn := scratchMigratedDSN(t, "egress_grants")
 	d, err := Open(dsn)
 	if err != nil {
 		t.Fatalf("open: %v", err)

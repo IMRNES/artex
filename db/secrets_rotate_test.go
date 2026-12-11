@@ -22,7 +22,7 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 		trafficTraceKey.Store(prevTrace)
 	})
 
-	d, err := Open(scratchDSN(t, "rotate_secrets"))
+	d, err := Open(scratchMigratedDSN(t, "rotate_secrets"))
 	if err != nil {
 		t.Fatal(err)
 	}

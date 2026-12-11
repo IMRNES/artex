@@ -852,6 +852,12 @@ func (b *KubernetesBackend) applyPolicy(ctx context.Context, obj map[string]any)
 	return b.do(ctx, http.MethodPut, p, obj, nil)
 }
 
+var (
+	kubePodReadyPollInterval  = 500 * time.Millisecond
+	kubePodDeletePollInterval = 300 * time.Millisecond
+	kubeProbePollInterval     = 500 * time.Millisecond
+)
+
 // waitPodReady polls until every container of the pod is ready. It fails fast on
 // image pull and container creation errors, crash loops and exited containers.
 func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error {
@@ -889,7 +895,7 @@ func (b *KubernetesBackend) waitPodReady(ctx context.Context, name string) error
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("pod %s not ready after %s: %w", name, b.cfg.PodReadyTimeout, ctx.Err())
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(kubePodReadyPollInterval):
 		}
 	}
 }
@@ -934,7 +940,7 @@ func (b *KubernetesBackend) deletePodAndWait(ctx context.Context, name, uid stri
 		select {
 		case <-wctx.Done():
 			return true, fmt.Errorf("pod %s still present after delete: %w", name, wctx.Err())
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(kubePodDeletePollInterval):
 		}
 	}
 }
@@ -1186,7 +1192,7 @@ esac; done; echo ` + kubeProbeBlocked
 			case <-ctx.Done():
 				log.Printf("[runner] %s", last)
 				return fmt.Errorf("network path %s not in effect after %s (network policy not applied?)", p.what, b.cfg.PodReadyTimeout)
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(kubeProbePollInterval):
 			}
 		}
 	}

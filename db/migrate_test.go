@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -66,14 +67,124 @@ func scratchDSN(t *testing.T, suffix string) string {
 	if err := drop(); err != nil {
 		t.Fatalf("drop leftover %s: %v", name, err)
 	}
+	u.Path = "/" + name
+	ForgetOpenCache(u.String())
 	t.Cleanup(func() {
+		ForgetOpenCache(u.String())
 		if err := drop(); err != nil {
 			t.Errorf("drop %s: %v", name, err)
 		}
 		conn.Close()
 	})
-	u.Path = "/" + name
 	return u.String()
+}
+
+var (
+	scratchTplOnce     sync.Once
+	scratchTplName     string
+	scratchTplAdminDSN string
+	scratchTplErr      error
+)
+
+func ensureScratchTemplate(baseDSN string) (tplName string, err error) {
+	scratchTplOnce.Do(func() {
+		u, err := url.Parse(baseDSN)
+		if err != nil || strings.Trim(u.Path, "/") == "" {
+			scratchTplErr = err
+			return
+		}
+		tplName := strings.TrimPrefix(u.Path, "/") + "_mig_tpl"
+		admin := *u
+		admin.Path = "/postgres"
+		conn, err := sql.Open("pgx", admin.String())
+		if err != nil {
+			scratchTplErr = err
+			return
+		}
+		defer conn.Close()
+		if err := conn.Ping(); err != nil {
+			scratchTplErr = err
+			return
+		}
+		_, _ = conn.Exec(`DROP DATABASE IF EXISTS "` + tplName + `" WITH (FORCE)`)
+		tplU := *u
+		tplU.Path = "/" + tplName
+		tplDSN := tplU.String()
+		ForgetOpenCache(tplDSN)
+		d, err := Open(tplDSN)
+		if err != nil {
+			scratchTplErr = err
+			return
+		}
+		_ = d.Close()
+		ForgetOpenCache(tplDSN)
+		scratchTplName = tplName
+		scratchTplAdminDSN = admin.String()
+	})
+	return scratchTplName, scratchTplErr
+}
+
+func cleanupScratchTemplate() {
+	if scratchTplName == "" || scratchTplAdminDSN == "" {
+		return
+	}
+	conn, err := sql.Open("pgx", scratchTplAdminDSN)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	_, _ = conn.Exec(`DROP DATABASE IF EXISTS "` + scratchTplName + `" WITH (FORCE)`)
+}
+
+// scratchMigratedDSN returns a fresh database cloned from a pre-migrated
+// template database. Falls back to an empty scratchDSN if template cloning
+// fails.
+func scratchMigratedDSN(t *testing.T, suffix string) string {
+	t.Helper()
+	base := testDSN(t)
+	u, err := url.Parse(base)
+	if err != nil || strings.Trim(u.Path, "/") == "" {
+		t.Skipf("DSN has no database name — skipping")
+	}
+	tplName, tplErr := ensureScratchTemplate(base)
+	if tplErr != nil || tplName == "" {
+		return scratchDSN(t, suffix)
+	}
+	name := strings.TrimPrefix(u.Path, "/") + "_mig_" + suffix
+	admin := *u
+	admin.Path = "/postgres"
+	conn, err := sql.Open("pgx", admin.String())
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	if err := conn.Ping(); err != nil {
+		conn.Close()
+		SkipPGUnavailable(t, err)
+	}
+	drop := func() error {
+		_, err := conn.Exec(`DROP DATABASE IF EXISTS "` + name + `" WITH (FORCE)`)
+		return err
+	}
+	if err := drop(); err != nil {
+		conn.Close()
+		t.Fatalf("drop leftover %s: %v", name, err)
+	}
+	if _, err := conn.Exec(`CREATE DATABASE "` + name + `" TEMPLATE "` + tplName + `"`); err != nil {
+		conn.Close()
+		return scratchDSN(t, suffix)
+	}
+	u.Path = "/" + name
+	targetDSN := u.String()
+	// Mark as initialized so Open(targetDSN) takes the fast path, but clear on cleanup.
+	openInitializedDSNs.Store(targetDSN, struct{}{})
+	t.Cleanup(func() {
+		ForgetOpenCache(targetDSN)
+		if err := drop(); err != nil {
+			t.Errorf("drop %s: %v", name, err)
+		}
+		conn.Close()
+	})
+	return targetDSN
 }
 
 // withEmbedded returns the embedded migrations plus extra files.

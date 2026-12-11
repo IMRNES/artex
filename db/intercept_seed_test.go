@@ -853,7 +853,7 @@ func TestSeedDefaultInterceptRulesV6RewritesOldPatterns(t *testing.T) {
 // A fresh install gets the widened text from the seed literals directly, and
 // the v6 seed never recreates a row the operator deleted.
 func TestSeedDefaultInterceptRulesV6FreshInstall(t *testing.T) {
-	d, err := Open(scratchDSN(t, "seedv6"))
+	d, err := Open(scratchMigratedDSN(t, "seedv6"))
 	if err != nil {
 		t.Fatal(err)
 	}

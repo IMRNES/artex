@@ -8,7 +8,7 @@ import (
 // This catches stale posture, incorrect terminal filtering, and confusion
 // between an implicit open gate and an explicit operator opt-out.
 func TestTargetGatePostureCountsCurrentUnfinishedTasks(t *testing.T) {
-	d, err := Open(scratchDSN(t, "target_gate_posture"))
+	d, err := Open(scratchMigratedDSN(t, "target_gate_posture"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,8 +2,9 @@
 # Verify ARTEX locally, reproducing the checks from .github/workflows/ci.yml.
 #
 # Usage:
-#   scripts/verify.sh [--full] [--security] [--go-only] [--web-only] [--keep-going]
+#   scripts/verify.sh [--fast] [--full] [--security] [--go-only] [--web-only] [--keep-going]
 #
+#   --fast       run `go test -short ./...` to skip long stress/streaming tests (alias: --short)
 #   --full       also run `go test -race` (the CI package list) and the web static build
 #   --security   run `govulncheck ./...` (requires govulncheck in PATH)
 #   --go-only    run only the Go checks
@@ -18,6 +19,7 @@ cd "$(dirname "$0")/.."
 
 usage() { sed -n '2,14p' "$0" | sed 's/^# \?//'; }
 
+FAST=0
 FULL=0
 SECURITY=0
 GO_ONLY=0
@@ -25,6 +27,7 @@ WEB_ONLY=0
 KEEP_GOING=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --fast|--short) FAST=1; shift ;;
     --full) FULL=1; shift ;;
     --security) SECURITY=1; shift ;;
     --go-only) GO_ONLY=1; shift ;;
@@ -114,7 +117,11 @@ if want_go; then
   run_step "gofmt" check_gofmt
   run_step "go build" go build ./...
   run_step "go vet" go vet ./...
-  run_step "go test -p 1" go test -p 1 ./...
+  if [ "$FAST" -eq 1 ]; then
+    run_step "go test -short" go test -short ./...
+  else
+    run_step "go test" go test ./...
+  fi
 
   if [ "$SECURITY" -eq 1 ]; then
     require_cmd govulncheck
@@ -127,7 +134,7 @@ if want_go; then
       ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./server
       ./sidequestion ./traffic ./traffic/rewrite
     )
-    run_step "go test -race -p 1" go test -race -p 1 "${RACE_PKGS[@]}"
+    run_step "go test -race" go test -race "${RACE_PKGS[@]}"
   fi
 fi
 

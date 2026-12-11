@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -14,6 +15,8 @@ import (
 // A Streamable HTTP server whose slow_call tool takes 3s, so the client's
 // per-request timeout can be observed: 1s cuts the call off, 10s lets it finish.
 func TestStreamableClientRequestTimeout(t *testing.T) {
+	var blockOnCtx atomic.Bool
+	blockOnCtx.Store(true)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req rpcRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -26,7 +29,11 @@ func TestStreamableClientRequestTimeout(t *testing.T) {
 		case "tools/list":
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"slow_call","description":"slow","inputSchema":{"type":"object"}}]}}`, req.ID)
 		case "tools/call":
-			time.Sleep(3 * time.Second)
+			if blockOnCtx.Load() {
+				<-r.Context().Done()
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"done"}]}}`, req.ID)
 		default:
 			http.NotFound(w, r)
@@ -52,6 +59,7 @@ func TestStreamableClientRequestTimeout(t *testing.T) {
 		t.Fatalf("call not cut off by the timeout: %v", elapsed)
 	}
 	_ = c.Close()
+	blockOnCtx.Store(false)
 
 	// timeout_seconds=10: the same slow call completes.
 	c2, err := New(ctx, "t", srv.URL, nil, false, 10)

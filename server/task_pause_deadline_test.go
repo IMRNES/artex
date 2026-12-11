@@ -158,6 +158,9 @@ func TestDeadlineCoordinatorDoesNotSettlePausedTask(t *testing.T) {
 // Restart path (#1's original repro): a task paused past its deadline is
 // restored paused and must stay so until the user resumes it.
 func TestRestoredPausedTaskPastDeadlineIsNotSettled(t *testing.T) {
+	origPoll := deadlinePollInterval
+	deadlinePollInterval = 25 * time.Millisecond
+	t.Cleanup(func() { deadlinePollInterval = origPoll })
 	s, _, _ := trafficEvidenceServer(t)
 	task, id := pausedPastDeadlineTask(t, s)
 	// The restored loops resolve agents for readiness checks; only the settle
@@ -180,7 +183,7 @@ func TestRestoredPausedTaskPastDeadlineIsNotSettled(t *testing.T) {
 	if !ok || !restored.lifecycleSnapshot().Paused {
 		t.Fatal("task was not restored paused")
 	}
-	time.Sleep(2500 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	if s.engine.isSettling(task.ID) {
 		t.Fatal("restored paused task entered the settle sequence")
 	}
@@ -194,6 +197,9 @@ func TestRestoredPausedTaskPastDeadlineIsNotSettled(t *testing.T) {
 // deadline follows deadline_at, and the coordinator settles at the new
 // deadline, not the original one.
 func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
+	origPoll := deadlinePollInterval
+	deadlinePollInterval = 25 * time.Millisecond
+	t.Cleanup(func() { deadlinePollInterval = origPoll })
 	s, _, _ := trafficEvidenceServer(t)
 	m, pg := s.m, s.m.pg
 	task, err := m.CreateTask("resume deadline", "verify the credited deadline is used", nil, 600, 0)
@@ -212,7 +218,7 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 	// The original deadline is 2s away and cached by the engine, as after the
 	// first real run.
 	var orig time.Time
-	if err := pg.QueryRow(`UPDATE tasks SET deadline_at=now()+interval '2 seconds' WHERE id=$1 RETURNING deadline_at`, id).Scan(&orig); err != nil {
+	if err := pg.QueryRow(`UPDATE tasks SET deadline_at=now()+interval '1 second' WHERE id=$1 RETURNING deadline_at`, id).Scan(&orig); err != nil {
 		t.Fatal(err)
 	}
 	task.updateLifecycle(func(state *taskLifecycleState) { state.DeadlineAt = orig.Unix() })
@@ -223,7 +229,7 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 	if _, err := s.applyTaskControl(task, "pause"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(3 * time.Second) // the original deadline passes while paused
+	time.Sleep(1100 * time.Millisecond) // the original deadline passes while paused
 	if _, err := s.applyTaskControl(task, "resume"); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +238,7 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 	if err := pg.QueryRow(`SELECT deadline_at FROM tasks WHERE id=$1`, id).Scan(&credited); err != nil {
 		t.Fatal(err)
 	}
-	if credited.Sub(orig) < 2900*time.Millisecond {
+	if credited.Sub(orig) < 1000*time.Millisecond {
 		t.Fatalf("resume did not credit the paused interval: orig=%v credited=%v", orig, credited)
 	}
 	if got := s.engine.taskDeadline(task); got != credited.Unix() {
@@ -248,7 +254,7 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 	}()
 	defer func() { cancel(); <-done }()
 
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	if s.engine.isSettling(task.ID) {
 		t.Fatal("coordinator settled at the original deadline")
 	}

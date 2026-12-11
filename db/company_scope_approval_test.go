@@ -74,7 +74,7 @@ RETURNING approved_by_operator`, companyID).Scan(&fresh); err != nil {
 // add_company_scope and invented ids still grant nothing without a fresh
 // operator decision.
 func TestSpawnInheritsFullyApprovedCompany(t *testing.T) {
-	dsn := scratchDSN(t, "spawn_inherit_830")
+	dsn := scratchMigratedDSN(t, "spawn_inherit_830")
 	d, err := Open(dsn)
 	if err != nil {
 		t.Fatalf("initial Open: %v", err)
@@ -188,7 +188,7 @@ func TestSpawnInheritsFullyApprovedCompany(t *testing.T) {
 // so the link stays coverage-only until the operator confirms it on the task
 // scope; the child starts with an empty allowlist, as before #830.
 func TestSpawnWithoutTaskCallerDoesNotAutoApprove(t *testing.T) {
-	dsn := scratchDSN(t, "spawn_nocaller_841")
+	dsn := scratchMigratedDSN(t, "spawn_nocaller_841")
 	d, err := Open(dsn)
 	if err != nil {
 		t.Fatalf("initial Open: %v", err)

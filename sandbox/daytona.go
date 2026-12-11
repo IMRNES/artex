@@ -1079,6 +1079,10 @@ func (b *DaytonaBackend) downloadFile(ctx context.Context, dt *daytonaTask, remo
 	return io.ReadAll(io.LimitReader(resp.Body, MaxOutputBytes*16))
 }
 
+var daytonaConflictBackoff = func(attempt int) time.Duration {
+	return time.Duration(attempt+1) * time.Second
+}
+
 func retryDaytonaConflict(ctx context.Context, fn func() error) error {
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
@@ -1086,7 +1090,7 @@ func retryDaytonaConflict(ctx context.Context, fn func() error) error {
 		if err == nil || !errors.Is(err, errDaytonaConflict) {
 			return err
 		}
-		wait := time.Duration(attempt+1) * time.Second
+		wait := daytonaConflictBackoff(attempt)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

@@ -20,11 +20,12 @@ import (
 
 const (
 	settleDrainGrace         = 90 * time.Second // upper bound for running workers to finish gracefully; beyond it, hard cancel
-	deadlinePollInterval     = 2 * time.Second  // poll interval while the deadline is unstamped / the LLM is not ready
 	deadlineMaxSleep         = 30 * time.Second // longest single sleep (allows periodic terminal-state re-checks)
 	finalPlannerWaitTimeout  = 30 * time.Second // upper bound waiting for planner availability during settle
 	finalPlannerRoundTimeout = 3 * time.Minute  // upper bound for the final planner verdict round itself
 )
+
+var deadlinePollInterval = 2 * time.Second // poll interval while the deadline is unstamped / the LLM is not ready
 
 // ---------- settling state ----------
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"iter"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
@@ -21,6 +22,9 @@ func (f *failingProvider) Complete(ctx context.Context, req llm.CompletionReques
 }
 
 func TestEscalationAdvancesAfterConsecutiveFailures(t *testing.T) {
+	origBackoff := sameProviderRetryBackoff
+	sameProviderRetryBackoff = func(int) time.Duration { return 0 }
+	t.Cleanup(func() { sameProviderRetryBackoff = origBackoff })
 	resetLLMFailStreaksForTest()
 	prov := &failingProvider{err: errors.New("boom: upstream 500")}
 	profile := int64(7)

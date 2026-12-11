@@ -21,6 +21,7 @@ import (
 
 // TestJavaPayloadProcList 进程列表：结构与脚本插件一致，且支持按 PID/关键字过滤。
 func TestJavaPayloadProcList(t *testing.T) {
+	t.Parallel()
 	run := javaRunner(t)
 	raw := strings.TrimSpace(run("proc", "list", ""))
 	if strings.HasPrefix(raw, "ERROR:") {
@@ -73,6 +74,7 @@ func TestJavaPayloadProcList(t *testing.T) {
 // TestJavaPayloadNetList 连接列表：Linux 读 /proc/net/tcp，Windows 走 netstat。
 // 两个平台都必须能解析出至少监听项——本机跑测试时总有监听端口。
 func TestJavaPayloadNetList(t *testing.T) {
+	t.Parallel()
 	run := javaRunner(t)
 	raw := strings.TrimSpace(run("net", "list", "", ""))
 	if strings.HasPrefix(raw, "ERROR:") {
@@ -106,6 +108,7 @@ func TestJavaPayloadNetList(t *testing.T) {
 
 // TestJavaPayloadNetScan 端口扫描：对已知监听端口必须扫出 open，对同批次的关闭端口不能误报。
 func TestJavaPayloadNetScan(t *testing.T) {
+	t.Parallel()
 	run := javaRunner(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -146,6 +149,7 @@ func TestJavaPayloadNetScan(t *testing.T) {
 // TestJavaPayloadDB Java 载荷没有驱动时必须是「可解释的 ERROR」而不是异常或挂死。
 // 本机若恰好有 mysql 驱动（构建机常装），则断言输出是合法结果 JSON。
 func TestJavaPayloadDB(t *testing.T) {
+	t.Parallel()
 	run := javaRunner(t)
 
 	probe := strings.TrimSpace(run("db", "drivers"))
@@ -236,6 +240,7 @@ func head(s string, n int) string {
 // TestJavaPayloadServletList 枚举：没有 ServletContext 时也必须回结构化 JSON（available=false），
 // 而不是抛异常或回空串——否则前端 Servlet 面板会显示「解析失败」，看不出是「环境不支持」。
 func TestJavaPayloadServletList(t *testing.T) {
+	t.Parallel()
 	run := javaRunner(t)
 	raw := strings.TrimSpace(run("servlets"))
 	if strings.HasPrefix(raw, "ERROR:") {
@@ -264,6 +269,7 @@ func TestJavaPayloadServletList(t *testing.T) {
 // TestJavaPayloadJarLoad 上传装载：写盘 + 回报路径与 class 数。
 // 用最小 zip 当 jar，重点验证「能解出合法 jar、回结构化结果、文件真的落盘」。
 func TestJavaPayloadJarLoad(t *testing.T) {
+	t.Parallel()
 	run := javaRunner(t)
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -312,6 +318,7 @@ func TestJavaPayloadJarLoad(t *testing.T) {
 // TestJavaPayloadScreenshot 截屏：要么给 IMG:<PNG base64>，要么给一句明确的不可用原因。
 // 无头/有桌面取决于运行环境，所以只断言「两种合法形态之一」，不做环境假设。
 func TestJavaPayloadScreenshot(t *testing.T) {
+	t.Parallel()
 	run := javaRunner(t)
 	out := strings.TrimSpace(run("shot"))
 	if strings.HasPrefix(out, "ERROR:") {
@@ -337,6 +344,7 @@ func TestJavaPayloadScreenshot(t *testing.T) {
 // 站点备份这类场景最容易踩的是「空目录消失」和「中文/反斜杠路径对不上」，
 // 所以断言放在解包后的目录结构上，不只是看返回 OK。
 func TestJavaPayloadZip(t *testing.T) {
+	t.Parallel()
 	run := javaRunner(t)
 	base := t.TempDir()
 	src := filepath.Join(base, "www")
@@ -380,6 +388,7 @@ func TestJavaPayloadZip(t *testing.T) {
 // 压缩包可能来自目标机上的任意来源（上传目录、临时文件），载荷不能配合它往
 // 解压目录外面写文件——那等于给了对方一个任意写入口。
 func TestJavaPayloadZipSlip(t *testing.T) {
+	t.Parallel()
 	run := javaRunner(t)
 	base := t.TempDir()
 	zipPath := filepath.Join(base, "evil.zip")

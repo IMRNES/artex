@@ -12,7 +12,7 @@ import (
 // and returns its DSN with the open handle.
 func openScratch(t *testing.T, suffix string) (string, *DB) {
 	t.Helper()
-	dsn := scratchDSN(t, suffix)
+	dsn := scratchMigratedDSN(t, suffix)
 	d, err := Open(dsn)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
