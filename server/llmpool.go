@@ -26,7 +26,7 @@ func newLLMHealthRegistry(ctx context.Context, pg *db.DB) (*llmpool.Registry, *h
 	if pg == nil {
 		return llmpool.NewRegistry(nil, nil), nil
 	}
-	syncer := newHealthSync(ctx, pg.SaveLLMHealth, pg.ClearLLMHealth)
+	syncer := newHealthSync(ctx, pg.SaveLLMHealth, pg.ClearLLMHealth, 0)
 	persist := func(id int64, st llmpool.State) {
 		syncer.enqueue(id, healthOp{st: st})
 	}
@@ -64,9 +64,12 @@ type healthOp struct {
 // Before each call, an op that is already older than the applied or pending
 // sequence is dropped. save and clear must not call enqueue.
 type healthSync struct {
-	save       func(db.LLMHealth) error
-	clear      func(int64) error
-	retryAfter time.Duration // tests set a short delay; zero uses one second
+	save  func(db.LLMHealth) error
+	clear func(int64) error
+	// retryAfter is the delay before a failed batch is retried. It is set by
+	// the constructor and never written afterwards: the loop goroutine reads it,
+	// so a later assignment from the caller is a data race.
+	retryAfter time.Duration
 	mu         sync.Mutex
 	writeMu    sync.Mutex // orders database calls; enqueue does not take it
 	pending    map[int64]healthOp
@@ -77,17 +80,22 @@ type healthSync struct {
 	done       chan struct{}
 }
 
-func newHealthSync(ctx context.Context, save func(db.LLMHealth) error, clear func(int64) error) *healthSync {
+// newHealthSync starts the writer loop. retryAfter is the delay before a failed
+// batch is retried; zero means one second. It is a constructor argument rather
+// than a settable field because the loop reads it from its own goroutine, and
+// assigning it after the constructor returned was a data race.
+func newHealthSync(ctx context.Context, save func(db.LLMHealth) error, clear func(int64) error, retryAfter time.Duration) *healthSync {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	h := &healthSync{
-		save:    save,
-		clear:   clear,
-		pending: map[int64]healthOp{},
-		applied: map[int64]uint64{},
-		wake:    make(chan struct{}, 1),
-		done:    make(chan struct{}),
+		save:       save,
+		clear:      clear,
+		retryAfter: retryAfter,
+		pending:    map[int64]healthOp{},
+		applied:    map[int64]uint64{},
+		wake:       make(chan struct{}, 1),
+		done:       make(chan struct{}),
 	}
 	go h.loop(ctx)
 	return h
