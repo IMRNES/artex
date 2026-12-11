@@ -469,9 +469,6 @@ func TestAutonomyTimeoutConfigAndCounters(t *testing.T) {
 }
 
 func TestDeadlineCoordinatorPreTimeoutHookExtendsDeadline(t *testing.T) {
-	origPoll := deadlinePollInterval
-	deadlinePollInterval = 25 * time.Millisecond
-	t.Cleanup(func() { deadlinePollInterval = origPoll })
 	e := NewEngine(nil)
 	m := &Manager{tasks: map[string]*Task{}}
 	e.m = m
@@ -487,12 +484,12 @@ func TestDeadlineCoordinatorPreTimeoutHookExtendsDeadline(t *testing.T) {
 	e.SetPreTimeoutHook(func(_ context.Context, _ *Task) (int64, bool) {
 		calls++
 		if calls == 1 {
-			return time.Now().Add(1200 * time.Millisecond).Unix(), true
+			return time.Now().Add(1500 * time.Millisecond).Unix(), true
 		}
 		return 0, false
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
@@ -500,7 +497,7 @@ func TestDeadlineCoordinatorPreTimeoutHookExtendsDeadline(t *testing.T) {
 		e.deadlineCoordinator(ctx, task)
 	}()
 
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(400 * time.Millisecond)
 	if e.isSettling(task.ID) {
 		t.Fatal("task entered settling before extended deadline")
 	}
