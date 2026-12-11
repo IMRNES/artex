@@ -91,18 +91,17 @@ func TestJavaPayloadRunsInJVM(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "forang", "Payload.class"), class, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	hostClass, err := compileCachedHostClass(javac)
+	hostFiles, err := compileCachedHostClass(javac)
 	if err != nil {
 		t.Fatalf("编译宿主失败: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "Host.class"), hostClass, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeCachedHostClass(t, dir, hostFiles)
 
 	run := func(op, arg string) string {
 		cmd := exec.Command(javaBin, "-cp", dir, "Host", op, arg)
 		// 宿主按相对路径读 forang/Payload.class，工作目录必须是产物所在目录
 		cmd.Dir = dir
+		cmd.Env = javaEnv()
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s 执行失败: %v\n%s", op, err, out)
@@ -129,11 +128,14 @@ func TestJavaPayloadRunsInJVM(t *testing.T) {
 // 文件操作要传 2-3 个参数，单参宿主覆盖不到。
 var (
 	cachedHostOnce  sync.Once
-	cachedHostClass []byte
+	cachedHostFiles map[string][]byte
 	cachedHostErr   error
 )
 
-func compileCachedHostClass(javac string) ([]byte, error) {
+// compileCachedHostClass compiles the host once and returns every class file
+// javac produced, keyed by file name. The host has a nested class (Host$L), so
+// copying only Host.class leaves the JVM with NoClassDefFoundError: Host$L.
+func compileCachedHostClass(javac string) (map[string][]byte, error) {
 	cachedHostOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "artex-host-cache-")
 		if err != nil {
@@ -150,9 +152,48 @@ func compileCachedHostClass(javac string) ([]byte, error) {
 			cachedHostErr = fmt.Errorf("%v\n%s", err, out)
 			return
 		}
-		cachedHostClass, cachedHostErr = os.ReadFile(filepath.Join(dir, "Host.class"))
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			cachedHostErr = err
+			return
+		}
+		files := make(map[string][]byte)
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".class") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				cachedHostErr = err
+				return
+			}
+			files[e.Name()] = b
+		}
+		if len(files) == 0 {
+			cachedHostErr = fmt.Errorf("javac produced no class files in %s", dir)
+			return
+		}
+		cachedHostFiles = files
 	})
-	return cachedHostClass, cachedHostErr
+	return cachedHostFiles, cachedHostErr
+}
+
+// writeCachedHostClass writes every cached host class file into dir.
+func writeCachedHostClass(t *testing.T, dir string, files map[string][]byte) {
+	t.Helper()
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// javaEnv pins a UTF-8 locale for the spawned JVM. Without it the JVM picks
+// sun.jnu.encoding from the (possibly empty) environment and silently transcodes
+// a non-ASCII file name — `写.txt` becomes `?.txt` — so a file the test wrote
+// under that name is not found. Production javabuild.go sets the same for javac.
+func javaEnv() []string {
+	return append(os.Environ(), "LANG=C.UTF-8", "LC_ALL=C.UTF-8")
 }
 
 func javaRunner(t *testing.T) func(op string, args ...string) string {
@@ -178,17 +219,16 @@ func javaRunner(t *testing.T) func(op string, args ...string) string {
 	if err := os.WriteFile(filepath.Join(dir, "forang", "Payload.class"), class, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	hostClass, err := compileCachedHostClass(javac)
+	hostFiles, err := compileCachedHostClass(javac)
 	if err != nil {
 		t.Fatalf("编译宿主失败: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "Host.class"), hostClass, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeCachedHostClass(t, dir, hostFiles)
 	return func(op string, args ...string) string {
 		argv := append([]string{"-cp", dir, "Host", op}, args...)
 		cmd := exec.Command(javaBin, argv...)
 		cmd.Dir = dir
+		cmd.Env = javaEnv()
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s 执行失败: %v\n%s", op, err, out)
