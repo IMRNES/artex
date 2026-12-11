@@ -297,3 +297,20 @@ func (d *DB) RecoverFindingRetests() error {
 	_, err := d.Exec(`UPDATE finding_retests SET status='stopped', error='Server restarted; the retest was interrupted, please start it again', finished_at=now() WHERE status IN ('pending','running')`)
 	return err
 }
+
+// GetFindingRetest returns one retest record by id, or nil when absent.
+func (d *DB) GetFindingRetest(id int64) (*FindingRetest, error) {
+	if d == nil || id <= 0 {
+		return nil, nil
+	}
+	var r FindingRetest
+	err := d.QueryRow(`SELECT id,finding_id,conversation_id,status,COALESCE(verdict,''),COALESCE(summary,''),COALESCE(evidence,''),COALESCE(notes,''),COALESCE(error,'')
+		FROM finding_retests WHERE id=$1`, id).Scan(&r.ID, &r.FindingID, &r.ConversationID, &r.Status, &r.Verdict, &r.Summary, &r.Evidence, &r.Notes, &r.Error)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}

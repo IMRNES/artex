@@ -761,6 +761,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.leaseStatus(),
 		t.waitForLease(),
 		t.taskBriefTool(),
+		t.getThreatModel(), t.createNote(), t.listNotes(),
 		// The following tools are still [not given] to workers, reserved for
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):
@@ -780,9 +781,9 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
 		t.expandDigest(), // cold-digest §6.1
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.addHint(), t.addIntent(),
-		// steer_work: the human can inject a course-correction instruction into a running
-		// intent (work) in real time (no interruption, no lost progress).
-		t.steerWorkTool(),
+		// steer_work / kill_work: the human can course-correct or abort a running
+		// intent (work) in real time.
+		t.killWorkTool(), t.steerWorkTool(),
 		// set_goals: the human can add a new final goal to this task at runtime (the
 		// planner re-judges completion accordingly).
 		t.setGoals(),
@@ -791,7 +792,7 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.setConstraints(),
 		// asset management (handlers guard nil store internally)
 		t.insertAssets(), t.addCompanyScope(), t.listAssets(),
-		t.addFinding(), t.recordFact(),
+		t.recordFact(),
 		t.addTaskScope(),
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.

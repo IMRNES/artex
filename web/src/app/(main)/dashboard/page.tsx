@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
+import { SharedBrowserCard } from "@/components/shared-browser-card";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -112,6 +113,13 @@ function SectionTitle({
 }
 
 // ── page ─────────────────────────────────────────────────────────────────────
+
+// sharedBrowserLabel names the shared-browser state in one place: a nested
+// ternary in JSX is both hard to read and rejected by the linter.
+function sharedBrowserLabel(sb: NonNullable<SystemRuntimeStatus["shared_browser"]>): string {
+  if (sb.running) return `Shared Browser · ${sb.backend || "active"}`;
+  return sb.enabled ? "Shared Browser · Ready" : "Shared Browser · Off";
+}
 
 export default function DashboardPage() {
   // The sidebar's company switcher narrows the finding-derived panels to that
@@ -534,6 +542,18 @@ export default function DashboardPage() {
                   : "Supervisor · Off"}
               </Badge>
             )}
+            {runtimeStatus.shared_browser && (
+              <Badge
+                variant="outline"
+                className={
+                  runtimeStatus.shared_browser.running
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                    : "text-muted-foreground"
+                }
+              >
+                {sharedBrowserLabel(runtimeStatus.shared_browser)}
+              </Badge>
+            )}
           </Link>
         )}
       </div>
@@ -633,6 +653,9 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* ── Row 1.5: Always-active Shared Browser live view ── */}
+      <SharedBrowserCard />
 
       {/* ── Row 2: LLM token usage ── */}
       <Card className="p-4">

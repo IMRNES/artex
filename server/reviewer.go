@@ -361,6 +361,8 @@ func (s *Server) reviewFinding(id int64) {
 	if bool(verdict.Dubious) && (severity == "high" || severity == "critical") {
 		severity = "medium" // dubious is capped at medium (original sentinel rule)
 	}
+	var prevDubious, prevReviewed bool
+	_ = s.m.pg.QueryRow(`SELECT COALESCE((review->>'dubious')::boolean, false), COALESCE(review->>'at', '') <> '' FROM findings WHERE id=$1`, id).Scan(&prevDubious, &prevReviewed)
 	rev := db.FindingReview{
 		State: "done", Dubious: bool(verdict.Dubious), Reason: verdict.Reason,
 		Cvss: score, Vector: m.Vector(), At: time.Now().Format(time.RFC3339),
@@ -375,9 +377,27 @@ func (s *Server) reviewFinding(id int64) {
 	if s.autonomy != nil && s.autonomy.Active("post_finding") {
 		go s.onFindingReviewed(id, rev, severity, score)
 	}
-	// High-severity notification: only push when the review confirms high/critical, avoiding noise from inflated self-assessments.
-	if !verdict.Dubious && (severity == "high" || severity == "critical") {
-		if f2, err := s.m.pg.GetFinding(id); err == nil && f2 != nil {
+	if f2, gerr := s.m.pg.GetFinding(id); gerr == nil && f2 != nil {
+		if shouldRefreshReportAfterReview(strings.TrimSpace(f2.Report) != "", f.Severity, severity, prevReviewed, prevDubious, bool(verdict.Dubious)) {
+			if a, aerr := s.m.pg.GetAgentByKey("reporter"); aerr == nil && a != nil && a.Enabled {
+				var taskID int64
+				var taskDesc, taskGoal string
+				if f2.TaskID != nil {
+					taskID = *f2.TaskID
+					if t, ok := s.m.Task(i64s(taskID)); ok && t != nil {
+						taskDesc, taskGoal = t.Description, t.Goal
+					}
+				}
+				var nodeID int64
+				if f2.NodeID != nil {
+					nodeID = *f2.NodeID
+				}
+				msg := fmt.Sprintf("CVSS review updated finding #%d (node_id=%d, task_id=%d): severity=%s (was %s), cvss=%.1f, vector=%s, dubious=%v. Reason: %s\n\nPlease refresh the Markdown report via update_finding_report to reflect the reviewed severity/dubious status.",
+					f2.ID, nodeID, taskID, severity, f.Severity, score, m.Vector(), bool(verdict.Dubious), verdict.Reason)
+				s.StartTriggeredRun("reporter", fmt.Sprintf("CVSS review update · finding#%d", id), msg, taskID, taskID > 0, taskDesc, taskGoal)
+			}
+		}
+		if !verdict.Dubious && (severity == "high" || severity == "critical") {
 			go s.sendFindingNotify(f2, severity, score)
 		}
 	}
@@ -395,6 +415,19 @@ func (s *Server) RequeueFindingReview(id int64) error {
 	_, err := s.m.pg.Exec(
 		`UPDATE findings SET review=jsonb_set(COALESCE(review,'{}'::jsonb), '{state}', '"queued"') WHERE id=$1`, id)
 	return err
+}
+
+func shouldRefreshReportAfterReview(hasReport bool, prevSeverity, newSeverity string, prevReviewed, prevDubious, newDubious bool) bool {
+	if !hasReport {
+		return false
+	}
+	if !strings.EqualFold(prevSeverity, newSeverity) {
+		return true
+	}
+	if !prevReviewed && newDubious {
+		return true
+	}
+	return prevReviewed && prevDubious != newDubious
 }
 
 // buildFindingReviewerPrompt clips the material (sentinel: packet 6000 / evidence output 1500 / text 2000).
@@ -430,6 +463,17 @@ func (s *Server) buildFindingReviewerPrompt(f *db.DBFinding) string {
 			}
 			if e.Path != "" {
 				fmt.Fprintf(&sb, "File: %s\n", e.Path)
+			}
+		}
+	}
+	if s.m != nil && s.m.pg != nil {
+		if retests, err := s.m.pg.ListFindingRetests(f.ID); err == nil {
+			for _, rt := range retests {
+				if rt.Status == "completed" {
+					fmt.Fprintf(&sb, "\nLatest completed retest (#%d, verdict=%s):\nSummary: %s\nEvidence:\n%s\n",
+						rt.ID, rt.Verdict, clipTo(rt.Summary, 800), clipTo(rt.Evidence, 2000))
+					break
+				}
 			}
 		}
 	}

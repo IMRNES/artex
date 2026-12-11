@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -94,5 +95,32 @@ func TestTaskContextHeaderTruncatesLongGoal(t *testing.T) {
 	h := taskContextHeader(72, "d", huge)
 	if len([]rune(h)) > 800 { // 200 desc + 500 goal + truncation marker/decoration, far below 5000
 		t.Fatalf("header should be bounded even for a huge goal, got %d runes", len([]rune(h)))
+	}
+}
+
+// A merge must not lower the trigger depth: runTriggeredRun starts the next run
+// with depth+1, so a merged run that reported 0 would let a chain of merges
+// recurse without ever reaching maxTriggerDepth.
+func TestMergedRunsKeepTheDeepestTriggerDepth(t *testing.T) {
+	items := sameTaskFires(3)
+	items[0].depth = 0
+	items[1].depth = 2
+	items[2].depth = 1
+	for name, out := range map[string]triggeredRun{
+		"by_task": mergeTriggeredRuns(items),
+		"all":     mergeAllRuns(items),
+	} {
+		if out.depth != 2 {
+			t.Fatalf("%s merge kept depth %d, want 2", name, out.depth)
+		}
+	}
+	// A single fire is passed through untouched, depth included.
+	if out := mergeAllRuns([]triggeredRun{{depth: 1, message: "m"}}); out.depth != 1 {
+		t.Fatalf("single-fire merge changed depth to %d, want 1", out.depth)
+	}
+	// The guard must refuse the next hop once a merged run is already at the cap.
+	ctx := withTriggerMeta(context.Background(), 2, "reporter")
+	if _, blocked, _ := checkTriggerGuard(ctx, "", "reporter"); !blocked {
+		t.Fatal("expected checkTriggerGuard to block at maxTriggerDepth")
 	}
 }

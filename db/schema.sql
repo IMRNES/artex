@@ -1048,6 +1048,7 @@ CREATE TABLE IF NOT EXISTS conversations (
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 -- Approval gate for asset targets, opt-in per conversation (a chat has no task). false (default) = no gate.
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS task_id BIGINT REFERENCES tasks(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_llm_profile ON conversations(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_pinned ON conversations(pinned_at DESC) WHERE pinned_at IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_conversations_upd ON conversations;
@@ -1961,6 +1962,9 @@ CREATE INDEX IF NOT EXISTS idx_c2ge_session ON c2_graph_edges(session_id);
 
 -- Columns the ported handlers read on tables ARTEX already ships.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS preset TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS roe_policy JSONB;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS safety_profile JSONB;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS noise_profile TEXT NOT NULL DEFAULT '';
 ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS health_ok BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS health_at TIMESTAMPTZ;
 ALTER TABLE notification_channels ADD COLUMN IF NOT EXISTS health_err TEXT NOT NULL DEFAULT '';

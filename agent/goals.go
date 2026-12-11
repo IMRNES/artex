@@ -109,7 +109,7 @@ const goalsStrictRetryPrompt = "You did not submit any goals through a structure
 // prompt still forbids inventing anything the two texts don't state.
 //
 // emit, when non-nil, receives every LLM step (thinking/tool_use/result) with
-// Worker="planner" so the round-0 goal-decomposition activity is visible in the UI.
+// Worker="goals" so the round-0 goal-decomposition activity is visible in the UI.
 //
 // as + taskID, when non-nil/positive, wire the add_task_scope tool so the
 // decomposer can register the explicit asset scope it extracts from the goal.
@@ -177,7 +177,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// prior tool results (constraints/scope) and shows the model its prior output.
 	captureEmit := func(r db.Activity) {
 		if emit != nil {
-			r.Worker = "planner"
+			r.Worker = "goals"
 			emit(r)
 		}
 	}

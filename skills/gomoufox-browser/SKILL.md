@@ -17,29 +17,22 @@ defenses. Reserve `curl`/`WebFetch`/Bash HTTP tools for stateless API replay,
 parameter fuzzing, or endpoints with no browser/JS/WAF security layer after the
 surface is mapped.
 
-Tools are named `mcp__browser__*`. Start with `browser_capabilities`: it reports
-the gates, limits, network scope and which diagnostic tools this deployment
-actually exposes. That list is the contract — do not call a tool it omits, and
-do not assume a gate is off because a call happened to work.
+Tools are named `mcp__browser__*` and are **already unlocked and ready to use directly** on the always-active shared browser session (`session_id` is auto-filled if omitted).
 
 ## Order of operations
 
-1. `session_create` with a stable `session_id` for this task and
-   `reuse_if_exists: true`. Every other tool needs that session.
-2. `browser_navigate` with `require_existing: true`. Never navigate before the
-   session exists; a failed create means stop, not retry with another name.
-3. `browser_snapshot` (`interactive_only: true`) and use the refs it returns.
+1. **Navigate directly**: call `browser_navigate` with `url` right away — do NOT waste turns calling `browser_capabilities` or `session_create` first (only call `session_create` if you explicitly need a second isolated session).
+2. `browser_snapshot` (`interactive_only: true`) and use the refs it returns.
    Refs go stale after any navigation or a large DOM change — snapshot again
    rather than reusing an old ref.
-4. Act: `browser_click`, `browser_type`, `browser_press_key`, `browser_hover`,
+3. Act: `browser_click`, `browser_type`, `browser_press_key`, `browser_hover`,
    `browser_scroll`, `browser_select_option`, `browser_set_checked`. For several
    fields at once use `browser_form_batch`; if it reports `failed_index`, inspect
    `completed_actions` before retrying so nothing is submitted twice.
-5. Read: `browser_get_content` (check `extraction_method` and
+4. Read: `browser_get_content` (check `extraction_method` and
    `truncation_sources` before concluding a page is short), `browser_screenshot`,
    `browser_console_messages`, `browser_network_requests`.
-6. `session_destroy` when the work is done, so the next task is not blocked by
-   the session limit. `session_list` shows what is open and at capacity.
+5. Keep the shared default session alive (do NOT call `session_destroy` on `"shared-browser"`). Only destroy extra sessions you created yourself.
 
 ## Human checks
 

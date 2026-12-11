@@ -9,11 +9,17 @@ import (
 // RoEPolicy defines structured Rules of Engagement authorization boundaries
 // (host allow/deny patterns, allowed ports, and active time window).
 type RoEPolicy struct {
-	AllowedHosts    []string
-	DeniedHosts     []string
-	AllowedPorts    []int
-	TimeWindowStart *time.Time
-	TimeWindowEnd   *time.Time
+	AllowedHosts    []string   `json:"allowed_hosts,omitempty"`
+	DeniedHosts     []string   `json:"denied_hosts,omitempty"`
+	AllowedPorts    []int      `json:"allowed_ports,omitempty"`
+	TimeWindowStart *time.Time `json:"time_window_start,omitempty"`
+	TimeWindowEnd   *time.Time `json:"time_window_end,omitempty"`
+}
+
+// IsZero reports whether the policy has no host, port, or time-window rules.
+func (p RoEPolicy) IsZero() bool {
+	return len(p.AllowedHosts) == 0 && len(p.DeniedHosts) == 0 && len(p.AllowedPorts) == 0 &&
+		p.TimeWindowStart == nil && p.TimeWindowEnd == nil
 }
 
 // Check evaluates whether targeting (host, port) at `now` is within the RoE.

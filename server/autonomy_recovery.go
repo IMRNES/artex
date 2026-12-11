@@ -201,11 +201,17 @@ func (s *Server) recoverBlockedTask(ctx context.Context, t *Task, progress db.Pl
 		return "already_active", "task already has active work or no open goals", nil
 	}
 
-	// Step A: Unpause any paused intents (e.g. from an earlier pause_handoff).
+	// Step A: Unpause only handoff-paused intents; never override explicit user
+	// pauses or safety loop-guard pauses (fail_loop, poll_loop, sweep_loop).
 	intents, _ := t.Store.ListByKind(db.KindIntent, 100)
 	var unpaused int
 	for _, n := range intents {
 		if n.State == "paused" {
+			pk := intentPauseKind(n)
+			if pk != "" && pk != "handoff" {
+				log.Printf("[autonomy-recovery] task %s skipping paused intent #%d (pause_kind=%s)", t.ID, n.ID, pk)
+				continue
+			}
 			if err := t.Store.SetNodeState(n.ID, "open"); err == nil {
 				unpaused++
 			}
@@ -250,13 +256,21 @@ func (s *Server) recoverBlockedTask(ctx context.Context, t *Task, progress db.Pl
 	}
 
 	intentSummary := strings.TrimSpace(dec.IntentSummary)
-	if intentSummary == "" {
+	if intentSummary == "" || recoveryIntentIsDuplicate(intents, intentSummary) {
 		intentSummary = fallbackPlannerRecoveryDecision(t, progress, attempt).IntentSummary
 	}
-	intentID, addErr := t.Store.AddNode(db.KindIntent, map[string]any{
+	payload := map[string]any{
 		"summary": intentSummary,
 		"source":  "autonomy_recovery",
-	}, 10, "open", "autonomy", nil)
+	}
+	if gid := firstOpenGoalID(t.Store); gid > 0 {
+		payload["goal_id"] = gid
+		if !strings.Contains(strings.ToLower(intentSummary), "goal #") {
+			intentSummary += fmt.Sprintf(" (serves goal #%d)", gid)
+			payload["summary"] = intentSummary
+		}
+	}
+	intentID, addErr := t.Store.AddNode(db.KindIntent, payload, 10, "open", "autonomy", nil)
 	if addErr != nil {
 		return "", "", addErr
 	}
@@ -311,11 +325,15 @@ func (s *Server) switchTaskToNextProfile(t *Task) (int64, bool) {
 	return nextID, true
 }
 
-func (s *Server) concludeExhaustedTask(ctx context.Context, t *Task, snap db.PlanningSnapshot, progress db.PlanningProgress, rationale string) string {
-	finalStatus := "done"
-	if snap.Done == 0 {
-		finalStatus = "failed"
+func concludeStatusForExhaustedTask(snap db.PlanningSnapshot) string {
+	if snap.OpenGoals > 0 || snap.Done == 0 {
+		return "failed"
 	}
+	return "done"
+}
+
+func (s *Server) concludeExhaustedTask(ctx context.Context, t *Task, snap db.PlanningSnapshot, progress db.PlanningProgress, rationale string) string {
+	finalStatus := concludeStatusForExhaustedTask(snap)
 	rationale = strings.TrimSpace(orDefault(rationale, progress.Reason))
 	_, _ = t.Store.AddNode(db.KindFact, map[string]any{
 		"summary": fmt.Sprintf("Autonomous conclusion (%s): %s", finalStatus, rationale),
@@ -380,11 +398,36 @@ func (s *Server) decidePlannerRecovery(ctx context.Context, t *Task, progress db
 		}
 	}
 	if s.autonomy != nil && s.autonomy.Active("critique") {
-		if crit, _ := structuralCritiqueTaskPlan(t); len(crit.PriorityChains) > 0 {
+		crit, cerr := s.CritiqueTaskPlan(ctx, t)
+		if cerr != nil {
+			crit, _ = structuralCritiqueTaskPlan(t)
+		}
+		if len(crit.PriorityChains) > 0 {
 			sb.WriteString("\nPriority attack chains:\n")
 			for _, ch := range crit.PriorityChains {
 				sb.WriteString("- " + ch + "\n")
 			}
+		}
+		if len(crit.PruneDirections) > 0 {
+			sb.WriteString("\nDirections to prune/avoid:\n")
+			for _, p := range crit.PruneDirections {
+				sb.WriteString("- " + p + "\n")
+			}
+		}
+		if len(crit.BlindSpots) > 0 {
+			sb.WriteString("\nBlind spots:\n")
+			for _, b := range crit.BlindSpots {
+				sb.WriteString("- " + b + "\n")
+			}
+		}
+		if len(crit.PriorityChains) > 0 || len(crit.PruneDirections) > 0 || len(crit.BlindSpots) > 0 {
+			s.autonomy.RecordDecision(AutonomyDecision{
+				Kind:      "critique",
+				TaskID:    t.ID,
+				Action:    "recovery_critique",
+				Summary:   crit.Summary,
+				Rationale: strings.Join(crit.PriorityChains, "; "),
+			})
 		}
 	}
 
@@ -656,4 +699,53 @@ func (s *Server) reviveTimedOutTask(ctx context.Context, t *Task, force bool) (a
 		Detail:  rationale,
 	})
 	return "auto_revive", summary, nil
+}
+
+func intentPauseKind(n *db.Node) string {
+	if n == nil || len(n.Payload) == 0 {
+		return ""
+	}
+	var p struct {
+		PauseKind string `json:"pause_kind"`
+	}
+	_ = json.Unmarshal(n.Payload, &p)
+	return strings.TrimSpace(p.PauseKind)
+}
+
+func recoveryIntentIsDuplicate(intents []*db.Node, summary string) bool {
+	norm := strings.ToLower(strings.Join(strings.Fields(summary), " "))
+	if norm == "" {
+		return false
+	}
+	for _, n := range intents {
+		if n == nil {
+			continue
+		}
+		var p struct {
+			Summary string `json:"summary"`
+		}
+		if json.Unmarshal(n.Payload, &p) == nil {
+			existing := strings.ToLower(strings.Join(strings.Fields(p.Summary), " "))
+			if existing != "" && existing == norm {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func firstOpenGoalID(ts *db.ExplorationStore) int64 {
+	if ts == nil {
+		return 0
+	}
+	goals, err := ts.ListByKind(db.KindGoal, 20)
+	if err != nil {
+		return 0
+	}
+	for _, g := range goals {
+		if g != nil && g.State == "open" {
+			return g.ID
+		}
+	}
+	return 0
 }

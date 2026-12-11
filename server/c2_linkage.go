@@ -10,8 +10,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	neturl "net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -147,8 +149,39 @@ func (s *Server) fingerprintToDict(fp *FingerPrint) {
 	}
 }
 
+// validateFingerprintTargetURL rejects non-HTTP(S) schemes and loopback,
+// link-local/metadata, or private IP targets to prevent panel-host SSRF.
+func validateFingerprintTargetURL(raw string) error {
+	u, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid target URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("unsupported URL scheme %q (want http or https)", u.Scheme)
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return fmt.Errorf("target URL missing hostname")
+	}
+	if os.Getenv("ARTEX_ALLOW_PRIVATE_FINGERPRINT") == "1" {
+		return nil
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "metadata.google.internal" {
+		return fmt.Errorf("fingerprint target host %q is blocked (loopback/metadata)", host)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsPrivate() {
+			return fmt.Errorf("fingerprint target IP %q is blocked (private/loopback/metadata)", host)
+		}
+	}
+	return nil
+}
+
 // doFingerprint performs fingerprinting (a Server method: routes through a test network exit per target host).
 func (s *Server) doFingerprint(ctx context.Context, url string) (*FingerPrint, error) {
+	if err := validateFingerprintTargetURL(url); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -158,7 +191,15 @@ func (s *Server) doFingerprint(ctx context.Context, url string) (*FingerPrint, e
 	if u, err := neturl.Parse(url); err == nil && u.Host != "" {
 		host = u.Hostname()
 	}
-	resp, err := ExitHTTPClient(s.MatchExit(host), 15*time.Second, true).Do(req)
+	client := ExitHTTPClient(s.MatchExit(host), 15*time.Second, true)
+	clientCopy := *client
+	clientCopy.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("too many redirects")
+		}
+		return validateFingerprintTargetURL(r.URL.String())
+	}
+	resp, err := clientCopy.Do(req)
 	if err != nil {
 		return nil, err
 	}

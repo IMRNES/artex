@@ -592,3 +592,22 @@ func TestParseRoEAndModeAwarePlan(t *testing.T) {
 		t.Fatalf("nativeToolCatalogHandler = %d %s", recC.Code, recC.Body.String())
 	}
 }
+
+func TestWorkflowAuditControlPlaneContracts(t *testing.T) {
+	if got := concludeStatusForExhaustedTask(db.PlanningSnapshot{OpenGoals: 1, Done: 3}); got != "failed" {
+		t.Fatalf("concludeStatusForExhaustedTask with OpenGoals=1 = %q, want failed", got)
+	}
+	if got := concludeStatusForExhaustedTask(db.PlanningSnapshot{OpenGoals: 0, Done: 3}); got != "done" {
+		t.Fatalf("concludeStatusForExhaustedTask with OpenGoals=0 = %q, want done", got)
+	}
+	if pk := intentPauseKind(&db.Node{Payload: []byte(`{"pause_kind":"fail_loop"}`)}); pk != "fail_loop" {
+		t.Fatalf("intentPauseKind = %q, want fail_loop", pk)
+	}
+	existing := []*db.Node{{Payload: []byte(`{"summary":"Probe /api/v2/admin for IDOR"}`)}}
+	if !recoveryIntentIsDuplicate(existing, "  probe /api/v2/admin   for idor ") {
+		t.Fatal("expected recoveryIntentIsDuplicate=true")
+	}
+	if strings.Contains(autonomousOperatorSystemPrompt, "pivot to other unauthenticated") {
+		t.Fatal("autonomousOperatorSystemPrompt must not instruct workers to self-pivot outside their intent")
+	}
+}

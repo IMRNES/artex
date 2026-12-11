@@ -448,6 +448,17 @@ func writeTool(name, desc string, schema map[string]any, run func(context.Contex
 	return buildWriteTool(name, desc, schema, false, run)
 }
 
+func concurrentWriteTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
+	return actool.Build(actool.Spec{
+		Name: name, Description: desc, Schema: schema,
+		Concurrent:  func(json.RawMessage) bool { return true },
+		Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision { return acperm.Allowed() },
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			return run(ctx, in)
+		},
+	})
+}
+
 // writeRawTool is writeTool for a handler that validates its own input: the
 // harness skips its schema check (Spec.RawInput), so the published schema can
 // be stricter (required properties) than the legacy shapes the handler still
@@ -3020,7 +3031,7 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	tools := []actool.CoreTool{
-		t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
+		t.graphOverview(), t.leaseStatus(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
 		t.intelLookupTool(), t.toolCatalogLookupTool(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
@@ -3046,6 +3057,8 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.
 		t.listUntestedAssets(),
+		// shared threat model & scratch notes
+		t.saveThreatModel(), t.getThreatModel(), t.createNote(), t.listNotes(),
 	}
 	// recall_memory: cross-task memory (findings, actions, hints, lessons from
 	// earlier tasks on this target), ranked by meaning. Read-only. Offered only
@@ -3167,7 +3180,7 @@ func (t *ToolSet) saveThreatModel() actool.CoreTool {
 	})
 }
 func (t *ToolSet) getThreatModel() actool.CoreTool {
-	return writeTool("get_threat_model", "Read the task's shared threat model (if any).", obj(map[string]any{}), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+	return readTool("get_threat_model", "Read the task's shared threat model (if any).", obj(map[string]any{}), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		if t.ts == nil || t.taskID <= 0 {
 			return actool.Errorf("get_threat_model requires a task context"), nil
 		}
@@ -3201,7 +3214,7 @@ func (t *ToolSet) createNote() actool.CoreTool {
 	})
 }
 func (t *ToolSet) listNotes() actool.CoreTool {
-	return writeTool("list_notes", "List scratch notes for this task.", obj(map[string]any{}), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+	return readTool("list_notes", "List scratch notes for this task.", obj(map[string]any{}), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		if t.ts == nil || t.taskID <= 0 {
 			return actool.Errorf("list_notes requires a task context"), nil
 		}

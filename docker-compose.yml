@@ -127,6 +127,8 @@ services:
       CAMOUFOX_AGENT_TOKEN: ${CAMOUFOX_AGENT_TOKEN:?Please set CAMOUFOX_AGENT_TOKEN in .env}
       # Port the sidecar listens on. Only reachable from inside this container.
       CAMOUFOX_AGENT_PORT: ${CAMOUFOX_AGENT_PORT:-9420}
+      # Shared browser with live dashboard/web UI view is always active by default.
+      ARTEX_SHARED_BROWSER: ${ARTEX_SHARED_BROWSER:-true}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"

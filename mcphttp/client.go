@@ -414,13 +414,26 @@ type remoteTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
+func isReadOnlyMCPToolName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch n {
+	case "browser_snapshot", "browser_get_content", "browser_network_requests",
+		"browser_console_messages", "browser_screenshot", "browser_take_screenshot",
+		"session_list", "browser_capabilities":
+		return true
+	}
+	return strings.HasPrefix(n, "list_") || strings.HasPrefix(n, "get_") ||
+		strings.HasPrefix(n, "search_") || strings.HasPrefix(n, "read_")
+}
+
 func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 	schema := rt.InputSchema
 	if schema == nil {
 		schema = map[string]any{"type": "object"}
 	}
 	full := ToolName(c.server, rt.Name)
-	return actool.Build(actool.Spec{
+	ro := isReadOnlyMCPToolName(rt.Name)
+	spec := actool.Spec{
 		Name:        full,
 		Description: rt.Description,
 		Schema:      schema,
@@ -460,7 +473,18 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			// head + pointer, so a large MCP result does not flood the context whole.
 			return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(actool.Capture(tc, text))}, IsError: res.IsError}, nil
 		},
-	})
+	}
+	if ro {
+		spec.ReadOnly = func(json.RawMessage) bool { return true }
+		spec.Concurrent = func(json.RawMessage) bool { return true }
+	}
+	return actool.Build(spec)
+}
+
+// CallRaw invokes one MCP tool and returns the raw JSON tools/call result
+// (preserving image content blocks alongside text blocks).
+func (c *Client) CallRaw(ctx context.Context, tool string, args any) (json.RawMessage, error) {
+	return c.call(ctx, "tools/call", map[string]any{"name": tool, "arguments": args})
 }
 
 // Call invokes one tool and returns the concatenated text of its content blocks

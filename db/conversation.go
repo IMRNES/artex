@@ -2,6 +2,8 @@ package db
 
 import (
 	"database/sql"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -360,4 +362,61 @@ func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
 		return "", nil
 	}
 	return s.String, err
+}
+
+// EnsureConversationTask returns (or lazily creates) a backing task + exploration
+// for a solo conversation (used by the "pentest" chat agent so report_finding,
+// list_findings, save_task_credential, and list_task_credentials have a real
+// task context). The backing task is created as status='done', paused=true so
+// the autonomous engine never schedules it.
+func (d *DB) EnsureConversationTask(convID int64) (taskID, expID int64, err error) {
+	if convID <= 0 {
+		return 0, 0, fmt.Errorf("invalid conversation id %d", convID)
+	}
+	_, _ = d.Exec(`ALTER TABLE conversations ADD COLUMN IF NOT EXISTS task_id BIGINT REFERENCES tasks(id) ON DELETE SET NULL`)
+
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var title string
+	var existingTaskID sql.NullInt64
+	if err := tx.QueryRow(`SELECT COALESCE(title, ''), task_id FROM conversations WHERE id = $1 FOR UPDATE`, convID).
+		Scan(&title, &existingTaskID); err != nil {
+		return 0, 0, err
+	}
+	if existingTaskID.Valid && existingTaskID.Int64 > 0 {
+		if err := tx.QueryRow(`SELECT exploration_id FROM tasks WHERE id = $1 AND deleted_at IS NULL`, existingTaskID.Int64).
+			Scan(&expID); err == nil && expID > 0 {
+			if err := tx.Commit(); err != nil {
+				return 0, 0, err
+			}
+			return existingTaskID.Int64, expID, nil
+		}
+	}
+
+	if err := tx.QueryRow(`INSERT INTO explorations DEFAULT VALUES RETURNING id`).Scan(&expID); err != nil {
+		return 0, 0, err
+	}
+	name := "Solo Pentest"
+	if strings.TrimSpace(title) != "" {
+		name = "Solo Pentest · " + strings.TrimSpace(title)
+	}
+	parentRef := fmt.Sprintf("conv:%d", convID)
+	if err := tx.QueryRow(
+		`INSERT INTO tasks (exploration_id, name, description, goal, status, paused, parent_ref)
+		 VALUES ($1, $2, $3, $4, 'done', true, $5) RETURNING id`,
+		expID, name, "Solo pentest conversation "+parentRef, "Solo interactive pentest", parentRef,
+	).Scan(&taskID); err != nil {
+		return 0, 0, err
+	}
+	if _, err := tx.Exec(`UPDATE conversations SET task_id = $1 WHERE id = $2`, taskID, convID); err != nil {
+		return 0, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return taskID, expID, nil
 }

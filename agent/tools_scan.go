@@ -105,7 +105,7 @@ func pollScanJob(ctx context.Context, detailPath string, waitSec int) (json.RawM
 
 // portScanTool port_scan: start a port scan and wait for the result.
 func (t *ToolSet) portScanTool() actool.CoreTool {
-	return writeTool("port_scan",
+	return concurrentWriteTool("port_scan",
 		"Port scanning (toolbox scan engine, native concurrent TCP dial). targets accepts comma-separated hosts / a.b.c.d-e ranges / CIDR (up to /20); ports accepts top100 (default) / a comma list / a range such as 8000-8100. Blocks until the result is ready (120s by default) and returns the open-port list. For authorized testing only.",
 		obj(map[string]any{
 			"targets":     str("Targets: comma-separated hosts / a.b.c.d-e / CIDR (e.g. 192.168.1.10 or 192.168.1.1-254 or 10.0.0.0/24)"),
@@ -196,7 +196,7 @@ func (t *ToolSet) portScanTool() actool.CoreTool {
 
 // dirScanTool dir_scan: directory/path scanning.
 func (t *ToolSet) dirScanTool() actool.CoreTool {
-	return writeTool("dir_scan",
+	return concurrentWriteTool("dir_scan",
 		"Directory and sensitive-path scanning (toolbox scan engine; a built-in ~180-entry sensitive-path wordlist combined with knowledge-base paths, with every hit fed back into the wordlist). Anything other than 404 counts as a hit; 301/302 are flagged as redirects. Blocks until the result is ready. For authorized testing only.",
 		obj(map[string]any{
 			"base_url":   str("Target base URL (http://target:port)"),

@@ -38,6 +38,9 @@ var auditDeniedTools = []string{
 	// Custom executable capabilities and MCP management
 	"command", "script",
 	"create_custom_tool", "update_custom_tool", "create_mcp", "update_mcp", "test_custom_tool",
+	// Native recon and scanner ingestion tools
+	"ingest_bbot", "ingest_scan_output", "record_scan_skip",
+	"dns_lookup", "tls_inspect", "waf_detect",
 }
 
 // auditModeResolver is injected by the server: taskID → whether it is an audit task.

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -507,8 +506,12 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 // run ends (clearing busyKey). runConversation wraps it in a goroutine for the
 // fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
 // for completion before starting the next queued fire for the same agent.
-func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, sourceTaskIDs []int64) {
+//
+// meta carries the trigger depth/origin that the recursion guard reads. The zero
+// value means "no trigger" (a plain chat turn), so the guard sees depth 0.
+func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, sourceTaskIDs []int64, meta triggerMeta) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	ctx = withTriggerMeta(ctx, meta.depth, meta.originAgent)
 	// A triggered chat turn acts on behalf of the task(s) that fired it. Attach
 	// them as a server-owned value (never from tool arguments) so finding tools
 	// can scope writes to the originating task; no source task = no task context.
@@ -653,12 +656,83 @@ func (s *Server) readTriggerBehavior(agentKey string) triggerBehavior {
 	return b
 }
 
+const (
+	maxTriggerQueuePerAgent   = 64
+	defaultParallelTriggerCap = 4
+	maxParallelTriggerCap     = 16
+	maxTriggerDepth           = 2
+)
+
+type triggerMetaKey struct{}
+
+type triggerMeta struct {
+	depth       int
+	originAgent string
+}
+
+func withTriggerMeta(ctx context.Context, depth int, originAgent string) context.Context {
+	return context.WithValue(ctx, triggerMetaKey{}, triggerMeta{depth: depth, originAgent: originAgent})
+}
+
+func triggerMetaFromContext(ctx context.Context) triggerMeta {
+	if ctx == nil {
+		return triggerMeta{}
+	}
+	if m, ok := ctx.Value(triggerMetaKey{}).(triggerMeta); ok {
+		return m
+	}
+	return triggerMeta{}
+}
+
+func resolveTriggerConcurrencyLimit(cfg triggerBehavior) int {
+	if cfg.runMode != "parallel" {
+		return 1
+	}
+	if cfg.maxParallel <= 0 {
+		return defaultParallelTriggerCap
+	}
+	if cfg.maxParallel > maxParallelTriggerCap {
+		return maxParallelTriggerCap
+	}
+	return cfg.maxParallel
+}
+
 // StartTriggeredRun enqueues a P3 trigger fire for agentKey and pumps the queue. The
 // agent's policy decides concurrency + merge: serial → run one at a time (optionally
 // merging by task / all / none); parallel → run each fire in its own concurrent
 // conversation up to trigger_max_parallel. Distinct agents always run concurrently.
 func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) {
+	s.StartTriggeredRunFrom(context.Background(), "", agentKey, title, message, taskID, mergeable, taskDesc, taskGoal)
+}
+
+func checkTriggerGuard(ctx context.Context, sourceAgent, agentKey string) (int, bool, string) {
+	meta := triggerMetaFromContext(ctx)
+	origin := sourceAgent
+	if origin == "" {
+		origin = meta.originAgent
+	}
+	if meta.depth >= maxTriggerDepth {
+		return meta.depth, true, fmt.Sprintf("trigger depth %d >= %d", meta.depth, maxTriggerDepth)
+	}
+	if origin != "" && strings.EqualFold(origin, agentKey) {
+		return meta.depth, true, fmt.Sprintf("self-trigger %s -> %s", origin, agentKey)
+	}
+	return meta.depth, false, ""
+}
+
+// StartTriggeredRunFrom enqueues a trigger fire with explicit origin/depth guards
+// against unbounded queues, disabled agents, and self-triggering/recursive loops.
+func (s *Server) StartTriggeredRunFrom(ctx context.Context, sourceAgent, agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) {
 	if s.m.pg == nil || s.chatAgentRef() == nil {
+		return
+	}
+	depth, blocked, reason := checkTriggerGuard(ctx, sourceAgent, agentKey)
+	if blocked {
+		log.Printf("[trigger] dropping %s: %s", agentKey, reason)
+		return
+	}
+	if a, err := s.m.pg.GetAgentByKey(agentKey); err == nil && a != nil && !a.Enabled {
+		log.Printf("[trigger] dropping %s: agent is disabled", agentKey)
 		return
 	}
 	cfg := s.readTriggerBehavior(agentKey) // DB read BEFORE the lock (never under queueMu)
@@ -668,18 +742,23 @@ func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64
 		gated = t.targetGate.Load()
 	}
 	s.queueMu.Lock()
+	if len(s.triggerQ[agentKey]) >= maxTriggerQueuePerAgent {
+		s.queueMu.Unlock()
+		log.Printf("[trigger] dropping %s: queue full (%d)", agentKey, maxTriggerQueuePerAgent)
+		return
+	}
 	s.triggerCfg[agentKey] = cfg
 	var sourceTaskIDs []int64
 	if taskID > 0 {
 		sourceTaskIDs = []int64{taskID}
 	}
-	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{agentKey: agentKey, title: title, message: message, taskID: taskID, taskDesc: taskDesc, taskGoal: taskGoal, mergeable: mergeable, sourceTaskIDs: sourceTaskIDs, targetGate: gated})
+	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{agentKey: agentKey, title: title, message: message, taskID: taskID, taskDesc: taskDesc, taskGoal: taskGoal, mergeable: mergeable, sourceTaskIDs: sourceTaskIDs, targetGate: gated, depth: depth})
 	s.pumpLocked(agentKey)
 	s.queueMu.Unlock()
 }
 
 // pumpLocked launches queued fires for one agent up to its concurrency limit, then
-// returns. Serial → limit 1; parallel → limit = maxParallel (<=0 → unlimited). Each
+// returns. Serial → limit 1; parallel → bounded by resolveTriggerConcurrencyLimit. Each
 // launched run re-pumps on completion (runAndPump) to fill the freed slot. Caller
 // holds queueMu.
 func (s *Server) pumpLocked(agentKey string) {
@@ -687,14 +766,7 @@ func (s *Server) pumpLocked(agentKey string) {
 		return
 	}
 	cfg := s.triggerCfg[agentKey]
-	limit := 1
-	if cfg.runMode == "parallel" {
-		if cfg.maxParallel <= 0 {
-			limit = math.MaxInt
-		} else {
-			limit = cfg.maxParallel
-		}
-	}
+	limit := resolveTriggerConcurrencyLimit(cfg)
 	for s.triggerActive[agentKey] < limit && len(s.triggerQ[agentKey]) > 0 {
 		item := s.nextTriggerRun(agentKey, cfg)
 		s.triggerActive[agentKey]++
@@ -807,8 +879,25 @@ func mergeTriggeredRuns(items []triggeredRun) triggeredRun {
 		mergeable:     true,
 		sourceTaskIDs: triggerSourceTasks(items),
 		targetGate:    anyTriggerGated(items),
+		// The merged run is as deep as its deepest fire, so a merge cannot reset
+		// the recursion guard back to 0 and re-open an unbounded chain.
+		depth: deepestTriggerDepth(items),
 		// taskDesc/taskGoal left empty: header already embedded above.
 	}
+}
+
+// deepestTriggerDepth returns the largest depth among the merged fires. A merge
+// must never lower the depth: runTriggeredRun passes depth+1 as the next fire's
+// depth, so reporting 0 for a merged run would let a chain of merges recurse
+// forever.
+func deepestTriggerDepth(items []triggeredRun) int {
+	max := 0
+	for _, it := range items {
+		if it.depth > max {
+			max = it.depth
+		}
+	}
+	return max
 }
 
 // triggerSourceTasks returns the deduped, first-seen-ordered tasks whose events
@@ -877,6 +966,7 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 		mergeable:     true,
 		sourceTaskIDs: triggerSourceTasks(items),
 		targetGate:    anyTriggerGated(items),
+		depth:         deepestTriggerDepth(items),
 		// taskDesc/taskGoal left empty: per-task headers already embedded above.
 	}
 }
@@ -904,7 +994,7 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
-	s.runConversationSync(c, msg, busyKey, item.sourceTaskIDs)
+	s.runConversationSync(c, msg, busyKey, item.sourceTaskIDs, triggerMeta{depth: item.depth + 1, originAgent: item.agentKey})
 }
 
 // firstLine returns a single-line, length-capped preview (shared with summaries).

@@ -211,7 +211,20 @@ func (s *Server) autopilotLoop(ctx context.Context, sessionID, goal string) {
 				VALUES ($1,$2,$3,$4,'','running') RETURNING id`,
 				sessionID, &rootID, item.Type, item.Label).Scan(&nodeID)
 
-			// Audit AI-initiated C2 exec (the exec path has no intercept gate; log it).
+			// Audit AI-initiated C2 exec and enforce hard-destructive + intercept guardrails.
+			if allowed, reason := s.checkC2AutopilotCommand(ctx, item.Cmd); !allowed {
+				s.c2Audit(sessionID, "", "ai_exec_blocked", item.Cmd+" | "+reason)
+				_, _ = s.m.PG().Exec("UPDATE c2_graph_nodes SET detail=$1, status=$2 WHERE id=$3", "BLOCKED: "+reason, "blocked", nodeID)
+				action := AutopilotAction{
+					Round: round, Cmd: item.Cmd, Label: item.Label,
+					Output: "BLOCKED: " + reason, OK: false, Reason: item.Reason,
+				}
+				autopilot.mu.Lock()
+				autopilot.Actions = append(autopilot.Actions, action)
+				autopilot.mu.Unlock()
+				s.c2NotifyTaskResult(sessionID, fmt.Sprintf("%d", nodeID), "BLOCKED: "+reason)
+				continue
+			}
 			s.c2Audit(sessionID, "", "ai_exec", item.Cmd)
 
 			// Execute
@@ -497,4 +510,30 @@ func (s *Server) c2ExecAndWaitCtx(ctx context.Context, sessionID, cmd string) (s
 		}
 	}
 	return "", fmt.Errorf("30s timeout")
+}
+
+func (s *Server) checkC2AutopilotCommand(ctx context.Context, cmd string) (bool, string) {
+	cmdInput, _ := json.Marshal(map[string]string{"command": cmd})
+	if hit, why := matchesHardDestructiveGuard("Bash", cmdInput); hit {
+		return false, why
+	}
+	if s != nil && s.m != nil && s.m.interceptor != nil {
+		if dec, ok := s.m.interceptor.MatchBuiltin("Bash", cmdInput); ok {
+			return false, dec.Message
+		}
+		if dec, ok := s.m.interceptor.Match("Bash", cmdInput); ok {
+			switch dec.Action {
+			case "deny":
+				return false, dec.Message
+			case "ask":
+				if handled, allowed, reason := s.resolveAutoAsk(ctx, dec, "Bash", cmdInput); handled && allowed {
+					return true, ""
+				} else if handled {
+					return false, reason
+				}
+				return false, "c2 autopilot requires approval for: " + dec.Message
+			}
+		}
+	}
+	return true, ""
 }

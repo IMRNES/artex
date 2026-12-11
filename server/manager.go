@@ -74,6 +74,7 @@ type Task struct {
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
 	MentorEnabled        bool                   `json:"mentor_enabled"`         // Pentagi-style mentor supervision wraps tool results
 	Preset               string                 `json:"preset,omitempty"`       // methodology preset id injected into planner/worker prompts
+	NoiseProfile         string                 `json:"noise_profile,omitempty"`
 	PauseReason          string                 `json:"pause_reason,omitempty"` // agent.AbortCause code recorded at pause time; survives a restart
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
 	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
@@ -1222,7 +1223,62 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 func (m *Manager) taskFromPG(pt *pgdb.Task) *Task {
 	t := taskFromPG(pt, m.pg.Exploration(pt.ExplorationID), m.interceptor)
 	t.assessmentIdentity = m.taskUserAgents[t.ID]
+	m.loadTaskPolicies(t)
 	return t
+}
+
+// ApplyPolicies attaches RoEPolicy and SafetyPolicy to both Guard (worker) and
+// TargetGuard (planner/mainagent) so planner probing cannot bypass RoE/Safety.
+func (t *Task) ApplyPolicies(roe *guard.RoEPolicy, safety *guard.SafetyPolicy) {
+	if t == nil {
+		return
+	}
+	if roe != nil && !roe.IsZero() {
+		if t.Guard != nil {
+			t.Guard.SetRoEPolicy(roe)
+		}
+		if t.TargetGuard != nil {
+			t.TargetGuard.SetRoEPolicy(roe)
+		}
+	}
+	if safety != nil {
+		if t.Guard != nil {
+			t.Guard.SetSafetyPolicy(safety)
+		}
+		if t.TargetGuard != nil {
+			t.TargetGuard.SetSafetyPolicy(safety)
+		}
+	}
+}
+
+func (m *Manager) loadTaskPolicies(t *Task) {
+	if m == nil || m.pg == nil || t == nil {
+		return
+	}
+	tid, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil || tid <= 0 {
+		return
+	}
+	pol, err := m.pg.LoadTaskRuntimePolicy(tid)
+	if err != nil {
+		return
+	}
+	t.NoiseProfile = pol.NoiseProfile
+	var roePtr *guard.RoEPolicy
+	if pol.RoEPolicyJSON != "" {
+		var r guard.RoEPolicy
+		if json.Unmarshal([]byte(pol.RoEPolicyJSON), &r) == nil && !r.IsZero() {
+			roePtr = &r
+		}
+	}
+	var safetyPtr *guard.SafetyPolicy
+	if pol.SafetyProfileJSON != "" {
+		var s guard.SafetyPolicy
+		if json.Unmarshal([]byte(pol.SafetyProfileJSON), &s) == nil {
+			safetyPtr = &s
+		}
+	}
+	t.ApplyPolicies(roePtr, safetyPtr)
 }
 
 // targetScope is the approval scope of this task's tool calls for the target

@@ -817,6 +817,12 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// Read per run, so a company added mid-task is picked up; nil-safe when the
 	// bank is off (every write becomes a no-op).
 	wk.SetMemoryScope(s.taskMemoryScopeFn(t))
+	if t.MentorEnabled {
+		tid := t.ID
+		wk.SetMentorFunc(func(ctx context.Context, toolName, output string) (string, error) {
+			return s.mentorAnalyze(ctx, tid, toolName, output)
+		})
+	}
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
 	pl.SetFindingRecorder(s.evidenceStore())
 	pl.SetTriageClient(s.triageClient()) // the planner registers findings too (wrap-up paths)
@@ -858,6 +864,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (platform-level switch, read every run)
 	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	main.SetWebSearch(s.webSearchFor("mainagent"))
+	main.SetKillWork(s.engine.KillWork)   // kill_work: abort an off-track running work when asked by human
 	main.SetSteerWork(s.engine.SteerWork) // steer_work: real-time course correction on running work by a human
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,

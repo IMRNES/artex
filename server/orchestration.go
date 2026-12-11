@@ -196,12 +196,17 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 	return res, nil
 }
 
+// mentorAnalyze calls the mentor model to review a tool output.
+func (s *Server) mentorAnalyze(ctx context.Context, taskID, toolName, output string) (string, error) {
+	return s.llmGenerate(ctx, 0, `You are a senior pentest mentor reviewing a tool result from an autonomous agent.
+Return only a compact mentor_analysis JSON object with keys: holds (what the output establishes), gaps (what is missing or unproven), verify_next (concrete next check). No markdown fences.`, `Tool: `+toolName+"\nTool result to review:\n"+output, 4096)
+}
+
 // mentorWrap wraps a tool result in Pentagi-style enhanced_response_format:
 // {original_result, mentor_analysis}. The mentor model re-reads the tool output
 // and states what holds, what is missing, and what to verify next.
 func (s *Server) mentorWrap(ctx context.Context, taskID string, res actool.Result) (actool.Result, error) {
-	analysis, err := s.llmGenerate(ctx, 0, `You are a senior pentest mentor reviewing a tool result from an autonomous agent.
-Return only a compact mentor_analysis JSON object with keys: holds (what the output establishes), gaps (what is missing or unproven), verify_next (concrete next check). No markdown fences.`, `Tool result to review:\n`+res.Flatten(), 4096)
+	analysis, err := s.mentorAnalyze(ctx, taskID, "orchestration", res.Flatten())
 	if err != nil {
 		// Never block the flow on mentor failure: return the raw result.
 		return res, nil
@@ -752,7 +757,9 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
-	s.seedAutoReportFindingBinding()
+	s.cleanupAutoReportFindingBinding()
+	s.seedMainAgentKillWorkBinding()
+	s.cleanupMainAgentReportFindingBinding()
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
 	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
@@ -1147,15 +1154,39 @@ func (s *Server) seedReporterAgent() {
 	log.Printf("[reporter] seeded the 'report writer' agent + finding trigger")
 }
 
-// seedAutoReportFindingBinding adds "auto" to report_finding's binding ONCE so
-// conversation-context agents can call it without requiring an intent_id.
-func (s *Server) seedAutoReportFindingBinding() {
-	const flag = "auto_report_finding_v1"
+// cleanupAutoReportFindingBinding removes "auto" from report_finding's binding ONCE
+// because Auto is task-less and report_finding requires an ExplorationStore.
+func (s *Server) cleanupAutoReportFindingBinding() {
+	const flag = "auto_remove_report_finding_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
-	if err := s.m.pg.AddAgentToToolBinding("auto", []string{"report_finding"}); err != nil {
-		log.Printf("[auto] report_finding default binding failed: %v", err)
+	if err := s.m.pg.RemoveAgentFromTool("auto", "report_finding"); err != nil {
+		log.Printf("[auto] report_finding unbind failed: %v", err)
+		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+func (s *Server) seedMainAgentKillWorkBinding() {
+	const flag = "mainagent_kill_work_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	if err := s.m.pg.AddAgentToToolBinding("mainagent", []string{"kill_work"}); err != nil {
+		log.Printf("[mainagent] kill_work default binding failed: %v", err)
+		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+func (s *Server) cleanupMainAgentReportFindingBinding() {
+	const flag = "mainagent_remove_report_finding_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	if err := s.m.pg.RemoveAgentFromTool("mainagent", "report_finding"); err != nil {
+		log.Printf("[mainagent] report_finding unbind failed: %v", err)
 		return
 	}
 	_ = s.m.pg.SetSetting(flag, "true")

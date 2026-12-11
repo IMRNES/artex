@@ -69,15 +69,33 @@ func (s *Server) startKBDistillLoop() {
 	}()
 }
 
-// pickKBPendingTasks returns terminal tasks with no done summary (or one still queued), oldest first.
-func (s *Server) pickKBPendingTasks(limit int) ([]int64, error) {
-	rows, err := s.m.PG().Query(`
+const (
+	kbPendingTasksQuery = `
 SELECT t.id FROM tasks t
 WHERE t.status IN ('done','failed','timeout')
   AND NOT EXISTS (
-    SELECT 1 FROM kb_summaries k WHERE k.task_id = t.id AND k.status IN ('done','running')
+    SELECT 1 FROM kb_summaries k
+    WHERE k.task_id = t.id
+      AND (
+        k.status IN ('done','running')
+        OR (k.status = 'failed' AND (COALESCE(k.retry_count, 0) >= 3 OR k.updated_at > now() - interval '15 minutes'))
+      )
   )
-ORDER BY t.id ASC LIMIT $1`, limit)
+ORDER BY t.id ASC LIMIT $1`
+
+	kbDistillFindingsQuery = `SELECT COALESCE(vulnclass,''), COALESCE(CASE WHEN name <> '' THEN name ELSE summary END,''),
+		COALESCE(severity,''), COALESCE(packet,''), COALESCE(evidence,''), COALESCE(cvss,0)
+		FROM findings WHERE task_id=$1
+		  AND COALESCE(status, 'pending') NOT IN ('false_positive', 'duplicate', 'ignored')
+		  AND COALESCE((review->>'dubious')::boolean, false) = false
+		ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
+		WHEN 'low' THEN 3 ELSE 4 END, created_at DESC LIMIT 60`
+)
+
+// pickKBPendingTasks returns terminal tasks with no done summary (or one still queued), oldest first.
+func (s *Server) pickKBPendingTasks(limit int) ([]int64, error) {
+	_, _ = s.m.PG().Exec(`ALTER TABLE kb_summaries ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0`)
+	rows, err := s.m.PG().Query(kbPendingTasksQuery, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -138,13 +156,9 @@ func (s *Server) distillTask(taskID int64, source string) {
 	}
 	t.Goal, t.Descr = goal.String, descr.String
 
-	// findings (by task_id, ordered by severity). There is no target column — the target context comes from task.Descr.
+	// findings (by task_id, ordered by severity). Excludes discredited/dubious findings.
 	finds := []kbFinding{}
-	frows, err := db.Query(`SELECT COALESCE(vulnclass,''), COALESCE(CASE WHEN name <> '' THEN name ELSE summary END,''),
-		COALESCE(severity,''), COALESCE(packet,''), COALESCE(evidence,''), COALESCE(cvss,0)
-		FROM findings WHERE task_id=$1
-		ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
-		WHEN 'low' THEN 3 ELSE 4 END, created_at DESC LIMIT 60`, taskID)
+	frows, err := db.Query(kbDistillFindingsQuery, taskID)
 	if err == nil {
 		for frows.Next() {
 			var f kbFinding
@@ -179,7 +193,7 @@ WHERE t.id = $1 AND en.kind='fact' ORDER BY en.id DESC LIMIT 50`, taskID)
 SELECT COALESCE(en.payload->>'summary', COALESCE(en.payload->>'goal', en.payload->>'text', ''))
 FROM exploration_nodes en
 JOIN tasks t ON t.exploration_id = en.exploration_id
-WHERE t.id = $1 AND en.kind='intent' ORDER BY en.id LIMIT 30`, taskID)
+WHERE t.id = $1 AND en.kind='intent' AND COALESCE(en.state, '') NOT IN ('stopped', 'cancelled') ORDER BY en.id LIMIT 30`, taskID)
 	if err == nil {
 		for irows.Next() {
 			var body sql.NullString
@@ -262,11 +276,15 @@ WHERE t.id = $1 AND en.kind='intent' ORDER BY en.id LIMIT 30`, taskID)
 	s.dictExtractTexts(taskID, host, texts)
 
 	// ---- UPSERT + chunk index ----
+	retryExpr := "0"
+	if status == "failed" {
+		retryExpr = "COALESCE(kb_summaries.retry_count, 0) + 1"
+	}
 	_, _ = db.Exec(`INSERT INTO kb_summaries (task_id, title, task_status, status, source, model,
-		vuln_count, fact_count, summary_md, error, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
+		vuln_count, fact_count, summary_md, error, retry_count, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, CASE WHEN $4 = 'failed' THEN 1 ELSE 0 END, now())
 ON CONFLICT (task_id) DO UPDATE SET title=$2, task_status=$3, status=$4, source=$5, model=$6,
-	vuln_count=$7, fact_count=$8, summary_md=$9, error=$10, updated_at=now()`,
+	vuln_count=$7, fact_count=$8, summary_md=$9, error=$10, retry_count=`+retryExpr+`, updated_at=now()`,
 		taskID, title, t.Status, status, source, model, len(finds), len(facts), summaryMD, errMsg)
 	s.indexKBSummary(taskID, summaryMD)
 	log.Printf("[kb] task %d distillation complete status=%s vulns=%d facts=%d source=%s", taskID, status, len(finds), len(facts), source)
@@ -295,9 +313,9 @@ func (s *Server) kbCallLLM(title, dataStr string) (string, string, error) {
 }
 
 func (s *Server) setKBSummaryFailed(taskID int64, reason string) {
-	_, _ = s.m.PG().Exec(`INSERT INTO kb_summaries (task_id, status, error, updated_at)
-		VALUES ($1,'failed',$2, now())
-		ON CONFLICT (task_id) DO UPDATE SET status='failed', error=$2, updated_at=now()`,
+	_, _ = s.m.PG().Exec(`INSERT INTO kb_summaries (task_id, status, error, retry_count, updated_at)
+		VALUES ($1,'failed',$2, 1, now())
+		ON CONFLICT (task_id) DO UPDATE SET status='failed', error=$2, retry_count=COALESCE(kb_summaries.retry_count, 0)+1, updated_at=now()`,
 		taskID, truncateStr(reason, 4000))
 }
 

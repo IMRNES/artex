@@ -33,6 +33,8 @@ type governedFetch struct {
 	actool.CoreTool
 }
 
+func (governedFetch) IsConcurrencySafe(json.RawMessage) bool { return true }
+
 func (f governedFetch) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	var in struct {
 		URL string `json:"url"`

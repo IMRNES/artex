@@ -20,7 +20,7 @@ import (
 )
 
 func (t *ToolSet) screenshotTool() actool.CoreTool {
-	return writeTool("web_screenshot",
+	return concurrentWriteTool("web_screenshot",
 		"Capture a screenshot of a target web page (headless Chromium; supports the http/https/file protocols). The PNG lands in the working directory under evidence/screenshots/ and its path is returned — cite that path with kind=screenshot in report_finding's evidence list to attach the screenshot to the vulnerability report.",
 		obj(map[string]any{
 			"url":       str("target URL (http://… / https://… / file://…)"),

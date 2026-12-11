@@ -46,6 +46,7 @@ const (
 func (s *Server) chatBridgeHandlers(kind string) chatBridgeHandlerSet {
 	cmds := append(defaultChatBridgeCommands(kind),
 		chatbridge.Command{Name: "tasks", Summary: "list recent tasks", Run: s.bridgeTasks},
+		chatbridge.Command{Name: "new", Usage: "<target> [| <goal>]", Summary: "create and select a new pentest task", Run: s.bridgeNewTask},
 		chatbridge.Command{Name: "task", Usage: "[id]", Summary: "select the task this chat works on, or show it", Run: s.bridgeTask},
 		chatbridge.Command{Name: "pause", Usage: "[id]", Summary: "pause the task", Run: s.bridgePause},
 		chatbridge.Command{Name: "resume", Usage: "[id]", Summary: "resume the task", Run: s.bridgeResume},
@@ -111,6 +112,37 @@ func (s *Server) bridgeTasks(ctx context.Context, req chatbridge.Request) string
 	}
 	b.WriteString("\n\nSend /task <id> to work on one.")
 	return b.String()
+}
+
+func (s *Server) bridgeNewTask(ctx context.Context, req chatbridge.Request) string {
+	raw := strings.TrimSpace(req.Args)
+	if raw == "" {
+		return "Usage: /new <target> [| <goal>]"
+	}
+	target, goal, hasGoal := strings.Cut(raw, "|")
+	target = strings.TrimSpace(target)
+	goal = strings.TrimSpace(goal)
+	if target == "" {
+		return "Usage: /new <target> [| <goal>]"
+	}
+	if !hasGoal || goal == "" {
+		goal = "Assess " + target + " for security vulnerabilities and report confirmed findings."
+	}
+	if err := s.checkSandboxReady(ctx); err != nil {
+		return "Cannot create task: " + err.Error()
+	}
+	if err := goalGateCheck(goal); err != nil {
+		return "Cannot create task: " + err.Error()
+	}
+	t, err := s.m.CreateTaskWithOptions(target, goal, db.TaskCreateOptions{})
+	if err != nil {
+		return "Failed to create task: " + err.Error()
+	}
+	s.launchTask(t, target+" "+goal, false)
+	if tid, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil && tid > 0 {
+		_ = s.m.PG().SetChatBridgeTask(ctx, req.Kind, req.ChatID, req.ChatType, tid)
+	}
+	return fmt.Sprintf("Created and selected task #%s.", t.ID)
 }
 
 func (s *Server) bridgeTask(ctx context.Context, req chatbridge.Request) string {

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -44,9 +45,15 @@ type BatchTarget struct {
 func (s *Server) batchCreate(w http.ResponseWriter, r *http.Request) {
 	s.ensureBatchTables()
 	var b struct {
-		Name         string   `json:"name"`
-		Targets      []string `json:"targets"`
-		GoalTemplate string   `json:"goal_template"`
+		Name            string   `json:"name"`
+		Targets         []string `json:"targets"`
+		GoalTemplate    string   `json:"goal_template"`
+		CompanyIDs      []int64  `json:"company_ids,omitempty"`
+		CategoryID      *int64   `json:"category_id,omitempty"`
+		Preset          string   `json:"preset,omitempty"`
+		TargetGate      *bool    `json:"target_gate,omitempty"`
+		TimeoutSeconds  int      `json:"timeout_seconds,omitempty"`
+		SkipFingerprint bool     `json:"skip_fingerprint,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
@@ -60,6 +67,15 @@ func (s *Server) batchCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "at most 100 targets per batch")
 		return
 	}
+	if err := s.checkSandboxReady(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	companyIDs, err := db.NormalizeTaskCompanyIDs(b.CompanyIDs)
+	if err != nil {
+		writeErr(w, 400, fmt.Sprintf("invalid linked companies: at most %d valid companies may be selected", db.MaxTaskCompanyCount))
+		return
+	}
 	if b.Name == "" {
 		b.Name = fmt.Sprintf("Batch %s (%d targets)", time.Now().Format("01-02 15:04"), len(b.Targets))
 	}
@@ -69,13 +85,6 @@ Fingerprint: {FINGERPRINT}
 Prioritise checking for unauthenticated access / default credentials / known vulnerabilities. Submit findings with report_finding.`
 	}
 
-	// Concurrent fingerprinting
-	type fpResult struct {
-		idx int
-		fp  string
-	}
-	ch := make(chan fpResult, len(b.Targets))
-	sem := make(chan struct{}, 10)
 	targets := make([]BatchTarget, 0, len(b.Targets))
 	for _, u := range b.Targets {
 		u = strings.TrimSpace(u)
@@ -83,26 +92,46 @@ Prioritise checking for unauthenticated access / default credentials / known vul
 			targets = append(targets, BatchTarget{URL: u, Status: "pending"})
 		}
 	}
-	for i, t := range targets {
-		go func(i int, url string) {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			fp, err := s.doFingerprint(r.Context(), url)
-			tag := ""
-			if err == nil && fp != nil {
-				tag = fp.Fingerprint
-				// Store the fingerprint in all three places (same as /api/tools/fingerprint):
-				// assets + dict(fingerprint) dictionary + KB experience
-				_, _ = s.m.PG().Exec(`INSERT INTO assets (type, value, source, metadata)
-					VALUES ('service', $1, 'fingerprint', $2) ON CONFLICT DO NOTHING`, url, fp.Fingerprint)
-				s.fingerprintToDict(fp)
-			}
-			ch <- fpResult{idx: i, fp: tag}
-		}(i, t.URL)
+	if len(targets) == 0 {
+		writeErr(w, 400, "targets must not be empty")
+		return
 	}
-	for range targets {
-		res := <-ch
-		targets[res.idx].Fingerprint = res.fp
+	sampleGoal := strings.ReplaceAll(strings.ReplaceAll(b.GoalTemplate, "{URL}", targets[0].URL), "{FINGERPRINT}", "")
+	if err := goalGateCheck(sampleGoal); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+
+	// Only run panel-host fingerprinting when sandbox is not required and target_gate is not enabled.
+	runHostFingerprint := !b.SkipFingerprint && !agent.SandboxRequired() && (b.TargetGate == nil || !*b.TargetGate)
+	if runHostFingerprint {
+		type fpResult struct {
+			idx int
+			fp  string
+		}
+		ch := make(chan fpResult, len(targets))
+		sem := make(chan struct{}, 10)
+		for i, t := range targets {
+			go func(i int, url string) {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				fp, err := s.doFingerprint(r.Context(), url)
+				tag := ""
+				if err == nil && fp != nil {
+					tag = fp.Fingerprint
+					// Store the fingerprint in all three places (same as /api/tools/fingerprint):
+					// assets + dict(fingerprint) dictionary + KB experience
+					_, _ = s.m.PG().Exec(`INSERT INTO assets (type, value, source, metadata)
+						VALUES ('service', $1, 'fingerprint', $2) ON CONFLICT DO NOTHING`, url, fp.Fingerprint)
+					s.fingerprintToDict(fp)
+				}
+				ch <- fpResult{idx: i, fp: tag}
+			}(i, t.URL)
+		}
+		for range targets {
+			res := <-ch
+			targets[res.idx].Fingerprint = res.fp
+		}
 	}
 
 	// Create tasks: must go through Manager.CreateTaskWithOptions + launchTask (exactly like the task page),
@@ -115,10 +144,16 @@ Prioritise checking for unauthenticated access / default credentials / known vul
 		taskName := fmt.Sprintf("%s [%d/%d]", b.Name, i+1, len(targets))
 
 		t, err := s.m.CreateTaskWithOptions(targets[i].URL, goal, db.TaskCreateOptions{
-			Name: taskName,
+			Name:           taskName,
+			CompanyIDs:     companyIDs,
+			CategoryID:     b.CategoryID,
+			Preset:         b.Preset,
+			TargetGate:     b.TargetGate,
+			TimeoutSeconds: b.TimeoutSeconds,
 		})
 		if err != nil {
 			log.Printf("[batch] task creation failed %s: %v", targets[i].URL, err)
+			targets[i].Status = "failed"
 			continue
 		}
 		// seed + background goal decomposition + engine.Run, the same post-create flow as server.go createTask.
@@ -127,17 +162,21 @@ Prioritise checking for unauthenticated access / default credentials / known vul
 
 		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 		targets[i].TaskID = &taskID
-		targets[i].Status = "created"
+		targets[i].Status = "running"
 		created++
 	}
 
+	campaignStatus := "running"
+	if created == 0 {
+		campaignStatus = "failed"
+	}
 	// Store the campaign
 	targetsJSON, _ := json.Marshal(targets)
 	var campaignID int64
 	_ = s.m.PG().QueryRow(
 		`INSERT INTO batch_campaigns (name, goal_template, targets, status)
-		VALUES ($1, $2, $3, 'created') RETURNING id`,
-		b.Name, b.GoalTemplate, string(targetsJSON)).Scan(&campaignID)
+		VALUES ($1, $2, $3, $4) RETURNING id`,
+		b.Name, b.GoalTemplate, string(targetsJSON), campaignStatus).Scan(&campaignID)
 
 	s.c2AuditHashed("", "", "batch_create", fmt.Sprintf("campaign:%d targets:%d created:%d", campaignID, len(targets), created))
 

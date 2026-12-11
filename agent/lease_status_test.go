@@ -159,10 +159,13 @@ func TestLeaseStatusAndWaitForLeaseTableDriven(t *testing.T) {
 
 func TestLeaseToolsSeededForPlannerAndWorkerAndPolicies(t *testing.T) {
 	ts := NewToolSet(nil, "")
+	if !toolNameSet(ts.PlannerTools())["lease_status"] {
+		t.Fatalf("PlannerTools missing lease_status")
+	}
+	if toolNameSet(ts.PlannerTools())["wait_for_lease"] {
+		t.Fatalf("PlannerTools must not expose wait_for_lease")
+	}
 	for _, toolName := range []string{"lease_status", "wait_for_lease"} {
-		if !toolNameSet(ts.PlannerTools())[toolName] {
-			t.Fatalf("PlannerTools missing %s", toolName)
-		}
 		if !toolNameSet(ts.WorkerTools())[toolName] {
 			t.Fatalf("WorkerTools missing %s", toolName)
 		}
@@ -170,8 +173,9 @@ func TestLeaseToolsSeededForPlannerAndWorkerAndPolicies(t *testing.T) {
 		for _, sd := range BuiltinToolSeeds() {
 			if sd.Key == toolName {
 				found = true
-				if !slices.Contains(sd.Agents, "planner") || !slices.Contains(sd.Agents, "worker") {
-					t.Fatalf("expected %s seeded to planner+worker, got %v", toolName, sd.Agents)
+				wantPlanner := toolName == "lease_status"
+				if slices.Contains(sd.Agents, "planner") != wantPlanner || !slices.Contains(sd.Agents, "worker") {
+					t.Fatalf("unexpected seeding for %s: got %v (wantPlanner=%v, worker=true)", toolName, sd.Agents, wantPlanner)
 				}
 			}
 		}

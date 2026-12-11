@@ -42,6 +42,7 @@ type Guard struct {
 	targetOnly  bool                   // planner / main agent: built-in deny rules and target gate only, no user rules, no judge, no audit ring
 	gate        targetGate             // the target gate; nil without an interceptor
 	roe         *RoEPolicy             // optional structured RoE authorization scope
+	safety      *SafetyPolicy          // optional EngagementSafety enforcement policy
 }
 
 // SetRoEPolicy attaches or clears a structured RoEPolicy on this Guard.
@@ -49,6 +50,13 @@ func (g *Guard) SetRoEPolicy(p *RoEPolicy) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.roe = p
+}
+
+// SetSafetyPolicy attaches or clears a SafetyPolicy on this Guard.
+func (g *Guard) SetSafetyPolicy(p *SafetyPolicy) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.safety = p
 }
 
 // CheckRoE checks (host, port) against the attached RoEPolicy, if any.
@@ -117,10 +125,23 @@ func (g *Guard) checkRoEForEvent(ev hook.Event) (bool, string) {
 	return true, ""
 }
 
+func (g *Guard) checkSafetyForEvent(ev hook.Event, cmd string) (bool, string) {
+	g.mu.Lock()
+	p := g.safety
+	g.mu.Unlock()
+	if p == nil {
+		return true, ""
+	}
+	return p.Check(ev.ToolName, cmd, ev.Input)
+}
+
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
 	if ok, reason := g.checkRoEForEvent(ev); !ok {
+		return g.block(ev.ToolName, reason, cmd)
+	}
+	if ok, reason := g.checkSafetyForEvent(ev, cmd); !ok {
 		return g.block(ev.ToolName, reason, cmd)
 	}
 	res := g.applyIntercept(ctx, ev, cmd)

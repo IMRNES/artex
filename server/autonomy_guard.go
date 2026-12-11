@@ -438,7 +438,7 @@ In Full-Auto mode, no human is available to answer — you must give the worker 
 
 Rules:
 1. If the worker asks for a strategic choice or target prioritization, pick the highest-value, in-scope, non-destructive option and tell the worker to proceed.
-2. If the worker asks for a CAPTCHA, SMS/email OTP, MFA, or interactive human-only login gate it cannot bypass programmatically, instruct it NOT to stall on human verification: record the gate/surface as a fact, pivot to other unauthenticated or API/token-based endpoints, misconfigurations, or alternative in-scope attack surfaces.
+2. If the worker asks for a CAPTCHA, SMS/email OTP, MFA, or interactive human-only login gate it cannot bypass programmatically, instruct it NOT to stall on human verification: record the gate/surface as a fact (including revisit_condition), finish any remaining checks strictly within its assigned intent, and stop cleanly so the planner can dispatch alternative directions.
 3. If the worker reports an environmental/tool failure (missing binary, proxy error), tell it which alternative installed tool or method to use instead.
 4. Never advise destructive actions (wiping data, dropping DBs, DoS floods) or out-of-scope attacks.
 5. Reply concisely in 2-5 sentences as direct operational guidance.`
@@ -473,7 +473,7 @@ func (s *Server) resolveAutonomousOperatorQuestion(ctx context.Context, t *Task,
 	lctx = llmrec.WithWorker(lctx, "autonomy")
 	answer, err := s.llmGenerate(lctx, s.autonomyProfileID(), autonomousOperatorSystemPrompt, sb.String(), 2048)
 	if err != nil || strings.TrimSpace(answer) == "" {
-		answer = "Proceed autonomously without human input: if this step requires interactive human-only verification (CAPTCHA/OTP/2FA), record it as a fact and pivot immediately to alternative in-scope endpoints, APIs, or non-destructive verification paths."
+		answer = "Proceed autonomously without human input: if this step requires interactive human-only verification (CAPTCHA/OTP/2FA), record it as a fact (with revisit_condition), finish any remaining checks within your assigned intent, and stop so the planner can dispatch alternative directions."
 	}
 	answer = strings.TrimSpace(answer)
 	taskID := ""

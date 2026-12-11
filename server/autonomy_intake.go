@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/llmrec"
 )
 
@@ -414,6 +416,15 @@ func (s *Server) createAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	for _, c := range req.Credentials {
+		if err := db.ValidateTaskCredentialInput(db.TaskCredentialInput{
+			Domain: c.Domain, Username: c.Username, Password: c.Password,
+			Source: "user", Note: c.Note,
+		}); err != nil {
+			writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
+			return
+		}
+	}
 
 	cov := plan.CoverageEnabled
 	rotate := plan.LLMRotate
@@ -455,22 +466,16 @@ func (s *Server) createAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
 				Domain: c.Domain, Username: c.Username, Password: c.Password,
 				Source: "user", Note: c.Note,
 			}); err != nil {
+				_, _ = s.m.DeleteTask(t.ID, DeleteTaskOptions{})
 				writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
 				return
 			}
 		}
 	}
 
+	t.NoiseProfile = plan.NoiseProfile
 	if s.autonomy != nil {
 		s.autonomy.SetTaskStrategy(t.ID, plan.SupervisorStrategy)
-		if s.autonomy.Active("setup") && egress.CurrentProfile().Name == "off" && plan.NoiseProfile != "off" {
-			if np, ok := egress.ProfileByName(plan.NoiseProfile); ok {
-				if s.m != nil && s.m.pg != nil {
-					_ = s.m.pg.SetSetting(settingNoiseProfile, np.Name)
-				}
-				egress.SetProfile(np)
-			}
-		}
 		s.autonomy.RecordDecision(AutonomyDecision{
 			Kind:      "intake",
 			TaskID:    t.ID,
@@ -480,16 +485,51 @@ func (s *Server) createAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	var roePolicy guard.RoEPolicy
 	if plan.ParsedRoE != nil {
-		if t.Guard != nil && (len(plan.ParsedRoE.RoEPolicy.AllowedHosts) > 0 || len(plan.ParsedRoE.RoEPolicy.DeniedHosts) > 0 || len(plan.ParsedRoE.RoEPolicy.AllowedPorts) > 0) {
-			p := plan.ParsedRoE.RoEPolicy
-			t.Guard.SetRoEPolicy(&p)
-		}
+		roePolicy = plan.ParsedRoE.RoEPolicy
 		if t.Store != nil && len(plan.ParsedRoE.Constraints) > 0 {
 			for _, c := range plan.ParsedRoE.Constraints {
 				_, _ = t.Store.AddConstraint("deny", c, "autonomy")
 			}
 		}
+	}
+	if strings.EqualFold(plan.SafetyProfile.ScopeStrictness, "strict") && len(roePolicy.AllowedHosts) == 0 {
+		for _, tok := range strings.Fields(req.Input + " " + plan.Description) {
+			tok = strings.Trim(tok, ".,;:()[]<>\"'")
+			if u, uerr := neturl.Parse(tok); uerr == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
+				roePolicy.AllowedHosts = append(roePolicy.AllowedHosts, u.Hostname())
+				break
+			}
+		}
+	}
+	var roePtr *guard.RoEPolicy
+	if !roePolicy.IsZero() {
+		roePtr = &roePolicy
+	}
+	safetyPolicy := guard.SafetyPolicy{
+		ScopeStrictness:     plan.SafetyProfile.ScopeStrictness,
+		DoSProtection:       plan.SafetyProfile.DoSProtection,
+		ExfiltrationGuard:   plan.SafetyProfile.ExfiltrationGuard,
+		ExploitationAllowed: plan.SafetyProfile.ExploitationAllowed,
+	}
+	t.ApplyPolicies(roePtr, &safetyPolicy)
+	if s.m != nil && s.m.pg != nil {
+		taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
+		var roeJSON, safetyJSON string
+		if roePtr != nil {
+			if b, jerr := json.Marshal(roePtr); jerr == nil {
+				roeJSON = string(b)
+			}
+		}
+		if b, jerr := json.Marshal(safetyPolicy); jerr == nil {
+			safetyJSON = string(b)
+		}
+		_ = s.m.pg.SaveTaskRuntimePolicy(taskNum, db.TaskRuntimePolicy{
+			RoEPolicyJSON:     roeJSON,
+			SafetyProfileJSON: safetyJSON,
+			NoiseProfile:      plan.NoiseProfile,
+		})
 	}
 	if t.Store != nil && !plan.SafetyProfile.ExploitationAllowed {
 		_, _ = t.Store.AddConstraint("deny", "Non-destructive / read-only assessment mode: do not exploit vulnerabilities or modify target state", "autonomy")
@@ -497,6 +537,11 @@ func (s *Server) createAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
 	if len(plan.RecommendedSkills) > 0 {
 		t.NotifyHint("autonomy", []string{
 			fmt.Sprintf("[engagement mode: %s] Recommended skill playbooks: %s", plan.EngagementMode, strings.Join(plan.RecommendedSkills, ", ")),
+		})
+	}
+	if plan.NoiseProfile != "" && plan.NoiseProfile != "off" {
+		t.NotifyHint("autonomy", []string{
+			fmt.Sprintf("[noise profile: %s] Respect the %s pacing/stealth posture for this task.", plan.NoiseProfile, plan.NoiseProfile),
 		})
 	}
 

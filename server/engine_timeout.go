@@ -300,6 +300,9 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 	// activity record, and stores tasks.end_reason=budget with the status (read back by
 	// the coverage ledger's completeness; cleared when a revive starts a new run).
 	status := "timeout"
+	if !met && allExplicitGoalsMet(t.Store) {
+		met = true
+	}
 	if met {
 		status = "done"
 	}
@@ -395,6 +398,23 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool)
 		log.Printf("[deadline] task %s final judgment: goal met: %q", t.ID, reason)
 	}
 	return met
+}
+
+// allExplicitGoalsMet reports true when the task has at least one explicit goal
+// and none of them remain open. Goalless tasks (0 goals) return false.
+func allExplicitGoalsMet(store *db.ExplorationStore) bool {
+	if store == nil {
+		return false
+	}
+	goals, err := store.ListByKind(db.KindGoal, 500)
+	if err != nil || len(goals) == 0 {
+		return false
+	}
+	hasOpen, err := store.HasOpenGoal()
+	if err != nil {
+		return false
+	}
+	return !hasOpen
 }
 
 // refreshTaskDeadline re-seeds the cached deadline from the live handle after an

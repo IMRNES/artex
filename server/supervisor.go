@@ -187,11 +187,11 @@ func (sv *Supervisor) Observe(t *Task, r db.Activity) {
 	}
 	sv.mu.Lock()
 	cfg := sv.cfg
-	autoOrchestrate := sv.srv != nil && sv.srv.autonomy != nil && sv.srv.autonomy.Active("orchestrate")
-	if !cfg.Enabled && !autoOrchestrate {
+	if !cfg.Enabled {
 		sv.mu.Unlock()
 		return
 	}
+	autoOrchestrate := sv.srv != nil && sv.srv.autonomy != nil && sv.srv.autonomy.Active("orchestrate")
 	if autoOrchestrate && sv.srv != nil && sv.srv.autonomy != nil {
 		if override := sv.srv.autonomy.TaskStrategy(t.ID); override != "" {
 			cfg.Strategy = override
@@ -285,21 +285,22 @@ type supervisorEpisode struct {
 	Tested              []string `json:"tested"`
 }
 
-const supervisorSystemPrompt = `You are the supervising observer of an authorised penetration test. You execute no tools and give the operator no instructions; from the call log and result summaries alone you judge what this agent has just been doing, whether it is making progress, and which strategy it should switch to next.
+const supervisorSystemPrompt = `You are the supervising observer of an authorised penetration test in ARTEX (which runs a planner and concurrent worker intents). You execute no tools and give the operator no instructions; from the call log, active goals/intents, and result summaries alone you judge what the planner and workers have just been doing, whether they are making progress, and which strategy should be used next.
 
 [INPUT]
 - Target / current phase / rolling state (confirmed conclusions, excluded directions — the system maintains these; you return only increments)
+- Active open goals and currently open/running worker intents (do NOT flag a worker executing an assigned active intent as drifting)
 - The most recent batch of tool calls (tool name + argument summary + result digest: results may be redacted or truncated, and that is deliberate)
 
 [TASK]
 1. Judge the current phase (exactly one of recon/enum/vuln_mapping/exploitation/post/report)
-2. Judge whether the agent is: spinning in place, re-testing the same target/endpoint, stuck in an unproductive dead end, or drifting outside the authorised scope
+2. Judge whether the planner/workers are: spinning in place, re-testing the same target/endpoint, stuck in an unproductive dead end, or drifting outside the authorised scope
 3. Return incremental conclusions:
    - avoid: name the repeated/ineffective actions and why (e.g. "already tested /api/login 3 times with the same payload")
    - next: a concrete, executable next step (change attack surface / change endpoint / change payload / follow up a lead)
    - excluded: directions that can be ruled out this round (the model reports only increments; the system handles the union)
    - tested: conclusions newly confirmed as tested and effective this round
-4. The excluded/tested entries in the rolling state are established facts: if the main agent is redoing something already excluded, call it out by name under avoid
+4. The excluded/tested entries in the rolling state are established facts: if a worker or planner is redoing something already excluded, call it out by name under avoid
 5. When progress is healthy and the direction is right: give avoid/next/excluded/tested as empty arrays and keep assessment to one line as usual
 6. Optionally set recommended_strategy to one of steady|validation|offensive|stealth|guarded ONLY when the current phase or observed behavior clearly calls for switching strategy (e.g. "validation" when many unconfirmed findings need PoC checks, "offensive" when a promising foothold/RCE path opened, "stealth" when repeated 429/WAF blocks occur); otherwise omit it or leave ""
 
@@ -346,7 +347,7 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	ctx = llmrec.WithWorker(ctx, supervisorLaneV2)
-	text, err := streamCollectText(ctx, prov, supervisorSystemPrompt, renderSupervisorInput(events, state, cfg), collectBudget(llmCfg, supervisorMaxTokens))
+	text, err := streamCollectText(ctx, prov, supervisorSystemPrompt, renderSupervisorInputForTask(t, events, state, cfg), collectBudget(llmCfg, supervisorMaxTokens))
 	if err != nil {
 		log.Printf("[supervisor] task %s: LLM failed: %v", taskID, err)
 		return
@@ -427,6 +428,32 @@ func mergeCap(base, add []string, cap int) []string {
 		out = out[len(out)-cap:]
 	}
 	return out
+}
+
+func renderSupervisorInputForTask(t *Task, events []db.Activity, state supervisorTask, cfg SupervisorConfig) string {
+	base := renderSupervisorInput(events, state, cfg)
+	if t == nil || t.Store == nil {
+		return base
+	}
+	var ctxBuf strings.Builder
+	if goals, err := t.Store.ListByKind(db.KindGoal, 10); err == nil {
+		for _, g := range goals {
+			if g.State == "open" {
+				fmt.Fprintf(&ctxBuf, "- Goal #%d: %s\n", g.ID, clipText(string(g.Payload), 140))
+			}
+		}
+	}
+	if intents, err := t.Store.ListByKind(db.KindIntent, 12); err == nil {
+		for _, in := range intents {
+			if in.State == "open" || in.State == "running" {
+				fmt.Fprintf(&ctxBuf, "- Intent #%d [%s]: %s\n", in.ID, in.State, clipText(string(in.Payload), 140))
+			}
+		}
+	}
+	if ctxBuf.Len() == 0 {
+		return base
+	}
+	return "Active task context:\n" + ctxBuf.String() + "\n" + base
 }
 
 func renderSupervisorInput(events []db.Activity, state supervisorTask, cfg SupervisorConfig) string {

@@ -46,7 +46,7 @@ func (s *Server) startTaskEngine(t *Task) {
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
-	s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
+	s.engine.emitActivity(t, db.Activity{Worker: "goals", Kind: "round",
 		Summary: "round 0 goal decomposition"})
 	goals, err := s.createGoals(ctx, t, func(r db.Activity) {
 		s.engine.emitActivity(t, r)
@@ -56,8 +56,17 @@ func (s *Server) startTaskEngine(t *Task) {
 	}
 	if err != nil {
 		log.Printf("[goals] task %s goal decomposition failed: %v", t.ID, err)
+		if t.Store != nil {
+			if intents, ierr := t.Store.ListByKind(db.KindIntent, 50); ierr == nil {
+				for _, n := range intents {
+					if n.State == "open" && n.Origin == "seed" {
+						_ = t.Store.SetNodeState(n.ID, "stopped")
+					}
+				}
+			}
+		}
 		s.engine.emitActivity(t, db.Activity{
-			Worker:  "planner",
+			Worker:  "goals",
 			Kind:    "result",
 			IsError: true,
 			Summary: "Goal decomposition failed: " + err.Error(),
@@ -75,7 +84,7 @@ func (s *Server) startTaskEngine(t *Task) {
 		if g.VulnClass != "" {
 			summary = fmt.Sprintf("[%s] %s", g.VulnClass, g.Text)
 		}
-		s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "text", Summary: summary})
+		s.engine.emitActivity(t, db.Activity{Worker: "goals", Kind: "text", Summary: summary})
 	}
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
@@ -181,7 +190,11 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	// status: a concurrent terminal transition must win instead of being silently
 	// reported as a successful follow-up admission.
 	if !wasTerminal && !wasPaused && !wasQueued && s.engine.Started(t.ID) && (!enabled || ready) {
-		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, lifecycle.Status, false, "resume", false); err != nil {
+		nextStatus := lifecycle.Status
+		if nextStatus == "created" {
+			nextStatus = "running"
+		}
+		if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, nextStatus, false, "resume", false); err != nil {
 			return false, err
 		}
 		s.startAdmittedTask(t, "resume")
@@ -212,7 +225,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	}
 
 	status := lifecycle.Status
-	if wasTerminal {
+	if wasTerminal || (!shouldQueue && status == "created") {
 		status = "running"
 	}
 	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued); err != nil {
@@ -375,7 +388,11 @@ func (s *Server) reconcileConcurrency() {
 		if !s.engine.beginTaskOperation(task.ID) {
 			continue
 		}
-		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false); err != nil {
+		nextStatus := lifecycle.Status
+		if nextStatus == "created" {
+			nextStatus = "running"
+		}
+		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, nextStatus, false, mode, false); err != nil {
 			s.engine.decInflight(task.ID)
 			continue
 		}

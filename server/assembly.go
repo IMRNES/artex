@@ -52,7 +52,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		serverTools := map[string][]string{} // server name → its tool names
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
-		if agentKey != "auto" {
+		if agentKey != "auto" && agentKey != "reporter" {
 			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
 				nameSet := make(map[string]bool, len(names))
 				for _, n := range names {
@@ -100,7 +100,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				}
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
-				dial, shared := m, false
+				dial, shared, camoufoxShared := m, false, false
 				if agent.SandboxRequired() && (m.Transport == "" || m.Transport == "stdio") {
 					log.Printf("[sandbox] skipping local stdio MCP %q on panel (ARTEX_SANDBOX=required: panel never runs local agent subprocesses)", m.Name)
 					continue
@@ -116,6 +116,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 						browserRevokes = append(browserRevokes, revoke)
 					}
 					usedSharedBrowser = usedSharedBrowser || shared
+				} else if browser != nil && isCamoufoxBrowserMCP(m) {
+					browser.AttachCamoufoxMCP(ctx, m)
+					shared = true
+					camoufoxShared = true
+					usedSharedBrowser = true
 				}
 				cl, err := connectMCP(ctx, dial, priv)
 				if err != nil {
@@ -139,7 +144,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					tool := t
 					if shared {
 						desc += sharedBrowserToolNote
-						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
+						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel, camoufox: camoufoxShared}
 					} else if agent.SandboxRequired() && isBrowserMCP(m) {
 						// A browser MCP that is not the shared Playwright row (the
 						// gomoufox HTTP sidecar) still navigates the target, so it
@@ -148,8 +153,19 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 						tool = &scopedBrowserTool{CoreTool: t}
 					}
 					extra = append(extra, agent.DecorateTool(tool, desc, nil))
-					allNames = append(allNames, t.Name())
 					serverTools[m.Name] = append(serverTools[m.Name], t.Name())
+					if shared && isBrowserMCP(m) {
+						if isFastDirectBrowserTool(t.Name()) {
+							// Core browser tools are exposed directly on Turn 1 (not deferred),
+							// so agents can call browser_navigate/snapshot/click immediately.
+							continue
+						}
+						allNames = append(allNames, t.Name())
+						globalNames = append(globalNames, t.Name())
+						globalSet[t.Name()] = true
+						continue
+					}
+					allNames = append(allNames, t.Name())
 					if directVisible && !skillGated {
 						// directly visible and not gated → available from session start
 						globalNames = append(globalNames, t.Name())
@@ -282,6 +298,10 @@ func seedPrompts(pg *db.DB) {
 // flag and, if kept, wrapped so the model sees the DB-overridden description/schema
 // and default params get injected. MCP/skill/host tools have no row and pass through.
 func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
+	wireToolsWithContext(pg, domainReg, nil, nil)
+}
+
+func wireToolsWithContext(pg *db.DB, domainReg map[string]actool.CoreTool, as *db.AssetStore, recorder agent.FindingRecorder) {
 	agent.SetFindingTrafficBindingEnabled(func() bool { return pg.GetBool(settingAgentTrafficBinding, false) })
 	agent.SetTrafficCaptureEnabled(func() bool { return pg.GetBool(settingTrafficCapture, false) })
 	// Seed the built-in domain tools (first-insert only; DO NOTHING preserves edits).
@@ -350,7 +370,32 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		// and therefore never includes ToolSet-backed domain tools. Per-task instances
 		// in the base always win: inList is built from the original incoming list so a
 		// worker's own upsert_asset is never shadowed by the server-level registry copy.
-		if len(domainReg) > 0 {
+		activeReg := domainReg
+		if agentKey == "pentest" && pg != nil {
+			if convID := intercept.ConvIDFromContext(ctx); convID > 0 {
+				if taskID, expID, cerr := pg.EnsureConversationTask(convID); cerr == nil && taskID > 0 && expID > 0 {
+					cloned := make(map[string]actool.CoreTool, len(domainReg)+16)
+					for k, v := range domainReg {
+						cloned[k] = v
+					}
+					pentestTS := agent.NewToolSet(pg.Exploration(expID), "pentest")
+					pentestTS.SetTaskID(taskID)
+					if as != nil {
+						pentestTS.SetAssetStore(as, as.Companies())
+					}
+					if recorder != nil {
+						pentestTS.SetFindingRecorder(recorder)
+					}
+					for _, dt := range pentestTS.AllDomainTools() {
+						cloned[dt.Name()] = dt
+					}
+					activeReg = cloned
+				} else if cerr != nil {
+					log.Printf("[pentest] ensure conversation#%d backing task failed: %v", convID, cerr)
+				}
+			}
+		}
+		if len(activeReg) > 0 {
 			inList := make(map[string]bool, len(tools))
 			for _, t := range tools {
 				inList[t.Name()] = true
@@ -359,7 +404,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 				if row.Kind == "shell" || !row.Enabled || !contains(row.Agents, agentKey) || inList[row.Key] {
 					continue
 				}
-				inst, ok := domainReg[row.Key]
+				inst, ok := activeReg[row.Key]
 				if !ok {
 					continue // not a domain tool; custom/host tools are injected via hostTools()
 				}
@@ -388,7 +433,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		// web_search), NOT by tools-table binding. Orchestration-only agents (auto,
 		// mainagent) have no shell execution tools and never receive shell_* even if
 		// an older DB had interactive_shell=true. See docs/interactive-shell-design.md §14.2.
-		if agentKey != "auto" && agentKey != "mainagent" && !actool.InteractiveShellDisabled() && !agent.SandboxRequired() {
+		if agentKey != "auto" && agentKey != "mainagent" && agentKey != "reporter" && !actool.InteractiveShellDisabled() && !agent.SandboxRequired() {
 			if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil && a.InteractiveShell {
 				out = append(out, actool.ShellSessionTools()...)
 				for i, t := range out {
@@ -405,6 +450,32 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 
 func contains(ss []string, v string) bool {
 	return slices.Contains(ss, v)
+}
+
+var fastDirectBrowserTools = map[string]bool{
+	"browser_navigate":         true,
+	"browser_snapshot":         true,
+	"browser_click":            true,
+	"browser_type":             true,
+	"browser_get_content":      true,
+	"browser_screenshot":       true,
+	"browser_take_screenshot":  true,
+	"browser_network_requests": true,
+	"browser_fetch":            true,
+	"browser_evaluate":         true,
+	"browser_press_key":        true,
+	"browser_scroll":           true,
+	"browser_form_batch":       true,
+	"browser_wait_for":         true,
+	"browser_console_messages": true,
+}
+
+func isFastDirectBrowserTool(fullToolName string) bool {
+	bare := strings.ToLower(strings.TrimSpace(fullToolName))
+	if idx := strings.LastIndex(bare, "__"); idx >= 0 {
+		bare = bare[idx+2:]
+	}
+	return fastDirectBrowserTools[bare]
 }
 
 // buildDomainReg builds a name→CoreTool registry from a server-level ToolSet

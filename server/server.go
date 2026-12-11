@@ -70,6 +70,7 @@ type Server struct {
 	// (sharedbrowser.go); nil when turned off (-shared-browser=false).
 	browser                  *sharedBrowser
 	sharedBrowserOn          bool
+	sharedBrowserAutoStart   bool
 	sharedBrowserLockTimeout time.Duration
 
 	setupMu    sync.Mutex
@@ -237,6 +238,7 @@ type triggeredRun struct {
 	// targetGate: the source task had the target gate on when the event fired; a
 	// merged run is gated if any of its fires is. Never carries pins.
 	targetGate bool
+	depth      int
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string, opts ...Option) *Server {
@@ -250,7 +252,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
-		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now),
+		sharedBrowserOn: true}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
@@ -353,13 +356,16 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				Priv:                s.execPriv,
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
 			})
+			if s.sharedBrowserAutoStart {
+				go s.autoStartSharedBrowser()
+			}
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
-		wireTools(m.pg, domainReg)   // built-in tools table: filter per agent + override description/schema + inject defaults
-		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
-		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
-		s.seedOrchestrationTools()   // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		wireToolsWithContext(m.pg, domainReg, m.assets, s.evidenceStore()) // built-in tools table: filter per agent + override description/schema + inject defaults
+		seedPrompts(m.pg)                                                  // seed built-in agent default prompt bodies into agent_prompts (only when empty)
+		warnBrokenSkills(s.skillDir)                                       // surface skills whose frontmatter silently failed to parse
+		s.seedOrchestrationTools()                                         // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}
@@ -574,6 +580,16 @@ func (s *Server) Wait(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// StopSharedBrowser closes the shared browser if one is running, so the process
+// does not leave a Chromium child writing into the profile directory after the
+// server has shut down.
+func (s *Server) StopSharedBrowser() {
+	if s == nil || s.browser == nil {
+		return
+	}
+	s.browser.Stop()
 }
 
 // agentMaxTurns returns the configured max_turns for an agent key (0 = unlimited,

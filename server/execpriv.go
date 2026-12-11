@@ -123,6 +123,14 @@ func WithSharedBrowser(on bool) Option {
 	return func(s *Server) { s.sharedBrowserOn = on }
 }
 
+// WithSharedBrowserAutoStart makes New launch the shared browser in the
+// background. Only the real boot path passes this: a constructor that spawns a
+// browser makes every test that calls New launch Chromium, and the child keeps
+// writing into the test's profile directory while t.TempDir cleanup removes it.
+func WithSharedBrowserAutoStart(on bool) Option {
+	return func(s *Server) { s.sharedBrowserAutoStart = on }
+}
+
 // WithSharedBrowserLockTimeout configures how long an idle operator take-over
 // lock or ask_operator hold keeps the shared browser before expiring.
 func WithSharedBrowserLockTimeout(d time.Duration) Option {

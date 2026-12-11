@@ -93,6 +93,12 @@ func isOrchestrationChatAgent(agentKey string) bool {
 	return agentKey == "auto"
 }
 
+// isNoExecChatAgent reports whether a chat agent key must not receive general
+// execution tools (Bash, file tools, WebFetch, Skill/MCP, ShellSessionTools).
+func isNoExecChatAgent(agentKey string) bool {
+	return isOrchestrationChatAgent(agentKey) || agentKey == "reporter"
+}
+
 // chatSystem renders the DB-managed prompt body for agentKey. Custom agents have
 // no per-key in-code default, so DefaultAssistantPrompt is the render fallback.
 // Every chat agent, built-in or custom, can read target-derived content (via
@@ -105,7 +111,7 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 	if agentKey == "pentest" {
 		body += findingGateTail
 	}
-	if isOrchestrationChatAgent(agentKey) {
+	if isNoExecChatAgent(agentKey) {
 		return body
 	}
 	return body + chatWorkDirSpec(workDir) + noiseProfileBlock()
@@ -115,7 +121,7 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 // AugmentTools runs. Orchestration agents (auto) get no SDK DefaultTools so they
 // dispatch via platform/task tools instead of executing commands themselves.
 func chatBaseTools(agentKey, workDir string) []actool.CoreTool {
-	if isOrchestrationChatAgent(agentKey) {
+	if isNoExecChatAgent(agentKey) {
 		return nil
 	}
 	return defaultTools(workDir) // file tools confined to sessionWorkDir (filetools.go)
@@ -125,7 +131,7 @@ func chatBaseTools(agentKey, workDir string) []actool.CoreTool {
 func assembleChatTools(ctx context.Context, agentKey, workDir, proxyAddr, proxyCACert string) ([]actool.CoreTool, DeferredInfo, func()) {
 	base := chatBaseTools(agentKey, workDir)
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
-	if !isOrchestrationChatAgent(agentKey) {
+	if !isNoExecChatAgent(agentKey) {
 		tools = withWebFetch(ctx, tools, proxyAddr, proxyCACert) // WebFetch: routed through the recording proxy for tracing; loads the proxy CA to verify MITM-resigned HTTPS certificates; every redirect hop is gated
 	}
 	return tools, def, cleanup
@@ -216,7 +222,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	defer cleanup()
 
 	var bashEnv []string
-	if !isOrchestrationChatAgent(agentKey) {
+	if !isNoExecChatAgent(agentKey) {
 		bashEnv = proxyEnv(c.proxyAddr, c.proxyCACert) // Bash subcommands go through the proxy + trust the CA by default
 	}
 
@@ -269,6 +275,8 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		opts.Hooks = c.guard.Hooks()
 	}
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
+	opts.MaxConcurrency = toolMaxConcurrency()
+	opts.Tools = withMultiToolCall(opts.Tools, opts.Hooks)
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.
 	opts.SessionID = sessionID

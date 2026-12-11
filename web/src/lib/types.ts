@@ -2473,6 +2473,7 @@ export interface SharedBrowserTab {
 export interface SharedBrowserStatus {
   enabled: boolean;
   running: boolean;
+  backend?: string;
   error?: string;
   tabs: SharedBrowserTab[];
   viewed: string;
@@ -2570,6 +2571,14 @@ export interface SystemRuntimeStatus {
     camoufox_synced: boolean;
   };
   vpn_watchdog: VpnWatchdogStatus;
+  shared_browser?: {
+    enabled: boolean;
+    running: boolean;
+    backend?: string;
+    operator: boolean;
+    agent: string;
+    tabs: number;
+  };
   supervisor?: {
     enabled: boolean;
     strategy: string;

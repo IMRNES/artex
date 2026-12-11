@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/server/perm"
 )
 
@@ -38,7 +39,51 @@ func (s *Server) browserStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, s.browser.Status())
 }
 
-// browserStart starts the browser with the proxy the browser MCP row carries, so
+// autoStartSharedBrowser starts the shared browser in the background on server boot
+// so the dashboard and /function/browser always have a live browser ready.
+func (s *Server) autoStartSharedBrowser() {
+	if s.browser == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		if s.ctx.Err() != nil {
+			return
+		}
+		if s.browser.Running() {
+			return
+		}
+		var camoufoxRow *db.MCPServer
+		proxy, caCertPath := "", ""
+		if servers, err := s.m.pg.ListMCP(); err == nil {
+			for _, m := range servers {
+				if m.Enabled && isCamoufoxBrowserMCP(m) {
+					camoufoxRow = m
+					break
+				}
+				if isSharedBrowserMCP(m) {
+					proxy, caCertPath = browserMCPProxy(jsonStrSlice(m.Args), jsonStrMap(m.Env))
+				}
+			}
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+		var err error
+		if camoufoxRow != nil {
+			err = s.browser.EnsureCamoufox(ctx, camoufoxRow)
+		} else {
+			err = s.browser.Ensure(ctx, "operator", proxy, caCertPath, "")
+		}
+		cancel()
+		if err == nil {
+			return
+		}
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
 // the operator can sign in before any task runs. Optional JSON body {task_id,
 // session_id} selects an isolated profile; empty body uses the "operator" scope.
 func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
@@ -62,18 +107,28 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	proxy, caCertPath := "", ""
+	var camoufoxRow *db.MCPServer
 	if s.m != nil && s.m.pg != nil {
 		if servers, err := s.m.pg.ListMCP(); err == nil {
 			for _, m := range servers {
+				if m.Enabled && isCamoufoxBrowserMCP(m) {
+					camoufoxRow = m
+					break
+				}
 				if isSharedBrowserMCP(m) {
 					proxy, caCertPath = browserMCPProxy(jsonStrSlice(m.Args), jsonStrMap(m.Env))
-					break
 				}
 			}
 		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
+	if camoufoxRow != nil {
+		if err := s.browser.EnsureCamoufox(ctx, camoufoxRow); err == nil {
+			writeJSON(w, 200, s.browser.Status())
+			return
+		}
+	}
 	if err := s.browser.Ensure(ctx, scope, proxy, caCertPath, ""); err != nil {
 		writeErr(w, 500, "start the shared browser: "+err.Error())
 		return

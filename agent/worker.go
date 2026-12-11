@@ -106,6 +106,14 @@ type Worker struct {
 	// memoryScope resolves the tag scope (companies, host) this task's memory
 	// documents carry. nil = no scope, so nothing is written to the bank.
 	memoryScope func() ([]int64, string)
+	// mentorFn, when set (task MentorEnabled=true), wraps execution/discovery tool
+	// results with a mentor analysis; nil = off.
+	mentorFn func(ctx context.Context, toolName, output string) (string, error)
+}
+
+// SetMentorFunc wires an optional mentor analysis callback for tool results.
+func (w *Worker) SetMentorFunc(fn func(ctx context.Context, toolName, output string) (string, error)) {
+	w.mentorFn = fn
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -310,7 +318,9 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 
 **Coordinate via task_brief (not trace reading)**: use the task_brief section in your prompt (or call task_brief / lease_status) to see active goals, open/running intents, host leases, hypotheses, capabilities, and the latest facts/findings; reserve get_worker_trace / search_all_worker_traces strictly for debugging raw execution details.
 
-**Browser-first web exploration (gomoufox-browser)**: for web/HTTP targets, load the gomoufox-browser skill (Skill) and explore through Camoufox (mcp__browser__*: session_create -> browser_navigate -> browser_snapshot / browser_get_content / browser_network_requests / browser_fetch) as your default rather than raw curl. Camoufox executes real JS, discovers XHR/fetch API calls, preserves cookies/CSRF/session state, and passes browser/TLS checks. Reserve curl / Bash HTTP tools for stateless API replay, bulk fuzzing, or endpoints without browser/WAF/JS security layers once you already know the exact request shape.
+**Browser-first web exploration**: for web/HTTP targets, the shared Camoufox browser tools (mcp__browser__browser_navigate, browser_snapshot, browser_get_content, browser_click, browser_type, browser_network_requests, browser_fetch) are **ready to call directly from Turn 1** (no Skill load, browser_capabilities, or session_create needed — just call browser_navigate with the URL). Camoufox executes real JS, discovers XHR/fetch API calls, preserves cookies/CSRF/session state, and passes browser/TLS checks. Reserve curl / Bash HTTP tools for stateless API replay, bulk fuzzing, or endpoints without browser/WAF/JS security layers once you already know the exact request shape.
+
+**Multi-tool calling**: when running multiple independent recon checks, reads, HTTP probes, or file inspections, emit multiple tool calls in the same turn or batch them via multi_tool_call so they execute in parallel; keep dependent steps sequential.
 
 **Route discovery completeness**: use the curated wordlist at /app/skills/api-recon/wordlists/api.txt (or skills/api-recon/wordlists/api.txt); before reporting a route space exhausted, pass record_coverage with discovery_artifact covering (a) wordlist_run, (b) nested_paths, (c) parameters_tested, (d) method_matrix, and (e) static_docs_js_reviewed.
 
@@ -479,6 +489,14 @@ func workerSystemParts(proxyAddr, caCert, dataDir, runDir, preset string) (stati
 	return staticPart, dynamicHead
 }
 
+func workerSystemPartsAudit(dataDir, runDir, preset string) (staticPart, dynamicHead string) {
+	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{DataDir: dataDir, Now: nowStr()})
+	body = PresetPromptBlock(preset) + body
+	staticPart = body + untrustedContentTail(body) + findingGateTail
+	dynamicHead = workerArtifactSpec(runDir) + PresetIdentityReminder(preset)
+	return staticPart, dynamicHead
+}
+
 func workerSystem(proxyAddr, caCert, dataDir, runDir, preset string) string {
 	staticPart, dynamicHead := workerSystemParts(proxyAddr, caCert, dataDir, runDir, preset)
 	return staticPart + dynamicHead
@@ -560,7 +578,7 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	}
 	return env.intro() + "\n\n[Global exploration overview (read-only, helps you place your assigned intent in the bigger picture)]:\n" +
 		"Below is the task's current exploration overview. Two purposes: first, know what others have already found — don't repeat; second, let you relate this intent to the global picture while exploring it.\n" +
-		"**Digressing is good**: while exploring this intent, think deep and associate freely. The only boundary is — don't actually go execute other intents (that's other workers' business, scheduled by the planner). But whenever you associate a valuable clue (cross-asset linkage, the suspected entry of another exploit chain, a global-level suspicious point), **be sure to write it into a fact for the planner** — this is an important output of yours, not optional. Better to report one more for the planner to judge than to swallow it yourself." +
+		"**Stay strictly inside your assigned intent**: if you notice a cross-asset lead or adjacent exploit surface outside this intent, record it in `record_fact` for the planner rather than pursuing it yourself." +
 		sections
 }
 
@@ -624,12 +642,18 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
+	isAudit := taskIsAudit(taskID)
 	base := append(tsx.DropCoverageTools(tsx.WorkerTools()), w.extraTools...)
-	// The worker deliberately gets no MultiEdit/Glob/Grep: precise file edits use Edit,
-	// searching goes through Bash(grep/find) — narrowing the tool surface and reducing
-	// low-value calls. The rest of the SDK default tools (Read/Write/Edit/LS/Bash/Sleep)
-	// are kept as usual.
-	base = append(base, defaultToolsExcept(w.workDir, "MultiEdit", "Glob", "Grep")...)
+	if isAudit {
+		// Static source-audit mode needs LS/Glob/Grep/Read/Write/Edit/MultiEdit on ../source.
+		base = append(base, defaultTools(w.workDir)...)
+	} else {
+		// The worker deliberately gets no MultiEdit/Glob/Grep: precise file edits use Edit,
+		// searching goes through Bash(grep/find) — narrowing the tool surface and reducing
+		// low-value calls. The rest of the SDK default tools (Read/Write/Edit/LS/Bash/Sleep)
+		// are kept as usual.
+		base = append(base, defaultToolsExcept(w.workDir, "MultiEdit", "Glob", "Grep")...)
+	}
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
 	// The guard reads this for the cleanup-task downgrade path; the judge reads
 	// it to attach the task's authorization scope to its review input.
@@ -647,6 +671,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	})
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
+	if isAudit {
+		tools = FilterAuditTools(tools)
+	}
 
 	// The intent is the worker's [sole duty, an invariant across the whole run] → it
 	// goes into the system prompt together with the launch instruction and the raw
@@ -667,16 +694,32 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	workerEnv := newDataEnvelope()
-	overview := renderWorkerGraphOverview(tsx.graphOverviewDataFor(ctx, false), workerEnv)
+	overviewData := tsx.graphOverviewDataFor(ctx, false)
+	brief := renderWorkerTaskBrief(tsx.taskBriefData(ctx), workerEnv)
+	if brief != "" && overviewData != nil {
+		// task_brief already carries goals, open/running intents, recent_facts, and findings;
+		// prune them from overviewData to avoid duplicating context on Turn 1.
+		for _, k := range []string{"goals", "open", "running", "recent_facts", "findings"} {
+			delete(overviewData, k)
+		}
+	}
+	overview := renderWorkerGraphOverview(overviewData, workerEnv)
 	overview += workerEnv.wrap("intent_references", tsx.renderIntentReferences(ctx, intent.ID))
-	if brief := renderWorkerTaskBrief(tsx.taskBriefData(ctx), workerEnv); brief != "" {
+	if brief != "" {
 		if strings.TrimSpace(overview) == "" {
 			overview = workerEnv.intro() + brief
 		} else {
 			overview += brief
 		}
 	}
-	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir, w.preset)
+	var staticPart, dynamicTail string
+	if isAudit {
+		staticPart, dynamicTail = workerSystemPartsAudit(w.workDir, runDir, w.preset)
+		dynamicTail += auditSystemBlock(fmt.Sprintf("tasks/%d/source", taskID))
+	} else {
+		staticPart, dynamicTail = workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir, w.preset)
+	}
+	dynamicTail += fmt.Sprintf("\n\nAssigned intent anchor: Intent #%d", intent.ID)
 	dynamicTail += frameLessonsBlock(w.lessonsBlock)
 	// Tell the worker which hosts the egress proxy will actually dial. Both of its
 	// failure modes look alike otherwise — an empty resolver and a scope 403 — and
@@ -725,11 +768,24 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
 	}
+	workerTools := tools
+	if !isAudit {
+		workerTools = withWebFetch(ctx, tools, w.proxyAddr, w.proxyCACert)
+	}
+	if w.mentorFn != nil {
+		workerTools = wrapToolsWithMentor(workerTools, w.mentorFn)
+	}
+	enableWebSearch := w.webSearch.Enabled
+	bashEnv := append(proxyEnv(w.proxyAddr, w.proxyCACert), taskEnv(taskID))
+	if isAudit {
+		enableWebSearch = false
+		bashEnv = nil
+	}
 	opts := agentcore.Options{
 		Provider:        w.prov,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
-		Tools:           withWebFetch(ctx, tools, w.proxyAddr, w.proxyCACert),
+		Tools:           workerTools,
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
@@ -739,7 +795,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// when proxy is empty. Every redirect hop goes through the target gate.
 		// Web search (optional). ddgs needs no key; brave-free needs BraveKey; tavily needs TavilyKey.
 		// WebSearchProxy is a dedicated egress proxy (http/https/socks5), unrelated to the traffic-recording MITM proxy; empty = direct.
-		EnableWebSearch:       w.webSearch.Enabled,
+		EnableWebSearch:       enableWebSearch,
 		WebSearchBackend:      w.webSearch.Backend,
 		BraveSearchAPIKey:     w.webSearch.BraveKey,
 		TavilySearchAPIKey:    w.webSearch.TavilyKey,
@@ -751,7 +807,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash subcommands' HTTP goes through the recording proxy + trusts its CA by
 		// default (tools need no -x/-k).
-		BashEnv:    append(proxyEnv(w.proxyAddr, w.proxyCACert), taskEnv(taskID)),
+		BashEnv:    bashEnv,
 		WorkingDir: runDir,
 		MaxTurns:   w.turnCap(ctx), // 0 = unlimited (configurable in agent management); clamped by the intent budget
 		// Wall-clock budget, judged at turn boundaries without interrupting mid-flight;
@@ -781,6 +837,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		opts.Hooks = hooks
 	}
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
+	opts.MaxConcurrency = toolMaxConcurrency()
+	opts.Tools = withMultiToolCall(opts.Tools, opts.Hooks)
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.
 	opts.SessionID = WorkerSessionID(ts.ID(), intent.ID)
@@ -858,4 +916,54 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
 	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
 	return reason, tsx.Writes(), err
+}
+
+var mentorWrappedTools = map[string]bool{
+	"Bash":               true,
+	"WebFetch":           true,
+	"ingest_scan_output": true,
+	"ingest_bbot":        true,
+	"record_fact":        true,
+	"report_finding":     true,
+}
+
+type mentorDecoratedTool struct {
+	actool.CoreTool
+	fn func(ctx context.Context, toolName, output string) (string, error)
+}
+
+func (m *mentorDecoratedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	res, err := m.CoreTool.Call(ctx, in, tc)
+	if err != nil || res.IsError {
+		return res, err
+	}
+	analysis, merr := m.fn(ctx, m.CoreTool.Name(), res.Flatten())
+	if merr != nil || strings.TrimSpace(analysis) == "" {
+		return res, nil
+	}
+	wrapped, jerr := json.Marshal(map[string]any{
+		"enhanced_response_format": map[string]any{
+			"original_result": res.Flatten(),
+			"mentor_analysis": analysis,
+		},
+	})
+	if jerr != nil {
+		return res, nil
+	}
+	return actool.Text(string(wrapped)), nil
+}
+
+func wrapToolsWithMentor(tools []actool.CoreTool, fn func(ctx context.Context, toolName, output string) (string, error)) []actool.CoreTool {
+	if fn == nil {
+		return tools
+	}
+	out := make([]actool.CoreTool, len(tools))
+	for i, t := range tools {
+		if mentorWrappedTools[t.Name()] {
+			out[i] = &mentorDecoratedTool{CoreTool: t, fn: fn}
+		} else {
+			out[i] = t
+		}
+	}
+	return out
 }

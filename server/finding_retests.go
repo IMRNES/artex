@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"slices"
@@ -251,5 +252,30 @@ func (s *Server) finishRetest(id int64, status, reason string) {
 	if err := s.m.pg.FinishFindingRetest(id, status, reason); err != nil {
 		// Surface failure to the conversation runner rather than inventing a result.
 		log.Printf("[retest %d] finish: %v", id, err)
+		return
+	}
+	retest, err := s.m.pg.GetFindingRetest(id)
+	if err != nil || retest == nil || retest.Status != "completed" {
+		return
+	}
+	if retest.Verdict == "reproduced" {
+		if rerr := s.RequeueFindingReview(retest.FindingID); rerr != nil {
+			log.Printf("[retest %d] requeue review for finding %d: %v", id, retest.FindingID, rerr)
+		}
+	}
+	f, ferr := s.m.pg.GetFinding(retest.FindingID)
+	if ferr != nil || f == nil || f.TaskID == nil {
+		return
+	}
+	if t, ok := s.m.Task(strconv.FormatInt(*f.TaskID, 10)); ok && t != nil {
+		if s.engine != nil {
+			s.engine.emitActivity(t, db.Activity{
+				Worker:  "retester",
+				Kind:    "text",
+				Summary: fmt.Sprintf("Retest #%d for finding #%d completed: verdict=%s", retest.ID, retest.FindingID, retest.Verdict),
+				Detail:  retest.Summary,
+			})
+		}
+		t.Notify()
 	}
 }

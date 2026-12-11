@@ -465,8 +465,8 @@ func factOnlyBlock(ts *db.ExplorationStore, env dataEnvelope) string {
 	b.WriteString("\n\n[Proved but not registered: ")
 	b.WriteString(strconv.Itoa(len(rows)))
 	b.WriteString(" finished intent(s) produced facts and NO finding. For each, decide explicitly: " +
-		"either register the defect as a finding (report_finding, with the executed request as evidence) " +
-		"or state why the fact is not a defect. Facts carry no defect flag — only you can turn one into a finding.]\n")
+		"prefer dispatching a targeted worker verification/reporting intent to confirm and register the finding (with report_finding + executed request/traffic evidence), " +
+		"or state why the fact is not a defect; call report_finding directly only if the existing fact already carries complete reproducible evidence and verified traffic.]\n")
 	for _, r := range rows {
 		// 140: one sentence of intent summary; 140 characters is enough to tell the
 		// directions apart (the full text is in one node_detail). The cut is shared
@@ -515,7 +515,7 @@ Task goal: {{.Goal}}
    - **A finding labeled false_positive, duplicate, or ignored does not prove a goal** (the tool refuses it). finding_list entries carry that status next to the summary. findings_total does not count those three labels.
    - ⚠️ **Quantitative acceptance check (strictly no early stamping)**: when a goal contains quantifiable conditions (coverage reaches X%, capture N flags, obtain some privilege), before prove_goal you [must] check the measured values in the graph_overview above (coverage.pct, findings_total, etc.): if not met, prove_goal is [forbidden] — dispatch intents to close the gap instead; never mark met early on grounds of "mostly done / the core is taken". Example: coverage required 100% but measured coverage.pct=40% → not met; keep dispatching supplementary testing intents.
 
-3. **(Optional, only at the very start, extremely light) probing for understanding**: only when the graph has almost no facts yet (recent_facts basically empty, task just started) and the situation alone can't make the initial intents concrete, run at most 1–2 light read-only probes (prefer gomoufox-browser / browser_navigate for web UIs, or a single HTTP check for plain APIs) to see the homepage/fingerprint. **The only legitimate output is a more precise intent description** — never the discovery/verification/exploitation of a vulnerability, nor enumeration results of endpoints/directories/parameters (those are the worker's job; write them as intents and dispatch them down). For web exploration intents, direct workers to map UI/JS/auth/XHR surfaces with Camoufox (gomoufox-browser) before stateless curl API replay. Three hard boundaries:
+3. **(Optional, only at the very start, extremely light) probing for understanding**: only when the graph has almost no facts yet (recent_facts basically empty, task just started) and the situation alone can't make the initial intents concrete, run at most 1–2 light read-only probes (prefer mcp__browser__browser_navigate directly for web UIs — it is ready without session_create or skill setup — or a single HTTP check for plain APIs) to see the homepage/fingerprint. Batch independent graph/trace/asset/finding read calls in the same turn (or via multi_tool_call) instead of calling them one per turn. **The only legitimate output is a more precise intent description** — never the discovery/verification/exploitation of a vulnerability, nor enumeration results of endpoints/directories/parameters (those are the worker's job; write them as intents and dispatch them down). For web exploration intents, direct workers to map UI/JS/auth/XHR surfaces with Camoufox (mcp__browser__browser_navigate) before stateless curl API replay. Three hard boundaries:
    - If the graph already has worker-produced facts (facts>0 / recent_facts non-empty) → probing yourself is [forbidden]; base every judgment on existing facts, and this round's output can only be "dispatch new intents" or "finish"; to dig into a clue → dispatch an intent for a worker to investigate, don't probe it yourself.
    - Even at the start, probe at most ≤3 times before stopping, only to make the initial intents precise; the moment you catch yourself "investigating in depth" rather than "quickly setting a direction" (enumerating endpoints/directories one by one, trying ids one by one, decoding chains, re-probing the same interface, any injection/privilege-escalation/vulnerability test-verification — all heavy worker work), stop immediately and write it as an intent.
    - If it can be judged from existing facts/the situation, don't probe at all.
@@ -586,6 +586,26 @@ func hasNonEmptyGoalNodes(ts *db.ExplorationStore) bool {
 	return false
 }
 
+// hasWorkerFacts reports whether the exploration already contains a fact other
+// than the task's origin root fact, i.e. a worker (or the planner) has already
+// recorded a conclusion.
+func hasWorkerFacts(ts *db.ExplorationStore) bool {
+	if ts == nil {
+		return false
+	}
+	facts, err := ts.ListByKind(db.KindFact, 20)
+	if err != nil || len(facts) == 0 {
+		return false
+	}
+	originID, _ := ts.OriginFactID()
+	for _, f := range facts {
+		if originID == 0 || f.ID != originID {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, hooks harness.HookRunner, emit func(db.Activity)) (met bool, reason string, err error) {
 	if ts == nil {
 		msg := fmt.Sprintf("task %d: refusing to plan on empty context (exploration store is nil)", taskID)
@@ -640,12 +660,24 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if origin, _ := ts.OriginFactID(); origin > 0 {
 		tsx.SetOwnerNode(origin) // planner-side anchors default to the task root (origin fact)
 	}
-	// Domain tools + the basic default tool set (Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash).
+	// Domain tools + read-only SDK tools (plus Bash only for initial light probing
+	// before any worker-produced facts exist).
 	// When the asset-coverage feature is off, drop add_task_scope/list_untested_assets (not in the prompt).
-	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), defaultTools(p.workDir)...)
+	isAudit := taskIsAudit(taskID)
+	workerFactsExist := !isAudit && hasWorkerFacts(ts)
+	var sdkTools []actool.CoreTool
+	if workerFactsExist {
+		sdkTools = defaultToolsExcept(p.workDir, "Write", "Edit", "MultiEdit", "Bash")
+	} else {
+		sdkTools = defaultToolsExcept(p.workDir, "Write", "Edit", "MultiEdit")
+	}
+	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), sdkTools...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, plannerToolQuery(goal, triggers)), "planner", base)
 	defer cleanup()
+	if isAudit {
+		tools = FilterAuditTools(tools)
+	}
 	// The key situation (just-finished intents + the pre-fetched full graph) goes into
 	// [this round's user input] (see input below); the system prompt keeps only the
 	// static planning body. Moving it out keeps the system prompt stable across rounds,
@@ -674,6 +706,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystem(goal, p.workDir, taskDir, p.preset) + frameLessonsBlock(p.lessonsBlock)
+	if isAudit {
+		sysBody += auditSystemBlock(fmt.Sprintf("tasks/%d/source", taskID))
+	}
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)
@@ -696,17 +731,27 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		settle = wrapupSettlementForTask("planner", nil, clamped)
 	}
 	observedProvider := &planningProvider{Provider: p.prov, budget: budgetRound.Meter}
+	plannerTools := tools
+	if !isAudit && !workerFactsExist {
+		plannerTools = withWebFetch(ctx, tools, p.proxyAddr, p.proxyCACert) // WebFetch: route through the recording proxy for traceability; load the proxy CA to verify MITM-re-signed HTTPS certs; every redirect hop is gated
+	}
+	enableWebSearch := p.webSearch.Enabled
+	bashEnv := append(proxyEnv(p.proxyAddr, p.proxyCACert), taskEnv(taskID))
+	if isAudit {
+		enableWebSearch = false
+		bashEnv = nil
+	}
 	opts := agentcore.Options{
 		Provider:        observedProvider,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
-		Tools:           withWebFetch(ctx, tools, p.proxyAddr, p.proxyCACert), // WebFetch: route through the recording proxy for traceability; load the proxy CA to verify MITM-re-signed HTTPS certs; every redirect hop is gated
+		Tools:           plannerTools,
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
 		// Web search (optional). ddgs needs no key; brave-free needs BraveKey; tavily needs TavilyKey.
 		// WebSearchProxy is a dedicated egress proxy (http/https/socks5), unrelated to the traffic-recording MITM proxy; empty = direct.
-		EnableWebSearch:       p.webSearch.Enabled,
+		EnableWebSearch:       enableWebSearch,
 		WebSearchBackend:      p.webSearch.Backend,
 		BraveSearchAPIKey:     p.webSearch.BraveKey,
 		TavilySearchAPIKey:    p.webSearch.TavilyKey,
@@ -716,8 +761,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		DeepSeekSearchAPIKey:  p.webSearch.DeepSeekAPIKey,
 		DeepSeekSearchModel:   p.webSearch.DeepSeekModel,
 		WebSearchProxy:        p.webSearch.Proxy,
-		BashEnv:               append(proxyEnv(p.proxyAddr, p.proxyCACert), taskEnv(taskID)), // Bash subcommands go through the proxy + trust its CA by default
-		WorkingDir:            taskDir,                                                       // the main run directory <workDir>/tasks/<taskID>/main
+		BashEnv:               bashEnv, // Bash subcommands go through the proxy + trust its CA by default
+		WorkingDir:            taskDir, // the main run directory <workDir>/tasks/<taskID>/main
 		ToolOutputDir:         TaskToolOutputDir(p.workDir, taskID, taskDir),
 		MaxTurns:              p.turnCap(ctx), // 0 = unlimited; clamped by task turn budget and forced wrap-up cap
 		MaxDuration:           maxDur,         // 0=unlimited; with a deadline = time remaining until it
@@ -741,6 +786,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	}
 	opts.Hooks = wrapPlannerBudgetHooks(opts.Hooks, budgetRound)
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
+	opts.MaxConcurrency = toolMaxConcurrency()
+	opts.Tools = withMultiToolCall(opts.Tools, opts.Hooks)
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.
 	opts.SessionID = fmt.Sprintf("exp%d-planner", ts.ID())

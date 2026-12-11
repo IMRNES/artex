@@ -317,7 +317,7 @@ func TestRetestSandboxModelFailureAndSealedFollowup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.runConversationSync(c, "explain", s.convBusyKey(c.ID), nil)
+	s.runConversationSync(c, "explain", s.convBusyKey(c.ID), nil, triggerMeta{})
 	if calls.Load() != 1 || sandboxSeen.Load() || len(stub.deletes) != 1 {
 		t.Fatalf("followup calls=%d cleanup=%v", calls.Load(), stub.deletes)
 	}

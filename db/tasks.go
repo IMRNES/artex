@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -908,4 +909,60 @@ UPDATE tasks
  WHERE id = $1 AND deleted_at IS NULL
  RETURNING timeout_seconds, deadline_at`, id, addSeconds).Scan(&timeoutSeconds, &deadline)
 	return timeoutSeconds, deadline, err
+}
+
+// TaskRuntimePolicy stores per-task RoE, EngagementSafety, and NoiseProfile
+// so they survive server restarts and rehydration.
+type TaskRuntimePolicy struct {
+	RoEPolicyJSON     string
+	SafetyProfileJSON string
+	NoiseProfile      string
+}
+
+func (d *DB) ensureTaskPolicyColumns() {
+	_, _ = d.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS roe_policy JSONB`)
+	_, _ = d.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS safety_profile JSONB`)
+	_, _ = d.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS noise_profile TEXT NOT NULL DEFAULT ''`)
+}
+
+// SaveTaskRuntimePolicy persists RoE, safety profile, and noise profile on tasks.
+func (d *DB) SaveTaskRuntimePolicy(taskID int64, p TaskRuntimePolicy) error {
+	if d == nil || taskID <= 0 {
+		return nil
+	}
+	d.ensureTaskPolicyColumns()
+	var roeArg, safetyArg any
+	if strings.TrimSpace(p.RoEPolicyJSON) != "" {
+		roeArg = p.RoEPolicyJSON
+	}
+	if strings.TrimSpace(p.SafetyProfileJSON) != "" {
+		safetyArg = p.SafetyProfileJSON
+	}
+	_, err := d.Exec(
+		`UPDATE tasks SET roe_policy = $2::jsonb, safety_profile = $3::jsonb, noise_profile = $4 WHERE id = $1 AND deleted_at IS NULL`,
+		taskID, roeArg, safetyArg, strings.TrimSpace(p.NoiseProfile),
+	)
+	return err
+}
+
+// LoadTaskRuntimePolicy reads persisted RoE, safety profile, and noise profile.
+func (d *DB) LoadTaskRuntimePolicy(taskID int64) (TaskRuntimePolicy, error) {
+	if d == nil || taskID <= 0 {
+		return TaskRuntimePolicy{}, nil
+	}
+	d.ensureTaskPolicyColumns()
+	var roe, safety sql.NullString
+	var noise string
+	err := d.QueryRow(
+		`SELECT COALESCE(roe_policy::text, ''), COALESCE(safety_profile::text, ''), COALESCE(noise_profile, '')
+		 FROM tasks WHERE id = $1 AND deleted_at IS NULL`, taskID,
+	).Scan(&roe, &safety, &noise)
+	if err == sql.ErrNoRows {
+		return TaskRuntimePolicy{}, nil
+	}
+	return TaskRuntimePolicy{
+		RoEPolicyJSON:     roe.String,
+		SafetyProfileJSON: safety.String,
+		NoiseProfile:      noise,
+	}, err
 }

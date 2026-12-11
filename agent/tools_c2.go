@@ -105,7 +105,7 @@ func (t *ToolSet) c2ExecTool() actool.CoreTool {
 
 func (t *ToolSet) c2Tools() []actool.CoreTool {
 	tools := []actool.CoreTool{
-		writeTool("c2_beacons",
+		readTool("c2_beacons",
 			"List every beacon session currently on the C2 server (goc2 teamserver): raw fields such as session_id, host, user, IP, OS and last check-in. Errors when C2 is not running or unreachable. Then use c2_exec to dispatch a command to a session.",
 			obj(map[string]any{}),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -121,7 +121,7 @@ func (t *ToolSet) c2Tools() []actool.CoreTool {
 				return actool.Text(fmt.Sprintf("%d beacon sessions in total:\n%s", len(clients), string(b))), nil
 			}),
 		t.c2ExecTool(),
-		writeTool("c2_tasks",
+		readTool("c2_tasks",
 			"Query a beacon session's task list and results (including the follow-up check after a c2_exec timeout). Pass task_id to look at just that task.",
 			obj(map[string]any{
 				"session_id": str("the beacon session ID"),
@@ -150,7 +150,7 @@ func (t *ToolSet) c2Tools() []actool.CoreTool {
 				b, _ := json.MarshalIndent(tasks, "", "  ")
 				return actool.Text(fmt.Sprintf("%d tasks in total:\n%s", len(tasks), string(b))), nil
 			}),
-		writeTool("c2_listeners",
+		readTool("c2_listeners",
 			"List every listener on the C2 server (protocol/port/state).",
 			obj(map[string]any{}),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {

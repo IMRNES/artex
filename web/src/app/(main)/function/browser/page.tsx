@@ -116,7 +116,20 @@ export default function SharedBrowserPage() {
       .then((s) => {
         if (closed) return;
         dispatch({ type: "statusChanged", status: s });
-        if (s.enabled) open();
+        if (s.enabled) {
+          open();
+          if (!s.running) {
+            void api
+              .browserStart()
+              .then((started) => {
+                if (!closed && started)
+                  dispatch({ type: "statusChanged", status: { ...started, tabs: started.tabs ?? [] } });
+              })
+              .catch(() => {
+                /* status error is shown via SSE or manual retry */
+              });
+          }
+        }
       })
       .catch((e: unknown) =>
         dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) }),
@@ -281,6 +294,11 @@ export default function SharedBrowserPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {status.backend && (
+            <Badge variant="outline" className="text-[10px] uppercase">
+              {status.backend}
+            </Badge>
+          )}
           {holder === "operator" && (
             <Badge className="gap-1 bg-amber-500/15 text-amber-700 dark:text-amber-300">
               <HandIcon className="size-3" />
@@ -438,7 +456,7 @@ export default function SharedBrowserPage() {
             <img
               ref={imgRef}
               alt={t("Live view of the shared browser")}
-              src={`data:image/jpeg;base64,${frame}`}
+              src={frame.startsWith("data:") ? frame : `data:image/jpeg;base64,${frame}`}
               draggable={false}
               className="block h-auto w-full select-none"
               style={{ aspectRatio: `${status.width} / ${status.height}` }}

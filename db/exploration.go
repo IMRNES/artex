@@ -2707,3 +2707,16 @@ func (s *ExplorationStore) UpdateNodePayload(id int64, raw json.RawMessage) erro
 	_, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1, content_version=content_version+1 WHERE id=$2 AND exploration_id=$3`, string(raw), id, s.expID)
 	return err
 }
+
+// SetIntentPauseKind records why an intent was paused ("user", "handoff",
+// "fail_loop", "poll_loop", "sweep_loop") inside its JSONB payload.
+func (s *ExplorationStore) SetIntentPauseKind(id int64, kind string) error {
+	if s == nil || id <= 0 {
+		return nil
+	}
+	_, err := s.db.Exec(
+		`UPDATE exploration_nodes SET payload = jsonb_set(COALESCE(payload,'{}'::jsonb), '{pause_kind}', to_jsonb($3::text)) WHERE id=$1 AND exploration_id=$2 AND kind='intent'`,
+		id, s.expID, strings.TrimSpace(kind),
+	)
+	return err
+}

@@ -1643,6 +1643,11 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			log.Printf("[worker %s] task %s intent #%d failed to persist the paused state: %v", name, t.ID, intent.ID, controlErr)
 			return true
 		}
+		pauseKind := "user"
+		if errors.Is(workCause, agent.AbortOperatorHandoff) {
+			pauseKind = "handoff"
+		}
+		_ = t.Store.SetIntentPauseKind(intent.ID, pauseKind)
 		log.Printf("[worker %s] task %s intent #%d paused", name, t.ID, intent.ID)
 		e.touch(t.ID)
 		return true
@@ -1672,6 +1677,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after sweep loop: %v", name, t.ID, intent.ID, perr)
+		} else {
+			_ = t.Store.SetIntentPauseKind(intent.ID, "sweep_loop")
 		}
 		e.touch(t.ID)
 		t.Notify()
@@ -1682,6 +1689,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		e.emitPollLoopOperatorHandoff(t, name, intent.ID)
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after poll loop: %v", name, t.ID, intent.ID, perr)
+		} else {
+			_ = t.Store.SetIntentPauseKind(intent.ID, "poll_loop")
 		}
 		e.touch(t.ID)
 		return true
@@ -1702,6 +1711,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			log.Printf("[worker %s] task %s intent #%d failed to pause after failure loop: %v", name, t.ID, intent.ID, perr)
 			return true
 		}
+		_ = t.Store.SetIntentPauseKind(intent.ID, "fail_loop")
 		e.emitFailLoopOperatorHandoff(t, name, intent.ID, ferr)
 		e.touch(t.ID)
 		return true
@@ -1816,7 +1826,23 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 // server root, never the HTTP request, so a disconnect cannot strand the run while
 // task pause/delete/shutdown still stops it). Returns an error if the run could not
 // be started; the intent is left untouched in that case.
+func (e *Engine) canRunDetachedIntent(taskID string) error {
+	if e.isSettling(taskID) {
+		return fmt.Errorf("task is settling and cannot accept detached work")
+	}
+	if e.IsPaused(taskID) {
+		return fmt.Errorf("task is paused; resume the task before messaging a paused intent")
+	}
+	if e.m != nil && isTerminalStatus(e.m.TaskStatus(taskID)) {
+		return fmt.Errorf("task is already terminal")
+	}
+	return nil
+}
+
 func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64, requestID, message, agentMessage string) error {
+	if err := e.canRunDetachedIntent(t.ID); err != nil {
+		return err
+	}
 	if !e.beginTaskOperation(t.ID) {
 		return fmt.Errorf("task is not accepting work")
 	}
@@ -1826,6 +1852,9 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 			e.decInflight(t.ID)
 		}
 	}()
+	if err := e.canRunDetachedIntent(t.ID); err != nil {
+		return err
+	}
 	_, worker := e.snapshotFor(t)
 	if worker == nil {
 		return fmt.Errorf("worker not ready yet")

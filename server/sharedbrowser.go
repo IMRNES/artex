@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 // The shared browser.
@@ -116,6 +118,7 @@ func (l sbLease) activeLocked(now time.Time) bool {
 type SharedBrowserStatus struct {
 	Enabled      bool       `json:"enabled"`
 	Running      bool       `json:"running"`
+	Backend      string     `json:"backend,omitempty"`
 	Error        string     `json:"error,omitempty"`
 	ProfileScope string     `json:"profile_scope,omitempty"`
 	Tabs         []sbPage   `json:"tabs"`
@@ -140,6 +143,8 @@ type sharedBrowser struct {
 	cmd          *exec.Cmd
 	conn         *cdpConn
 	cdpProxy     *cdpProxy
+	camoufox     *camoufoxBridge
+	camoufoxRow  *db.MCPServer
 	profileScope string // isolated per-task / per-session scope
 	proxy        string
 	caSPKI       string // SHA-256 base64 SPKI pin of ARTEX's recording CA
@@ -527,9 +532,12 @@ func (b *sharedBrowser) watch(cmd *exec.Cmd, conn *cdpConn, exited <-chan struct
 
 func (b *sharedBrowser) stopLocked() {
 	b.mu.Lock()
-	conn, cmd, prx := b.conn, b.cmd, b.cdpProxy
-	b.conn, b.cmd, b.cdpProxy = nil, nil, nil
+	conn, cmd, prx, cb := b.conn, b.cmd, b.cdpProxy, b.camoufox
+	b.conn, b.cmd, b.cdpProxy, b.camoufox = nil, nil, nil, nil
 	b.mu.Unlock()
+	if cb != nil {
+		cb.Close()
+	}
 	if prx != nil {
 		prx.Close()
 	}
@@ -553,7 +561,7 @@ func (b *sharedBrowser) Stop() {
 func (b *sharedBrowser) Running() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.conn != nil
+	return b.conn != nil || (b.camoufox != nil && b.camoufox.Active())
 }
 
 // ---------- tab tracking ----------
@@ -728,7 +736,14 @@ func (b *sharedBrowser) Subscribe() (<-chan []byte, func()) {
 	if last != nil {
 		ch <- last
 	}
-	go b.refreshScreencast()
+	b.mu.Lock()
+	cb := b.camoufox
+	b.mu.Unlock()
+	if cb != nil && cb.Active() {
+		cb.triggerFrame()
+	} else {
+		go b.refreshScreencast()
+	}
 	return ch, func() {
 		b.mu.Lock()
 		delete(b.subs, ch)
@@ -808,7 +823,14 @@ func (b *sharedBrowser) Status() SharedBrowserStatus {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
-	st := SharedBrowserStatus{Enabled: true, Running: b.conn != nil, Error: b.lastErr, ProfileScope: b.profileScope, Viewed: b.viewed,
+	camoufoxOn := b.camoufox != nil && b.camoufox.Active()
+	backend := ""
+	if camoufoxOn {
+		backend = "camoufox"
+	} else if b.conn != nil {
+		backend = "chromium"
+	}
+	st := SharedBrowserStatus{Enabled: true, Running: b.conn != nil || camoufoxOn, Backend: backend, Error: b.lastErr, ProfileScope: b.profileScope, Viewed: b.viewed,
 		Operator: b.operatorActiveLocked(now), Width: sharedBrowserWidth, Height: sharedBrowserHeight, Tabs: []sbPage{}}
 	for _, p := range b.pages {
 		st.Tabs = append(st.Tabs, *p)
@@ -855,8 +877,13 @@ func (b *sharedBrowser) SelectTab(id string) error {
 		return errors.New("no such tab")
 	}
 	b.viewed, b.pinned = id, true
+	cb := b.camoufox
 	b.mu.Unlock()
-	b.refreshScreencast()
+	if cb != nil && cb.Active() {
+		cb.triggerFrame()
+	} else {
+		b.refreshScreencast()
+	}
 	b.broadcastStatus()
 	return nil
 }
@@ -908,9 +935,14 @@ func (b *sharedBrowser) Input(ctx context.Context, events []sbInput) error {
 	}
 	b.operator = true
 	b.operatorSince = now
+	conn := b.conn
+	cb := b.camoufox
 	b.mu.Unlock()
 	if !wasOperator {
 		b.broadcastStatus()
+	}
+	if conn == nil && cb != nil && cb.Active() {
+		return b.camoufoxInput(ctx, events)
 	}
 	sid, conn, w, h, err := b.viewedSession(ctx)
 	if err != nil {
@@ -987,11 +1019,15 @@ func onlyMouseMoves(events []sbInput) bool {
 func (b *sharedBrowser) Navigate(ctx context.Context, action, target string) error {
 	b.mu.Lock()
 	conn := b.conn
+	cb := b.camoufox
 	viewed := b.viewed
 	b.operator = true
 	b.operatorSince = b.now()
 	b.mu.Unlock()
 	b.broadcastStatus()
+	if conn == nil && cb != nil && cb.Active() {
+		return b.camoufoxNavigate(ctx, action, target)
+	}
 	if conn == nil {
 		return errors.New("the shared browser is not running")
 	}
@@ -1069,7 +1105,7 @@ func normalizeBrowserURL(in string) string {
 // It returns "" to allow, or the refusal text the model sees.
 func (b *sharedBrowser) AgentGate(ctx context.Context, holder, label, tool string) string {
 	b.mu.Lock()
-	running := b.conn != nil
+	running := b.conn != nil || (b.camoufox != nil && b.camoufox.Active())
 	if !running {
 		b.mu.Unlock()
 		return ""

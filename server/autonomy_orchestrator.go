@@ -66,7 +66,7 @@ func (s *Server) stepAutonomyOrchestrator(ctx context.Context) {
 	rows, err := s.m.pg.Query(`
 		SELECT id, description, goal, COALESCE(parent_ref, ''), exploration_id
 		FROM tasks
-		WHERE status = 'done'
+		WHERE status = 'done' AND COALESCE(end_reason, '') = ''
 		ORDER BY updated_at DESC
 		LIMIT 10`)
 	if err != nil {
@@ -181,6 +181,11 @@ func (s *Server) countDescendantTasks(rootID int64) int {
 
 func (s *Server) evaluateFollowUpForTask(ctx context.Context, taskID int64, desc, goal string, expID int64) {
 	taskIDStr := strconv.FormatInt(taskID, 10)
+	if pt, ok := s.m.Task(taskIDStr); ok && pt != nil && pt.Store != nil {
+		if open, err := pt.Store.HasOpenGoal(); err == nil && open {
+			return
+		}
+	}
 	findings, _ := s.m.pg.ListFindingsFiltered(db.FindingFilter{TaskID: taskIDStr}, 20)
 	var untested []db.CoverageAsset
 	if s.m.Assets() != nil {

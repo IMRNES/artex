@@ -100,6 +100,24 @@ func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
 		supervisorInfo["tracked_tasks"] = len(s.supervisor.TaskStatuses())
 	}
 
+	sharedBrowserInfo := map[string]any{
+		"enabled":  false,
+		"running":  false,
+		"backend":  "",
+		"operator": false,
+		"agent":    "",
+		"tabs":     0,
+	}
+	if s.browser != nil {
+		st := s.browser.Status()
+		sharedBrowserInfo["enabled"] = st.Enabled
+		sharedBrowserInfo["running"] = st.Running
+		sharedBrowserInfo["backend"] = st.Backend
+		sharedBrowserInfo["operator"] = st.Operator
+		sharedBrowserInfo["agent"] = st.Agent
+		sharedBrowserInfo["tabs"] = len(st.Tabs)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"isolation": s.isolation,
 		"sandbox":   sandboxInfo,
@@ -112,8 +130,9 @@ func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
 			"traffic_capture":  s.m != nil && s.m.TrafficEnabled(),
 			"camoufox_synced":  true,
 		},
-		"vpn_watchdog": vpnInfo,
-		"supervisor":   supervisorInfo,
+		"vpn_watchdog":   vpnInfo,
+		"supervisor":     supervisorInfo,
+		"shared_browser": sharedBrowserInfo,
 	})
 }
 

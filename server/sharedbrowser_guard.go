@@ -17,9 +17,9 @@ import (
 // while the shared browser is on, so the model knows the operator can see and
 // take over the page, and what to do at a CAPTCHA.
 const sharedBrowserToolNote = "\nThis browser is shared with the human operator, who watches it live and can take over. " +
+	"The shared browser session is already active and ready — call browser_navigate directly with a URL (session_id is auto-filled if omitted; no need to call session_create or browser_capabilities first). " +
 	"At a CAPTCHA, a \"verify you are human\" page, an email/SMS code or a 2FA prompt: do not try to solve or bypass it; " +
-	"call ask_operator (attach a screenshot) and the operator completes it in this same browser, then continue after their reply. " +
-	"A session must exist before you navigate: call session_create with a stable session_id and reuse_if_exists, then navigate with require_existing."
+	"call ask_operator (attach a screenshot) and the operator completes it in this same browser, then continue after their reply."
 
 // isBrowserMCP reports whether an MCP row is a browser the task drives at the
 // target, in any of the transports this platform ships: the shared stdio
@@ -151,12 +151,38 @@ func sanitizeProfileScope(in string) string {
 // operator control, the one-run-at-a-time lease, and the CAPTCHA handoff.
 type sharedBrowserTool struct {
 	actool.CoreTool
-	b      *sharedBrowser
-	holder string
-	label  string
+	b        *sharedBrowser
+	holder   string
+	label    string
+	camoufox bool
 }
 
 func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if t.camoufox && t.b != nil {
+		preparedIn, sid, needsSession := prepareCamoufoxCallInput(t.b.DefaultCamoufoxSessionID(), t.Name(), in)
+		in = preparedIn
+		if needsSession && sid != "" && !t.b.HasCamoufoxSession(sid) {
+			_ = t.b.EnsureCamoufoxSession(ctx, sid)
+		}
+		if agent.SandboxRequired() {
+			if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
+				return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
+			}
+		}
+		if refusal := t.b.AgentGate(ctx, t.holder, t.label, t.Name()); refusal != "" {
+			return actool.Errorf(refusal), nil
+		}
+		res, err := t.CoreTool.Call(ctx, in, tc)
+		if err == nil && needsSession && sid != "" && isCamoufoxSessionMissingError(res) {
+			if serr := t.b.EnsureCamoufoxSession(ctx, sid); serr == nil {
+				res, err = t.CoreTool.Call(ctx, in, tc)
+			}
+		}
+		if err == nil {
+			t.b.ObserveCamoufoxTool(ctx, t.Name(), in, res)
+		}
+		return res, err
+	}
 	if agent.SandboxRequired() {
 		if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
 			return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
@@ -167,7 +193,11 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 			return actool.Errorf(refusal), nil
 		}
 	}
-	return t.CoreTool.Call(ctx, in, tc)
+	res, err := t.CoreTool.Call(ctx, in, tc)
+	if err == nil && t.camoufox && t.b != nil {
+		t.b.ObserveCamoufoxTool(ctx, t.Name(), in, res)
+	}
+	return res, err
 }
 
 // scopedBrowserTool enforces the task's sandbox egress policy on every browser

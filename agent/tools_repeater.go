@@ -21,7 +21,7 @@ import (
 
 // repeaterSend sends a raw packet and returns the response (no screenshot) — for debugging and verification.
 func (t *ToolSet) repeaterSend() actool.CoreTool {
-	return writeTool("repeater_send",
+	return concurrentWriteTool("repeater_send",
 		"Send a raw HTTP packet (written straight to TCP, replayed faithfully) and return the status line/response headers/response body. Same core as the toolbox Repeater page. raw is the complete raw packet; \\n line breaks are automatically expanded to \\r\\n.",
 		obj(map[string]any{
 			"raw":             str("the complete raw request packet (request line + headers [+ body])"),
@@ -82,7 +82,7 @@ func (t *ToolSet) repeaterSend() actool.CoreTool {
 // Beijing-time panel), writing a PNG into evidence/repeater/. For report evidence: the path can be
 // cited directly in report_finding evidence or a Word report.
 func (t *ToolSet) repeaterCapture() actool.CoreTool {
-	return writeTool("repeater_capture",
+	return concurrentWriteTool("repeater_capture",
 		"Report-evidence screenshot: send a raw HTTP packet and capture a timestamped forensic page (request | response | Beijing-time forensic panel), saving a PNG under evidence/repeater/. Use it when the operator asks for a screenshot or a vulnerability report needs an illustration; for probing/debugging use repeater_send or Bash curl. raw is the complete raw packet (\\n is expanded to \\r\\n). note is required (state what the screenshot proves; it is shown on the forensic panel).",
 		obj(map[string]any{
 			"raw":         str("the complete raw request packet"),
