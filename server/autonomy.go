@@ -146,44 +146,46 @@ type AutonomyManager struct {
 	pg *db.DB
 	mu sync.Mutex
 
-	cfg                AutonomyConfig
-	decisions          []AutonomyDecision
-	stats              AutonomyStats
-	taskStrategy       map[string]string
-	taskDeepens        map[string]int
-	taskRetests        map[string]int
-	actedFindings      map[int64]bool
-	reviewRetried      map[int64]bool
-	orchestratedTasks  map[int64]bool
-	recoveryInFlight   map[string]bool
-	recoveryLastAt     map[string]time.Time
-	recoveryAttempts   map[string]int
-	recoveryLastDone   map[string]int
-	sandboxPaused      map[string]bool
-	taskExtensions     map[string]int
-	taskExtLastDone    map[string]int
-	taskTimeoutRevives map[string]int
+	cfg                 AutonomyConfig
+	decisions           []AutonomyDecision
+	stats               AutonomyStats
+	taskStrategy        map[string]string
+	taskDeepens         map[string]int
+	taskRetests         map[string]int
+	actedFindings       map[int64]bool
+	reviewRetried       map[int64]bool
+	orchestratedTasks   map[int64]bool
+	orchestrateAttempts map[int64]int
+	recoveryInFlight    map[string]bool
+	recoveryLastAt      map[string]time.Time
+	recoveryAttempts    map[string]int
+	recoveryLastDone    map[string]int
+	sandboxPaused       map[string]bool
+	taskExtensions      map[string]int
+	taskExtLastDone     map[string]int
+	taskTimeoutRevives  map[string]int
 }
 
 // NewAutonomyManager builds an AutonomyManager backed by pg (nil-tolerant for tests).
 func NewAutonomyManager(pg *db.DB) *AutonomyManager {
 	am := &AutonomyManager{
-		pg:                 pg,
-		cfg:                defaultAutonomyConfig(),
-		taskStrategy:       map[string]string{},
-		taskDeepens:        map[string]int{},
-		taskRetests:        map[string]int{},
-		actedFindings:      map[int64]bool{},
-		reviewRetried:      map[int64]bool{},
-		orchestratedTasks:  map[int64]bool{},
-		recoveryInFlight:   map[string]bool{},
-		recoveryLastAt:     map[string]time.Time{},
-		recoveryAttempts:   map[string]int{},
-		recoveryLastDone:   map[string]int{},
-		sandboxPaused:      map[string]bool{},
-		taskExtensions:     map[string]int{},
-		taskExtLastDone:    map[string]int{},
-		taskTimeoutRevives: map[string]int{},
+		pg:                  pg,
+		cfg:                 defaultAutonomyConfig(),
+		taskStrategy:        map[string]string{},
+		taskDeepens:         map[string]int{},
+		taskRetests:         map[string]int{},
+		actedFindings:       map[int64]bool{},
+		reviewRetried:       map[int64]bool{},
+		orchestratedTasks:   map[int64]bool{},
+		orchestrateAttempts: map[int64]int{},
+		recoveryInFlight:    map[string]bool{},
+		recoveryLastAt:      map[string]time.Time{},
+		recoveryAttempts:    map[string]int{},
+		recoveryLastDone:    map[string]int{},
+		sandboxPaused:       map[string]bool{},
+		taskExtensions:      map[string]int{},
+		taskExtLastDone:     map[string]int{},
+		taskTimeoutRevives:  map[string]int{},
 	}
 	am.loadConfig()
 	return am
@@ -397,10 +399,22 @@ func (am *AutonomyManager) TryReserveTaskRetest(taskID string) bool {
 	return true
 }
 
-// MarkTaskOrchestrated records that a terminal task has been evaluated for follow-up.
+// MarkTaskOrchestrated records that a terminal task has been evaluated for
+// follow-up. It returns true only for the caller that set the marker, so a
+// restart or a second process cannot re-evaluate (and re-spawn for) a task that
+// was already handled. The marker is persisted on the task row; without a
+// database (tests) it falls back to the in-memory set.
 func (am *AutonomyManager) MarkTaskOrchestrated(taskID int64) bool {
 	if am == nil || taskID <= 0 {
 		return false
+	}
+	if am.pg != nil {
+		won, err := am.pg.MarkTaskOrchestrated(taskID)
+		if err != nil {
+			log.Printf("[autonomy] persist orchestrated marker for task %d: %v", taskID, err)
+			return false
+		}
+		return won
 	}
 	am.mu.Lock()
 	defer am.mu.Unlock()
@@ -411,10 +425,65 @@ func (am *AutonomyManager) MarkTaskOrchestrated(taskID int64) bool {
 	return true
 }
 
+// ClearTaskOrchestrated releases the follow-up marker so the next orchestrator
+// tick evaluates the task again. It is used when an evaluation could not finish
+// for a transient reason; a completed evaluation (including a deliberate skip)
+// keeps the marker.
+func (am *AutonomyManager) ClearTaskOrchestrated(taskID int64) {
+	if am == nil || taskID <= 0 {
+		return
+	}
+	if am.pg != nil {
+		if _, err := am.pg.Exec(`UPDATE tasks SET orchestrated_at = NULL WHERE id = $1`, taskID); err != nil {
+			log.Printf("[autonomy] clear orchestrated marker for task %d: %v", taskID, err)
+		}
+		return
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	delete(am.orchestratedTasks, taskID)
+}
+
+// maxOrchestrationRetries bounds how many times a failed follow-up evaluation is
+// retried in one process. Without it a persistent LLM or planner failure would
+// re-run the evaluation every tick for as long as the task is a candidate.
+const maxOrchestrationRetries = 3
+
+// RetryTaskOrchestration records a failed evaluation attempt for taskID and
+// reports whether another attempt should be scheduled.
+func (am *AutonomyManager) RetryTaskOrchestration(taskID int64) bool {
+	if am == nil || taskID <= 0 {
+		return false
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	am.orchestrateAttempts[taskID]++
+	return am.orchestrateAttempts[taskID] < maxOrchestrationRetries
+}
+
+// ResetOrchestrationRetries clears the in-process attempt counter once a task's
+// evaluation finally completes, so a later re-run starts with a fresh budget.
+func (am *AutonomyManager) ResetOrchestrationRetries(taskID int64) {
+	if am == nil || taskID <= 0 {
+		return
+	}
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	delete(am.orchestrateAttempts, taskID)
+}
+
 // IsTaskOrchestrated reports whether taskID has already been evaluated.
 func (am *AutonomyManager) IsTaskOrchestrated(taskID int64) bool {
 	if am == nil || taskID <= 0 {
 		return false
+	}
+	if am.pg != nil {
+		done, err := am.pg.IsTaskOrchestrated(taskID)
+		if err != nil {
+			log.Printf("[autonomy] read orchestrated marker for task %d: %v", taskID, err)
+			return false
+		}
+		return done
 	}
 	am.mu.Lock()
 	defer am.mu.Unlock()

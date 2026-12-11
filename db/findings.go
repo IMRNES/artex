@@ -995,6 +995,31 @@ func (d *DB) SetFindingVulnClass(id int64, vulnclass string) (int64, error) {
 	return d.setFindingCol(id, "vulnclass", "vulnclass", vulnclass)
 }
 
+// SetFindingAssetIDs replaces the finding's asset_ids (jsonb) and syncs the
+// exploration node payload so prove_goal's VerifyFindingProofForNode can match
+// bound traffic to a linked asset host. Returns rows affected (0 when no such
+// finding id). asset_ids may be empty to clear the binding.
+func (d *DB) SetFindingAssetIDs(id int64, assetIDs []int64) (int64, error) {
+	var nodeID *int64
+	raw, err := json.Marshal(assetIDs)
+	if err != nil {
+		return 0, err
+	}
+	err = d.QueryRow(`UPDATE findings SET asset_ids=$1 WHERE id=$2 RETURNING node_id`, string(raw), id).Scan(&nodeID)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if nodeID != nil {
+		_, _ = d.Exec(`UPDATE exploration_nodes
+			SET payload = jsonb_set(payload, '{asset_ids}', $1::jsonb)
+			WHERE id = $2`, string(raw), *nodeID)
+	}
+	return 1, nil
+}
+
 // FindingMeta is the standalone-row data (id, triage state, anchored assets) the
 // per-task view grafts onto its exploration-node findings.
 //

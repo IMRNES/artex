@@ -605,11 +605,51 @@
         "policyHash": "sha256:00b63b2f746eb8b9095bbd5e1dbae4ddd74fd92a6740b72f59f4069fbfda4737"
       },
       "hash": "sha256:778c5976cd031af3b19949887ce01d915c0e887eadb0ba8be12e5994f73a646b"
+    },
+    {
+      "payload": {
+        "receiptId": "sha256:d10898f298f91b7b714bad850eb72abb33cdbdbcbd1de209f9d0790c6ca104c8",
+        "previousReceiptHash": "sha256:778c5976cd031af3b19949887ce01d915c0e887eadb0ba8be12e5994f73a646b",
+        "sequence": 15,
+        "issuedAt": 1796993800364,
+        "request": {
+          "identity": {
+            "id": "legacy-cli",
+            "type": "legacy"
+          },
+          "action": {
+            "type": "mcp.tool.call",
+            "resource": "hooks_intelligence_verified-ingest",
+            "tool": "hooks_intelligence_verified-ingest",
+            "server": "ruflo",
+            "network": false,
+            "destructive": false
+          },
+          "context": {
+            "metadata": {
+              "inputDigest": "sha256:b72ed13cb525af2592de7b88e763277fa14592edc468666510c59a8cf02dd505"
+            },
+            "now": 1796993800364
+          },
+          "requestId": "f0e97781-b44b-45bb-9fb7-188feb302d4e"
+        },
+        "decision": {
+          "requestId": "f0e97781-b44b-45bb-9fb7-188feb302d4e",
+          "outcome": "allowed",
+          "enforcedOutcome": "allowed",
+          "mode": "legacy",
+          "reason": "legacy-default-allow",
+          "matchedRules": [],
+          "obligations": []
+        },
+        "policyHash": "sha256:00b63b2f746eb8b9095bbd5e1dbae4ddd74fd92a6740b72f59f4069fbfda4737"
+      },
+      "hash": "sha256:96c072d17a5d31f282f5032071cb217a3b44f565411e4d94737a72aa3fa0de9a"
     }
   ],
   "migratedAt": 1796985740738,
   "migratedFrom": "pre-ADR-324; capabilities=.swarm/memory.db",
   "configuredMode": "legacy",
-  "ledgerLength": 15,
-  "ledgerHead": "sha256:778c5976cd031af3b19949887ce01d915c0e887eadb0ba8be12e5994f73a646b"
+  "ledgerLength": 16,
+  "ledgerHead": "sha256:96c072d17a5d31f282f5032071cb217a3b44f565411e4d94737a72aa3fa0de9a"
 }

@@ -638,6 +638,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
 			"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
 			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
+			"asset_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: asset ids to (re)bind to this finding. Bound traffic can only close a goal via prove_goal when it matches a linked asset host; this is how an HTTP finding registered without assets becomes provable."},
 		}, "finding_id", "report"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -646,6 +647,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				Report          string          `json:"report"`
 				PoELevel        *int            `json:"poe_level"`
 				EvidenceQuotes  []string        `json:"evidence_quotes"`
+				AssetIDs        []int64         `json:"asset_ids"`
 			}
 			_ = json.Unmarshal(in, &a)
 			nodeID := parseProfileID(a.FindingID) // reuses the "number or numeric string" parser
@@ -687,6 +689,13 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			if n == 0 {
 				return notFound, nil
+			}
+			// Optional asset backfill: binds the finding to assets so its
+			// bound traffic can match an asset host in prove_goal.
+			if len(a.AssetIDs) > 0 {
+				if _, uerr := s.m.pg.SetFindingAssetIDs(findingID, a.AssetIDs); uerr != nil {
+					return actool.Errorf(fmt.Sprintf("report saved but asset backfill failed: %v", uerr)), nil
+				}
 			}
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.

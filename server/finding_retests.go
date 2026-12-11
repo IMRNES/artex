@@ -259,7 +259,9 @@ func (s *Server) finishRetest(id int64, status, reason string) {
 		return
 	}
 	if retest.Verdict == "reproduced" {
-		if rerr := s.RequeueFindingReview(retest.FindingID); rerr != nil {
+		// A reproduced retest is new evidence: give the re-review a fresh retry
+		// budget instead of inheriting a counter spent by earlier automatic retries.
+		if rerr := s.RequeueFindingReviewByOperator(retest.FindingID); rerr != nil {
 			log.Printf("[retest %d] requeue review for finding %d: %v", id, retest.FindingID, rerr)
 		}
 	}

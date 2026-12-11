@@ -50,6 +50,15 @@ func (s *Server) onFindingReviewed(findingID int64, rev db.FindingReview, severi
 	taskID := i64s(*f.TaskID)
 	dec := s.decidePostFindingAction(s.ctx, f, rev, severity, score)
 	if dec.Action == "none" {
+		s.autonomy.RecordDecision(AutonomyDecision{
+			Kind:      "post_finding",
+			TaskID:    taskID,
+			FindingID: findingID,
+			Action:    "none",
+			Summary:   fmt.Sprintf("No post-finding action for finding #%d: retest/deepen reserves exhausted or severity below threshold", findingID),
+			Rationale: dec.Rationale,
+		})
+		log.Printf("[autonomy] post-finding #%d: no action taken (retest/deepen reserves exhausted or severity below threshold): %s", findingID, dec.Rationale)
 		return
 	}
 
@@ -86,12 +95,14 @@ func (s *Server) onFindingReviewed(findingID int64, rev db.FindingReview, severi
 				dec.Description = fmt.Sprintf("Independently verify and reproduce finding #%d (%s). Reviewer flagged: %s", findingID, orDefault(f.Name, f.VulnClass), rev.Reason)
 			}
 		} else {
+			s.recordPostFindingExhausted(taskID, findingID, "retest", dec.Rationale)
 			return
 		}
 	}
 
 	if dec.Action == "deepen" {
 		if !s.autonomy.TryReserveTaskDeepen(taskID) {
+			s.recordPostFindingExhausted(taskID, findingID, "deepen", dec.Rationale)
 			return
 		}
 		desc := clipText(strings.TrimSpace(dec.Description), maxFindingFollowUpRunes)
@@ -112,6 +123,22 @@ func (s *Server) onFindingReviewed(findingID int64, rev db.FindingReview, severi
 			Rationale: dec.Rationale,
 		})
 	}
+}
+
+// recordPostFindingExhausted records a post-finding decision that could not run
+// because the per-task retest/deepen reserve was already spent. Without it the
+// drop is invisible: the finding is claimed (ClaimFindingAction) and no later
+// pass retries it, so an operator would never learn why nothing happened.
+func (s *Server) recordPostFindingExhausted(taskID string, findingID int64, action, rationale string) {
+	s.autonomy.RecordDecision(AutonomyDecision{
+		Kind:      "post_finding",
+		TaskID:    taskID,
+		FindingID: findingID,
+		Action:    action + "_exhausted",
+		Summary:   fmt.Sprintf("Skipped auto-%s for finding #%d: per-task %s reserve exhausted", action, findingID, action),
+		Rationale: rationale,
+	})
+	log.Printf("[autonomy] post-finding #%d: %s reserve exhausted, no action taken", findingID, action)
 }
 
 func (s *Server) decidePostFindingAction(ctx context.Context, f *db.DBFinding, rev db.FindingReview, severity string, score float64) postFindingDecision {

@@ -93,7 +93,7 @@ WHERE id=$1 AND (review->>'state'='queued' OR review IS NULL OR review='{}'::jso
 func (s *Server) FinishFindingReview(id int64, rev db.FindingReview, severity string, score float64, vector string) error {
 	b, _ := json.Marshal(rev)
 	_, err := s.m.pg.Exec(
-		`UPDATE findings SET severity=$2, cvss=$3, cvss_vector=$4, review=$5 WHERE id=$1`,
+		`UPDATE findings SET severity=$2, cvss=$3, cvss_vector=$4, review=jsonb_set($5::jsonb, '{retries}', '0') WHERE id=$1`,
 		id, severity, score, vector, string(b))
 	return err
 }

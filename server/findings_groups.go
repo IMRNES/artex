@@ -217,7 +217,7 @@ func (s *Server) requeueFindingReview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
-	if err := s.RequeueFindingReview(id); err != nil {
+	if err := s.RequeueFindingReviewByOperator(id); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}

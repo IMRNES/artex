@@ -116,7 +116,20 @@ func (s *Server) stepAutonomyOrchestrator(ctx context.Context) {
 		if !s.autonomy.MarkTaskOrchestrated(c.id) {
 			continue
 		}
-		s.evaluateFollowUpForTask(ctx, c.id, c.desc, c.goal, c.expID)
+		// The marker is a claim, not a verdict: if the evaluation fails for a
+		// transient reason (LLM timeout, planner error), release it so a later tick
+		// retries instead of silently skipping the task forever now that the marker
+		// is persisted rather than process-local. The retry budget stops a
+		// persistent failure from re-running the evaluation on every tick.
+		if s.evaluateFollowUpForTask(ctx, c.id, c.desc, c.goal, c.expID) {
+			s.autonomy.ResetOrchestrationRetries(c.id)
+			continue
+		}
+		if !s.autonomy.RetryTaskOrchestration(c.id) {
+			log.Printf("[autonomy-orchestrator] task #%d: follow-up evaluation failed %d times; leaving it marked", c.id, maxOrchestrationRetries)
+			continue
+		}
+		s.autonomy.ClearTaskOrchestrated(c.id)
 	}
 }
 
@@ -179,11 +192,11 @@ func (s *Server) countDescendantTasks(rootID int64) int {
 	return cnt
 }
 
-func (s *Server) evaluateFollowUpForTask(ctx context.Context, taskID int64, desc, goal string, expID int64) {
+func (s *Server) evaluateFollowUpForTask(ctx context.Context, taskID int64, desc, goal string, expID int64) bool {
 	taskIDStr := strconv.FormatInt(taskID, 10)
 	if pt, ok := s.m.Task(taskIDStr); ok && pt != nil && pt.Store != nil {
 		if open, err := pt.Store.HasOpenGoal(); err == nil && open {
-			return
+			return false
 		}
 	}
 	findings, _ := s.m.pg.ListFindingsFiltered(db.FindingFilter{TaskID: taskIDStr}, 20)
@@ -192,7 +205,7 @@ func (s *Server) evaluateFollowUpForTask(ctx context.Context, taskID int64, desc
 		untested, _, _ = s.m.Assets().ListUntestedAssets(taskID, expID, "", 25, 0)
 	}
 	if len(findings) == 0 && len(untested) == 0 {
-		return
+		return true
 	}
 
 	var sb strings.Builder
@@ -211,14 +224,14 @@ func (s *Server) evaluateFollowUpForTask(ctx context.Context, taskID int64, desc
 	lctx = llmrec.WithWorker(lctx, "autonomy")
 	text, err := s.llmGenerate(lctx, s.autonomyProfileID(), orchestratorFollowUpPrompt, sb.String(), 2048)
 	if err != nil {
-		return
+		return false
 	}
 	dec, ok := parseFollowUpDecision(text)
 	if !ok || dec.Action != "spawn_followup" || strings.TrimSpace(dec.TargetInput) == "" {
-		return
+		return true
 	}
 	if strings.EqualFold(strings.TrimSpace(dec.TargetInput), strings.TrimSpace(goal)) {
-		return
+		return true
 	}
 
 	plan, err := s.PlanAutoTask(ctx, AutoTaskRequest{
@@ -226,10 +239,10 @@ func (s *Server) evaluateFollowUpForTask(ctx context.Context, taskID int64, desc
 		SourceTaskIDs: []string{taskIDStr},
 	})
 	if err != nil {
-		return
+		return false
 	}
 	if err := goalGateCheck(plan.Goal); err != nil {
-		return
+		return true
 	}
 
 	var companyIDs []int64
@@ -253,7 +266,7 @@ func (s *Server) evaluateFollowUpForTask(ctx context.Context, taskID int64, desc
 	})
 	if err != nil {
 		log.Printf("[autonomy-orchestrator] failed to spawn child from task #%d: %v", taskID, err)
-		return
+		return false
 	}
 	child.ParentRef = taskIDStr
 	if cid, err := strconv.ParseInt(child.ID, 10, 64); err == nil {
@@ -277,6 +290,7 @@ func (s *Server) evaluateFollowUpForTask(ctx context.Context, taskID int64, desc
 			Detail:  dec.Rationale,
 		})
 	}
+	return true
 }
 
 func parseFollowUpDecision(text string) (orchestratorFollowUpDecision, bool) {

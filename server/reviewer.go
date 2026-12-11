@@ -305,6 +305,10 @@ func (s *Server) reviewFinding(id int64) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[reviewer] finding %d panic: %v\n%s", id, r, debug.Stack())
+			if s.reviewRetryExceeded(id) {
+				s.setFindingReviewFailed(id, "reviewer max retries exceeded (panic)")
+				return
+			}
 			_ = s.RequeueFindingReview(id)
 		}
 	}()
@@ -313,6 +317,10 @@ func (s *Server) reviewFinding(id int64) {
 	}
 	f, err := s.m.pg.GetFinding(id)
 	if err != nil || f == nil {
+		if s.reviewRetryExceeded(id) {
+			s.setFindingReviewFailed(id, "reviewer max retries exceeded (fetch finding)")
+			return
+		}
 		_ = s.RequeueFindingReview(id)
 		return
 	}
@@ -333,6 +341,10 @@ func (s *Server) reviewFinding(id int64) {
 	text, err := streamCollectText(ctx, prov, reviewerSystemPrompt, s.buildFindingReviewerPrompt(f), collectBudget(llmCfg, defaultCollectMaxTokens))
 	if err != nil {
 		log.Printf("[reviewer] finding %d LLM call failed: %v", id, err)
+		if s.reviewRetryExceeded(id) {
+			s.setFindingReviewFailed(id, "reviewer max retries exceeded (llm call)")
+			return
+		}
 		_ = s.RequeueFindingReview(id)
 		return
 	}
@@ -403,17 +415,55 @@ func (s *Server) reviewFinding(id int64) {
 	}
 }
 
+// maxReviewerRetries bounds how many times a single finding is re-queued after a
+// reviewer LLM/fetch failure before it is marked terminal (dead-letter).
+const maxReviewerRetries = 3
+
 // setFindingReviewFailed records terminal failure (no retry); use RequeueFindingReview to requeue.
 func (s *Server) setFindingReviewFailed(id int64, reason string) {
 	rev := db.FindingReview{State: "failed", Reason: reason, At: time.Now().Format(time.RFC3339)}
 	b, _ := json.Marshal(rev)
-	_, _ = s.m.pg.Exec(`UPDATE findings SET review=$2::jsonb WHERE id=$1`, id, string(b))
+	_, _ = s.m.pg.Exec(`UPDATE findings SET review=jsonb_set($2::jsonb, '{retries}', '0') WHERE id=$1`, id, string(b))
 }
 
-// RequeueFindingReview puts failed / manually re-reviewed findings back in the review queue.
+// reviewRetryExceeded atomically increments the finding's review retry counter
+// and reports whether the max has been exceeded. Terminal states reset the
+// counter to 0 via setFindingReviewFailed / FinishFindingReview.
+func (s *Server) reviewRetryExceeded(id int64) bool {
+	var n int
+	row := s.m.pg.QueryRow(`
+		UPDATE findings
+		SET review = jsonb_set(
+			COALESCE(review, '{}'::jsonb),
+			'{retries}',
+			to_jsonb(COALESCE((review->>'retries')::int, 0) + 1)
+		)
+		WHERE id = $1
+		RETURNING (review->>'retries')::int`, id)
+	if err := row.Scan(&n); err != nil {
+		// Fail closed: treat as not exceeded so the finding is requeued once
+		// more rather than silently dropped on a transient DB error.
+		return false
+	}
+	return n > maxReviewerRetries
+}
+
+// RequeueFindingReview puts a finding back in the review queue. It preserves the
+// retry counter: the review loop itself calls this on a transient failure, so
+// resetting here would make maxReviewerRetries unreachable. Operator requeues go
+// through RequeueFindingReviewByOperator, which clears the counter.
 func (s *Server) RequeueFindingReview(id int64) error {
 	_, err := s.m.pg.Exec(
 		`UPDATE findings SET review=jsonb_set(COALESCE(review,'{}'::jsonb), '{state}', '"queued"') WHERE id=$1`, id)
+	return err
+}
+
+// RequeueFindingReviewByOperator requeues a finding with a fresh retry budget.
+// An operator asking for another review is a deliberate decision, so the row
+// must not fail again immediately on a counter spent by earlier automatic retries.
+func (s *Server) RequeueFindingReviewByOperator(id int64) error {
+	_, err := s.m.pg.Exec(
+		`UPDATE findings SET review=jsonb_set(jsonb_set(COALESCE(review,'{}'::jsonb), '{state}', '"queued"'), '{retries}', '0') WHERE id=$1`, id)
 	return err
 }
 

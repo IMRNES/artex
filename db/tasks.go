@@ -690,6 +690,28 @@ func (d *DB) SetQueued(id int64, queued bool) error {
 	return d.Dequeue(id, true)
 }
 
+// MarkTaskOrchestrated records that a terminal task has been evaluated for
+// follow-up. It returns true only for the caller that actually set the marker,
+// so two processes running the orchestrator loop do not both evaluate the same
+// task. The marker lives on the task row, not in process memory, so a restart
+// does not make every completed task eligible again.
+func (d *DB) MarkTaskOrchestrated(id int64) (bool, error) {
+	res, err := d.Exec(`UPDATE tasks SET orchestrated_at = now() WHERE id = $1 AND orchestrated_at IS NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// IsTaskOrchestrated reports whether the autonomy orchestrator has already
+// evaluated task id for follow-up.
+func (d *DB) IsTaskOrchestrated(id int64) (bool, error) {
+	var done bool
+	err := d.QueryRow(`SELECT orchestrated_at IS NOT NULL FROM tasks WHERE id = $1`, id).Scan(&done)
+	return done, err
+}
+
 // SetStatus updates a task's lifecycle status. Entering a terminal state
 // (done/failed/timeout) stamps completed_at once (COALESCE keeps the first stamp
 // stable); moving back to a non-terminal state clears it, so a re-run has no stale
@@ -699,7 +721,8 @@ func (d *DB) SetStatus(id int64, status string) error {
 UPDATE tasks
    SET status = $1,
        completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END,
-       end_reason = CASE WHEN $1 IN ('done','failed','timeout') THEN end_reason ELSE '' END
+       end_reason = CASE WHEN $1 IN ('done','failed','timeout') THEN end_reason ELSE '' END,
+       orchestrated_at = CASE WHEN $1 IN ('done','failed','timeout') THEN orchestrated_at ELSE NULL END
  WHERE id = $2`, status, id)
 	return err
 }

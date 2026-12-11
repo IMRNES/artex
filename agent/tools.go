@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ var cveRe = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
 
 // cweRe validates CWE-NNN identifiers (Strix-style).
 var cweRe = regexp.MustCompile(`^CWE-\d+$`)
+var intentNonAlnumRe = regexp.MustCompile(`[^a-z0-9]+`)
 
 // compactIntents distills intents to {id, summary, state, asset_ids, parents,
 // yields} so the planner sees both the direction and its LINEAGE — parents (the
@@ -1422,33 +1424,33 @@ type intentItem struct {
 // parent_ids empty for a top-level brand-new direction; it falls back to the origin
 // fact. This enforces at the creation path that "every intent links to a fact node and
 // is finding-driven rather than planned out of thin air".
-func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
+func (t *ToolSet) addOneIntent(it intentItem) (int64, bool, error) {
 	if strings.TrimSpace(it.Summary) == "" {
-		return 0, fmt.Errorf("summary must not be empty")
+		return 0, false, fmt.Errorf("summary must not be empty")
 	}
 	if err := t.checkClosedHypothesis(it); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if err := t.checkActiveLeaseForNewIntent(it); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	gateWarn, err := t.checkGateConstantIntent(it)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	capWarn, err := t.checkIntentCapabilities(it)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	// Validate anchors first (before creating the node, so a bad anchor leaves no orphan intent).
 	parents := pidList(it.ParentIDs)
 	for _, pidv := range parents {
 		n, err := t.ts.GetNodeWithSources(pidv)
 		if err != nil || n == nil {
-			return 0, fmt.Errorf("parent_id %d does not exist in this task or directly related tasks: parent_ids must be ids of existing [fact/finding] nodes; leave parent_ids empty for a top-level brand-new direction", pidv)
+			return 0, false, fmt.Errorf("parent_id %d does not exist in this task or directly related tasks: parent_ids must be ids of existing [fact/finding] nodes; leave parent_ids empty for a top-level brand-new direction", pidv)
 		}
 		if n.Kind != db.KindFact && n.Kind != db.KindFinding {
-			return 0, fmt.Errorf("parent_id %d is a %q node and cannot anchor an intent: intents can only anchor on confirmed [fact/finding] nodes, not on intents/goals/hints; leave parent_ids empty for a top-level brand-new direction", pidv, n.Kind)
+			return 0, false, fmt.Errorf("parent_id %d is a %q node and cannot anchor an intent: intents can only anchor on confirmed [fact/finding] nodes, not on intents/goals/hints; leave parent_ids empty for a top-level brand-new direction", pidv, n.Kind)
 		}
 	}
 	priority := it.Priority
@@ -1461,7 +1463,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if t.as != nil && len(anchors) > 0 {
 		hits, err := t.as.CheckAssetsIntercept(t.taskID, anchors)
 		if err != nil {
-			return 0, fmt.Errorf("asset interception check failed: %w", err)
+			return 0, false, fmt.Errorf("asset interception check failed: %w", err)
 		}
 		if len(hits) > 0 {
 			var b strings.Builder
@@ -1469,8 +1471,15 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			for _, h := range hits {
 				fmt.Fprintf(&b, "\n - %s", h.Describe())
 			}
-			return 0, fmt.Errorf("%s", b.String())
+			return 0, false, fmt.Errorf("%s", b.String())
 		}
+	}
+	// Idempotent dedup: do not create a new open/running intent when an identical
+	// direction (same summary, same asset set) is already queued or in flight.
+	// Quiet-mode only suppresses edge rounds, not heartbeats, so without this a
+	// planner can re-emit the same direction on every heartbeat.
+	if dup, ok := t.duplicateOpenIntent(it.Summary, anchors); ok {
+		return dup, false, nil
 	}
 	payload := map[string]any{"summary": it.Summary}
 	if it.NotBefore != "" {
@@ -1496,7 +1505,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	}
 	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	// upstream lineage: link each (validated) fact/finding parent → this intent, so
 	// "multiple facts combine into one new intent" is expressible.
@@ -1511,7 +1520,67 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			_ = t.ts.Link(origin, db.RelDerivedFrom, id)
 		}
 	}
-	return id, nil
+	return id, true, nil
+}
+
+// duplicateOpenIntent returns the id of an existing open/running intent in the
+// same exploration whose summary (normalized) and asset set match it.Summary /
+// anchors, or (0, false) when none exists. It makes addIntent idempotent across
+// planner rounds so unchanged goals cannot emit duplicate directions on every
+// heartbeat (quiet-mode skips edge rounds but not heartbeats).
+func (t *ToolSet) duplicateOpenIntent(summary string, assetIDs []int64) (int64, bool) {
+	if t.ts == nil {
+		return 0, false
+	}
+	intents, err := t.ts.ListByKind(db.KindIntent, 1000)
+	if err != nil {
+		return 0, false
+	}
+	wantSum := normalizeIntentSummary(summary)
+	wantAssets := normalizeIntentAssetSet(assetIDs)
+	for _, in := range intents {
+		if in.State != "open" && in.State != "running" {
+			continue
+		}
+		var p struct {
+			Summary  string  `json:"summary"`
+			AssetIDs []int64 `json:"asset_ids"`
+		}
+		_ = json.Unmarshal(in.Payload, &p)
+		if normalizeIntentSummary(p.Summary) != wantSum {
+			continue
+		}
+		if normalizeIntentAssetSet(p.AssetIDs) != wantAssets {
+			continue
+		}
+		return in.ID, true
+	}
+	return 0, false
+}
+
+func normalizeIntentSummary(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = intentNonAlnumRe.ReplaceAllString(s, "_")
+	return strings.Trim(s, "_")
+}
+
+func normalizeIntentAssetSet(ids []int64) string {
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id > 0 {
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				out = append(out, id)
+			}
+		}
+	}
+	slices.Sort(out)
+	parts := make([]string, len(out))
+	for i, id := range out {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	return "ids:" + strings.Join(parts, ",")
 }
 
 func (t *ToolSet) addIntent() actool.CoreTool {
@@ -1548,13 +1617,15 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			errs := map[string]string{}
 			createdAny := false
 			for i, it := range items {
-				id, err := t.addOneIntent(it)
+				id, created, err := t.addOneIntent(it)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
 				ids[i] = id
-				createdAny = true
+				if created {
+					createdAny = true
+				}
 			}
 
 			// A human drops an intent directly via the main agent → if the task is done
