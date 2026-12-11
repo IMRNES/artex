@@ -216,9 +216,12 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 	}
 	task.updateLifecycle(func(state *taskLifecycleState) { state.Status = "running" })
 	// The original deadline is 2s away and cached by the engine, as after the
-	// first real run.
+	// first real run. The window must stay wider than one second: the engine
+	// compares deadlines at whole-second granularity (time.Unix(dl, 0)), so a
+	// 1s window leaves no margin after the fractional part is dropped and the
+	// "has not settled yet" check below races the truncation.
 	var orig time.Time
-	if err := pg.QueryRow(`UPDATE tasks SET deadline_at=now()+interval '1 second' WHERE id=$1 RETURNING deadline_at`, id).Scan(&orig); err != nil {
+	if err := pg.QueryRow(`UPDATE tasks SET deadline_at=now()+interval '2 seconds' WHERE id=$1 RETURNING deadline_at`, id).Scan(&orig); err != nil {
 		t.Fatal(err)
 	}
 	task.updateLifecycle(func(state *taskLifecycleState) { state.DeadlineAt = orig.Unix() })
@@ -229,7 +232,7 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 	if _, err := s.applyTaskControl(task, "pause"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(1100 * time.Millisecond) // the original deadline passes while paused
+	time.Sleep(2100 * time.Millisecond) // the original deadline passes while paused
 	if _, err := s.applyTaskControl(task, "resume"); err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +241,7 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 	if err := pg.QueryRow(`SELECT deadline_at FROM tasks WHERE id=$1`, id).Scan(&credited); err != nil {
 		t.Fatal(err)
 	}
-	if credited.Sub(orig) < 1000*time.Millisecond {
+	if credited.Sub(orig) < 2000*time.Millisecond {
 		t.Fatalf("resume did not credit the paused interval: orig=%v credited=%v", orig, credited)
 	}
 	if got := s.engine.taskDeadline(task); got != credited.Unix() {
