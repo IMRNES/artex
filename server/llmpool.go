@@ -235,6 +235,16 @@ func (h *healthSync) loop(ctx context.Context) {
 		if delay <= 0 {
 			delay = time.Second
 		}
+		// A wake left in the buffer by enqueue must not skip the retry delay: it
+		// is the token that woke the loop for this batch, not a new op. Drain it
+		// before arming the timer, or a burst during an outage retries in
+		// microseconds and the delay never applies.
+		if failed {
+			select {
+			case <-h.wake:
+			default:
+			}
+		}
 		var retry <-chan time.Time
 		if failed {
 			retry = time.After(delay)

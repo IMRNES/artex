@@ -94,6 +94,7 @@ func TestHealthSyncRetriesFailedSave(t *testing.T) {
 		func(int64) error { return nil },
 		20*time.Millisecond,
 	)
+	start := time.Now()
 	h.enqueue(3, healthOp{st: llmpool.State{Fails: 2, LastError: "blip"}})
 	select {
 	case <-done:
@@ -104,6 +105,13 @@ func TestHealthSyncRetriesFailedSave(t *testing.T) {
 	defer mu.Unlock()
 	if calls < 2 {
 		t.Fatalf("save calls=%d, want a retry", calls)
+	}
+	// The retry must wait out retryAfter. enqueue's wake token is still in the
+	// buffer when the loop finishes the failed batch, so a loop that selects on
+	// it retries in microseconds and the delay is decorative. The window is wide
+	// because a loaded runner may overshoot the 20ms, never undershoot it.
+	if waited := time.Since(start); waited < 15*time.Millisecond {
+		t.Fatalf("retry after %v, want it to wait out the 20ms retryAfter", waited)
 	}
 }
 
