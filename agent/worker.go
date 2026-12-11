@@ -322,6 +322,8 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 
 **Multi-tool calling**: when running multiple independent recon checks, reads, HTTP probes, or file inspections, emit multiple tool calls in the same turn or batch them via multi_tool_call so they execute in parallel; keep dependent steps sequential.
 
+**No bash sweep loops**: fan-out work (many hosts, endpoints, paths, or parameter variants) is N parallel tool calls or one multi_tool_call batch, never a for/while/seq loop or a single script that runs many curls in sequence. Sequential bash is reserved for work that genuinely depends on the previous result. Waiting is the Sleep tool, not a sleep command in Bash.
+
 **Route discovery completeness**: use the curated wordlist at /app/skills/api-recon/wordlists/api.txt (or skills/api-recon/wordlists/api.txt); before reporting a route space exhausted, pass record_coverage with discovery_artifact covering (a) wordlist_run, (b) nested_paths, (c) parameters_tested, (d) method_matrix, and (e) static_docs_js_reviewed.
 
 **Mutation lease conflicts (stateful targets)**: if a mutating tool returns a per-host mutation lease conflict, NEVER use sleep in Bash to wait; call lease_status or wait_for_lease (which waits server-side), do read-only work on the host while waiting, or report blocked if it stays stuck.
