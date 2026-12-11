@@ -257,15 +257,38 @@ jobs:
         run: |
           set -euo pipefail
           repo="${{ github.repository }}"
+          # A rerun of this job after the tag step already succeeded must not
+          # fail on "Reference already exists", and must not silently re-point
+          # an existing tag at a different commit. Check first: if the ref is
+          # there and names this commit, the tag is already done.
+          existing=$(gh api "repos/$repo/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"' 2>/dev/null || true)
+          if [ -n "$existing" ]; then
+            type=${existing%% *}
+            sha=${existing#* }
+            # An annotated tag's ref points at the tag object, which points at
+            # the commit; a lightweight tag's ref points at the commit itself.
+            if [ "$type" = "tag" ]; then
+              sha=$(gh api "repos/$repo/git/tags/$sha" --jq .object.sha 2>/dev/null || true)
+            fi
+            if [ "$sha" = "$GITHUB_SHA" ]; then
+              echo "tag $TAG already names $GITHUB_SHA ($type)"
+              exit 0
+            fi
+            echo "::error::tag $TAG already exists and names $sha, not $GITHUB_SHA"
+            exit 1
+          fi
           tag_obj=$(gh api --method POST "repos/$repo/git/tags" \
             -f tag="$TAG" -f message="$TAG" \
             -f object="$GITHUB_SHA" -f type=commit --jq .sha)
           gh api --method POST "repos/$repo/git/refs" \
             -f ref="refs/tags/$TAG" -f sha="$tag_obj"
           echo "tagged $GITHUB_SHA as $TAG (annotated, $tag_obj)"
-      - uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: dist/*.zip
+      # The transparency log is a third party: a 5xx from Rekor is an outage,
+      # not a bad build. Attesting before publishing made that outage withhold
+      # the release (v0.29.3), so the artifact is published first and attested
+      # after, and an attestation failure is reported without discarding a
+      # release that is otherwise complete. The image's own provenance is
+      # separate and unaffected.
       - name: Release body from CHANGELOG.md
         env:
           TAG: ${{ needs.version.outputs.tag }}
@@ -296,6 +319,13 @@ jobs:
             dist/SHA256SUMS
           generate_release_notes: false
           body_path: ${{ runner.temp }}/release-body.md
+      # Last, and allowed to fail: the release above is complete without it.
+      # `continue-on-error` marks the step failed without failing the job, so an
+      # outage is visible in the run without withholding a published release.
+      - uses: actions/attest-build-provenance@v2
+        continue-on-error: true
+        with:
+          subject-path: dist/*.zip
 
   # The image the host actually runs. Built from the same Dockerfile a developer
   # would use locally.
