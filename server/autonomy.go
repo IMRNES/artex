@@ -232,6 +232,8 @@ func (am *AutonomyManager) SetConfig(cfg AutonomyConfig) error {
 }
 
 // Active reports whether global autonomy and the named layer are enabled.
+// An unknown layer name reports false: a typo must not silently enable an
+// autonomous action the operator never turned on.
 func (am *AutonomyManager) Active(layer string) bool {
 	if am == nil {
 		return false
@@ -258,7 +260,7 @@ func (am *AutonomyManager) Active(layer string) bool {
 	case "critique":
 		return cfg.AutoCritique
 	default:
-		return true
+		return false
 	}
 }
 

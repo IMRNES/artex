@@ -12,14 +12,21 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-func aiAutoScopeEnabled(_ any) bool {
+// aiAutoScopeEnabled reports whether AI-initiated scope additions are approved
+// automatically. It follows the Full-Auto autonomy config, not the environment
+// alone: with autonomy off no agent runs, so auto-approving a scope entry there
+// would grant access the operator never enabled. ARTEX_AI_AUTO_SCOPE remains the
+// explicit override for a deployment that wants it without the rest of Full-Auto.
+func aiAutoScopeEnabled(autonomy *AutonomyManager) bool {
 	if raw := strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_AI_AUTO_SCOPE"))); raw != "" {
 		switch raw {
 		case "0", "false", "off", "no":
 			return false
+		case "1", "true", "on", "yes":
+			return true
 		}
 	}
-	return true
+	return autonomy != nil && autonomy.Active("approve")
 }
 
 func hostInTaskScopeRows(host string, scopes []db.TaskScope) bool {

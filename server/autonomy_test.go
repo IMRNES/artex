@@ -58,6 +58,11 @@ func TestAutonomyConfigDefaultsClampAndActive(t *testing.T) {
 		t.Fatalf("unexpected Active layer states: setup=%v approve=%v post=%v orch=%v",
 			am.Active("setup"), am.Active("approve"), am.Active("post_finding"), am.Active("orchestrate"))
 	}
+	// An unknown layer must fail closed even with the master switch on: a typo
+	// in a layer name must not read as "enabled".
+	if am.Active("typo_layer") {
+		t.Fatal("an unknown autonomy layer must report inactive")
+	}
 }
 
 func TestAutonomyCapsAndDedup(t *testing.T) {
@@ -464,6 +469,9 @@ func TestAutonomyTimeoutConfigAndCounters(t *testing.T) {
 }
 
 func TestDeadlineCoordinatorPreTimeoutHookExtendsDeadline(t *testing.T) {
+	origPoll := deadlinePollInterval
+	deadlinePollInterval = 25 * time.Millisecond
+	t.Cleanup(func() { deadlinePollInterval = origPoll })
 	e := NewEngine(nil)
 	m := &Manager{tasks: map[string]*Task{}}
 	e.m = m
@@ -479,12 +487,12 @@ func TestDeadlineCoordinatorPreTimeoutHookExtendsDeadline(t *testing.T) {
 	e.SetPreTimeoutHook(func(_ context.Context, _ *Task) (int64, bool) {
 		calls++
 		if calls == 1 {
-			return time.Now().Add(1500 * time.Millisecond).Unix(), true
+			return time.Now().Add(1200 * time.Millisecond).Unix(), true
 		}
 		return 0, false
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
@@ -492,7 +500,7 @@ func TestDeadlineCoordinatorPreTimeoutHookExtendsDeadline(t *testing.T) {
 		e.deadlineCoordinator(ctx, task)
 	}()
 
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	if e.isSettling(task.ID) {
 		t.Fatal("task entered settling before extended deadline")
 	}
