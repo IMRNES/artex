@@ -261,14 +261,18 @@ jobs:
           # fail on "Reference already exists", and must not silently re-point
           # an existing tag at a different commit. Check first: if the ref is
           # there and names this commit, the tag is already done.
-          existing=$(gh api "repos/$repo/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"' 2>/dev/null || true)
-          if [ -n "$existing" ]; then
+          #
+          # The existence test is the exit status, not empty output: on a 404
+          # `gh api` writes the error body to stdout, so a `-n "$out"` test
+          # reads a missing tag as present (that is what failed v0.29.4).
+          if existing=$(gh api "repos/$repo/git/ref/tags/$TAG" \
+                           --jq '"\(.object.type) \(.object.sha)"' 2>/dev/null); then
             type=${existing%% *}
             sha=${existing#* }
             # An annotated tag's ref points at the tag object, which points at
             # the commit; a lightweight tag's ref points at the commit itself.
             if [ "$type" = "tag" ]; then
-              sha=$(gh api "repos/$repo/git/tags/$sha" --jq .object.sha 2>/dev/null || true)
+              sha=$(gh api "repos/$repo/git/tags/$sha" --jq .object.sha)
             fi
             if [ "$sha" = "$GITHUB_SHA" ]; then
               echo "tag $TAG already names $GITHUB_SHA ($type)"
