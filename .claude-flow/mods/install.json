@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "installedAt": "2026-12-11T10:42:12.871Z",
+  "files": {
+    "/home/asephs/Projects/artex/.claude/settings.json": {
+      "plugins": [
+        "ruflo-mods@ruflo",
+        "ruflo-swarm@ruflo",
+        "ruflo-console@ruflo",
+        "ruflo-protector@ruflo"
+      ],
+      "marketplace": true,
+      "env": true,
+      "claudeInstalled": []
+    }
+  }
+}
