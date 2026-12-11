@@ -117,10 +117,32 @@ if [ "$(cat "$APP/.deploy-mode" 2>/dev/null || echo compose)" = "systemd" ]; the
   # in the file name is the tag CI cut, which this script does not know, so the
   # asset is found by the run instead of by name. The API is queried directly:
   # `gh run list --commit` answers an empty list for a run that exists.
+  #
+  # A commit can have more than one Build run: pushing a tag at it starts its
+  # own, whose artifacts belong to the tag ref. Choosing by sha alone picked
+  # that run and failed with "has no pkg-linux-amd64 artifact" while a run for
+  # the branch that does carry it sat beside it. The run is therefore chosen by
+  # what this deploy actually needs — a pkg-linux-amd64 artifact — preferring
+  # the run for this branch, since a tag-push run deploys the same commit but is
+  # not the run the deploy came from.
   command -v gh >/dev/null 2>&1 || die "systemd deploy needs gh on PATH"
-  run_id=$(gh api "repos/IMRNES/artex/actions/runs?head_sha=$sha&per_page=5" \
-    --jq '[.workflow_runs[] | select(.name == "Build")][0].id // empty' 2>/dev/null || true)
-  [ -n "$run_id" ] || die "no Build workflow run found for $sha"
+  branch=${DEPLOY_BRANCH:-main}
+  candidates=$(gh api "repos/IMRNES/artex/actions/runs?head_sha=$sha&per_page=20" \
+    --jq '.workflow_runs[] | select(.name == "Build") | "\(.id) \(.head_branch)"' 2>/dev/null || true)
+  [ -n "$candidates" ] || die "no Build workflow run found for $sha"
+
+  run_id=
+  while read -r id ref; do
+    [ -n "${id:-}" ] || continue
+    has=$(gh api "repos/IMRNES/artex/actions/runs/$id/artifacts" \
+      --jq '[.artifacts[] | select(.name == "pkg-linux-amd64")] | length' 2>/dev/null || echo 0)
+    [ "$has" = "0" ] && continue
+    if [ -z "$run_id" ] || [ "$ref" = "$branch" ]; then
+      run_id=$id
+      [ "$ref" = "$branch" ] && break
+    fi
+  done <<< "$candidates"
+  [ -n "$run_id" ] || die "no Build run for $sha carries a pkg-linux-amd64 artifact"
 
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
