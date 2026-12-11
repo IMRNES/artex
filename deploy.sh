@@ -180,6 +180,21 @@ if [ "$(cat "$APP/.deploy-mode" 2>/dev/null || echo compose)" = "systemd" ]; the
     say "installed $APP/$bin"
   done
 
+  # Record what was installed, then check it again immediately before the
+  # restart. On this host a local hybrid build has rewritten $APP/artex between
+  # install and restart, and the deploy then failed with "the panel did not
+  # become healthy" — naming a symptom while the cause, a binary that was not
+  # the one installed, went unmentioned. The check makes that cause the error.
+  installed_sha=$(sha256sum "$APP/artex" | awk '{print $1}')
+  say "installed artex sha256 $installed_sha"
+  assert_binary_unchanged() {
+    local now
+    now=$(sha256sum "$APP/artex" | awk '{print $1}')
+    if [ "$now" != "$installed_sha" ]; then
+      die "another process replaced $APP/artex after this deploy installed it (installed $installed_sha, found $now); something else is building on this host — stop it, then redeploy"
+    fi
+  }
+
   # The units travel with the commit, like the compose file does.
   for unit in artex.service artex-runner.service; do
     if curl -fsSL --max-time 30 "$RAW/$sha/docs/examples/$unit" -o "$tmp/$unit"; then
@@ -194,10 +209,14 @@ if [ "$(cat "$APP/.deploy-mode" 2>/dev/null || echo compose)" = "systemd" ]; the
   done
 
   say "── restart ──"
+  # Before touching the running panel: the binary about to be started must be
+  # the one this deploy installed.
+  assert_binary_unchanged
   # Stop the panel first so running workers get AbortShutdown cleanly before
   # artex-runner stops (avoiding false AbortSandboxUnavailable task pauses).
   systemctl stop artex || true
   systemctl restart artex-runner || die "artex-runner failed to restart"
+  assert_binary_unchanged
   systemctl start artex || die "artex failed to start"
   if wait_healthy; then
     say "healthy"
