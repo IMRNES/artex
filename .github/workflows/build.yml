@@ -84,9 +84,12 @@ jobs:
             echo "releasing the tag that was pushed: $tag"
           else
             # Exit 3 means this commit is already the one the last tag points
-            # at, so there is nothing new to release.
-            if ! tag=$(bash scripts/next-version.sh); then
-              status=$?
+            # at, so there is nothing new to release. Capture the exit status
+            # directly: `status=$?` inside the `then` branch reads the negated
+            # `if` condition (always 0), not next-version's code, which masks
+            # real failures as success and silently skips the release.
+            tag=$(bash scripts/next-version.sh) || status=$?
+            if [ -n "${status:-}" ]; then
               if [ "$status" -eq 3 ]; then
                 echo "no new commits since the last tag; nothing to release"
                 exit 0

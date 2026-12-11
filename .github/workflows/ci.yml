@@ -33,6 +33,10 @@ jobs:
     # of this job's fixed cost.
     steps:
       - uses: actions/checkout@v4
+        with:
+          # gofmt walks every tracked .go file; a shallow checkout (fetch-depth 1)
+          # lists nothing tracked, so the check vacuously passes.
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -47,12 +51,6 @@ jobs:
       # still fails here even though no test runs.
       - run: go build ./...
       - run: go vet ./...
-
-  # The newest Go release is checked nightly in go-stable.yml, not here. It was
-  # the longest job in this file (6.4 min against a 7.5 min gate) and advisory
-  # (continue-on-error), so it lengthened every merge and every deploy to catch
-  # a toolchain regression that no commit in this repository caused. See that
-  # file for the failure it was added for (#276).
 
   govulncheck:
     name: govulncheck
