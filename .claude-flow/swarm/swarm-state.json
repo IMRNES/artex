@@ -1,0 +1,28 @@
+{
+  "swarms": {
+    "swarm-1796986724662-x61hm6": {
+      "swarmId": "swarm-1796986724662-x61hm6",
+      "topology": "hierarchical-mesh",
+      "maxAgents": 6,
+      "status": "terminated",
+      "agents": [
+        "agent-1796986735767-xxvczj",
+        "agent-1796986736011-gpblzn",
+        "agent-1796986736060-li05rt",
+        "agent-1796986736116-kdz2vk"
+      ],
+      "tasks": [],
+      "config": {
+        "topology": "hierarchical-mesh",
+        "maxAgents": 6,
+        "strategy": "specialized",
+        "communicationProtocol": "message-bus",
+        "autoScaling": true,
+        "consensusMechanism": "majority"
+      },
+      "createdAt": "2026-12-11T10:58:44.662Z",
+      "updatedAt": "2026-12-11T11:00:54.296Z"
+    }
+  },
+  "version": "3.0.0"
+}

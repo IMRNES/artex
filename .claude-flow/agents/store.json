@@ -1,0 +1,60 @@
+{
+  "agents": {
+    "agent-1796986735767-xxvczj": {
+      "agentId": "agent-1796986735767-xxvczj",
+      "agentType": "reviewer",
+      "name": "reviewer",
+      "status": "terminated",
+      "health": 1,
+      "taskCount": 0,
+      "config": {},
+      "createdAt": "2026-12-11T10:58:55.921Z",
+      "domain": "ci-workflow-audit",
+      "model": "opus",
+      "modelRoutedBy": "router",
+      "provider": "anthropic"
+    },
+    "agent-1796986736011-gpblzn": {
+      "agentId": "agent-1796986736011-gpblzn",
+      "agentType": "system-architect",
+      "name": "architect",
+      "status": "terminated",
+      "health": 1,
+      "taskCount": 0,
+      "config": {},
+      "createdAt": "2026-12-11T10:58:56.012Z",
+      "domain": "ci-workflow-design",
+      "model": "opus",
+      "modelRoutedBy": "router",
+      "provider": "anthropic"
+    },
+    "agent-1796986736060-li05rt": {
+      "agentId": "agent-1796986736060-li05rt",
+      "agentType": "coder",
+      "name": "coder",
+      "status": "terminated",
+      "health": 1,
+      "taskCount": 0,
+      "config": {},
+      "createdAt": "2026-12-11T10:58:56.063Z",
+      "domain": "ci-workflow-implementation",
+      "model": "opus",
+      "modelRoutedBy": "router"
+    },
+    "agent-1796986736116-kdz2vk": {
+      "agentId": "agent-1796986736116-kdz2vk",
+      "agentType": "tester",
+      "name": "tester",
+      "status": "terminated",
+      "health": 1,
+      "taskCount": 0,
+      "config": {},
+      "createdAt": "2026-12-11T10:58:56.117Z",
+      "domain": "ci-workflow-validation",
+      "model": "sonnet",
+      "modelRoutedBy": "router",
+      "provider": "anthropic"
+    }
+  },
+  "version": "3.0.0"
+}
