@@ -2675,9 +2675,9 @@ func (t *ToolSet) addHint() actool.CoreTool {
 
 // killWorkTool lets the planner terminate a single running work (by intent id).
 func (t *ToolSet) killWorkTool() actool.CoreTool {
-	return t.writeExpTool("kill_work", "Terminate a running intent (work). Used to stop off-track/meaningless exploration; the terminated intent is marked stopped and won't be re-claimed automatically. Check what it's doing with get_worker_output before deciding.",
+	return t.writeExpTool("kill_work", "Terminate a running intent (work). Use only when its direction is clearly wrong or the operator asks to abort it. Before deciding, inspect get_worker_output and get_worker_trace. Missing or unchanged output, a pending tool call, elapsed time, or browser contention alone do not show that a live worker is stuck; steer an active worker when it needs a course correction. The planner cannot kill work with a fresh worker heartbeat; the main agent may honor an explicit operator abort. A stopped intent will not be re-claimed automatically.",
 		obj(map[string]any{"intent_id": idp("the id of the intent to terminate (= the work handle)")}, "intent_id"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.killWork == nil {
 				return actool.Errorf("kill_work is currently unavailable"), nil
 			}
@@ -2692,6 +2692,15 @@ func (t *ToolSet) killWorkTool() actool.CoreTool {
 			node, err := t.ts.GetNode(id)
 			if err != nil || node == nil || node.Kind != db.KindIntent {
 				return actool.Errorf("intent_id must be an intent of this task (related-task intents are read-only)"), nil
+			}
+			if t.worker == "planner" {
+				status, err := t.ts.WorkerStatusContext(ctx, id)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if status != nil && status.WorkerAlive {
+					return actool.Errorf(fmt.Sprintf("intent %d still has a fresh worker heartbeat (%d seconds old); kill_work refused. Wait for it or use steer_work for a real course correction", id, *status.HeartbeatAgeSeconds)), nil
+				}
 			}
 			if err := t.killWork(id); err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -2738,11 +2747,11 @@ func (t *ToolSet) steerWorkTool() actool.CoreTool {
 		})
 }
 
-// getWorkerOutput returns a work's final (or as-of-abort) conclusion text by intent id.
+// getWorkerOutput returns a work's status and latest persisted output by intent id.
 func (t *ToolSet) getWorkerOutput() actool.CoreTool {
-	return t.readExpTool("get_worker_output", "Fetch the final output conclusion of an intent (work) in this task or a directly related task. Related-task results carry source_task_id/inherited=true and are read-only. A normally finished work returns its summary; a terminated (stopped)/failed work returns its last output as of abort.",
+	return t.readExpTool("get_worker_output", "Inspect an intent's current execution status and latest persisted output. Reports state, worker heartbeat liveness, latest activity, any tool calls still awaiting results, and interim output. For running work, latest_output is not a final conclusion; only terminal work returns final_text. A fresh heartbeat proves the worker is alive even if output has not changed. Related-task results carry source_task_id/inherited=true and are read-only.",
 		obj(map[string]any{"intent_id": idp("intent id (= the work handle)")}, "intent_id"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				IntentID json.RawMessage `json:"intent_id"`
 			}
@@ -2758,42 +2767,40 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 			if intentNode == nil || intentNode.Kind != db.KindIntent {
 				return actool.Errorf("intent_id does not belong to this task or its directly related tasks"), nil
 			}
-			acts, _, err := t.ts.ActivityListWithSources(id, 0, 1000)
+			status, err := t.ts.WorkerStatusWithSourcesContext(ctx, id)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			var chosen, fallback *db.Activity
-			for i := range acts {
-				switch acts[i].Kind {
-				case "result":
-					chosen = &acts[i]
-					fallback = &acts[i]
-				case "text":
-					fallback = &acts[i]
-				}
-			}
-			pick := chosen
-			if pick == nil {
-				pick = fallback
-			}
-			if pick == nil {
-				if intentNode.Inherited {
-					return jsonResult(inheritedMap(map[string]any{
-						"intent_id": id, "final_text": "(this work has no output yet)",
-					}, intentNode.SourceTaskID))
-				}
-				return actool.Text("(this work has no output yet)"), nil
-			}
-			detail, _ := t.ts.ActivityDetailWithSources(pick.ID)
-			if detail == "" {
-				detail = pick.Summary
+			if status == nil {
+				return jsonResult(map[string]any{"intent_id": id, "state": intentNode.State, "status": "status unavailable; the intent may have changed state"})
 			}
 			result := map[string]any{
-				"intent_id": id, "final_text": detail,
-				"summary": pick.Summary, "is_error": pick.IsError,
+				"intent_id": id, "state": status.State, "owner": status.Owner,
+				"worker_alive": status.WorkerAlive, "pending_tools": status.PendingTools,
 			}
-			if intentNode.Inherited {
-				inheritedMap(result, intentNode.SourceTaskID)
+			if status.HeartbeatAt != nil {
+				result["heartbeat_at"] = status.HeartbeatAt
+				result["heartbeat_age_seconds"] = status.HeartbeatAgeSeconds
+			}
+			if status.LatestActivity != nil {
+				result["last_activity"] = status.LatestActivity
+			}
+			if status.LatestOutput != nil {
+				result["latest_output"] = status.LatestOutput
+				terminal := status.State == "done" || status.State == "blocked" || status.State == "exhausted" || status.State == "stopped"
+				result["output_is_final"] = terminal
+				if terminal {
+					text := status.LatestOutput.Detail
+					if text == "" {
+						text = status.LatestOutput.Summary
+					}
+					result["final_text"] = text
+					result["summary"] = status.LatestOutput.Summary
+					result["is_error"] = status.LatestOutput.IsError
+				}
+			}
+			if status.Inherited {
+				inheritedMap(result, status.SourceTaskID)
 			}
 			return jsonResult(result)
 		})

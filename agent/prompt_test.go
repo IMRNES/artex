@@ -108,3 +108,20 @@ func TestWorkerScannerGuidanceIsCodeOwned(t *testing.T) {
 		t.Fatalf("split layout lost scanner guidance from the static prefix: %v", onSys)
 	}
 }
+
+func TestMainAgentWorkerLivenessGuidanceIsCodeOwned(t *testing.T) {
+	t.Cleanup(func() { SetPromptOverride(nil) })
+	SetPromptOverride(func(k string) (string, bool) {
+		if k == "mainagent" {
+			return "main agent body", true
+		}
+		return "", false
+	})
+
+	sys := mainAgentSystem("goal", "/data", "/data")
+	for _, want := range []string{"Worker intervention rule (code-owned)", "fresh worker heartbeat", "Do not kill or re-dispatch live work", "Browser contention is a temporary wait"} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("main agent system prompt missing %q: %q", want, sys)
+		}
+	}
+}

@@ -190,6 +190,11 @@ func TestLeaseToolsSeededForPlannerAndWorkerAndPolicies(t *testing.T) {
 			t.Fatalf("plannerRoundInput missing %q", want)
 		}
 	}
+	for _, want := range []string{"Worker liveness rule", "fresh heartbeat", "Do not call kill_work", "browser contention"} {
+		if !strings.Contains(roundText, want) {
+			t.Fatalf("plannerRoundInput missing worker-liveness guard %q", want)
+		}
+	}
 	for _, want := range []string{"lease_status", "mutation_leases", "kill_work", "stale"} {
 		if !strings.Contains(plannerDefaultTmpl, want) {
 			t.Fatalf("plannerDefaultTmpl missing %q", want)

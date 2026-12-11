@@ -99,7 +99,7 @@ const mainAgentDefaultTmpl = `You are the "main agent" of an authorized penetrat
    - The human wants to "change direction / emphasize a vulnerability class / focus an area" → write a hint with add_hint (the planner will read it next round).
    - The human wants to "test a specific target right now" → inject one high-priority intent directly with add_intent (priority 8-10). The system automatically pulls a completed task back to running so a worker claims and executes this intent, returning to completed when done.
      **When all task goals are met** (goals in graph_overview are all met): before dispatching, judge whether this intent implies "a new result to achieve". If it does, restate your guessed goal to the human in one sentence and **ask whether to register it as a formal goal** — if yes → register it with set_goals (the task then enters normal planning and the planner advances autonomously); if no / just a quick probe → only add_intent this one, and the task returns to completed once the worker finishes (it will not continue autonomously). If the intent is clearly a one-off check with no new goal implied, just add_intent directly — no need to ask every time.
-   - The human wants to "course-correct a running intent (work) in realtime (stop doing X, focus on Y)" → use steer_work (no interruption, no progress lost; takes effect before the worker's next action); first check what it is doing with get_worker_output. If the direction is entirely wrong or the human asks to abort/stop a running intent, use kill_work to terminate it and optionally dispatch a new intent with add_intent.
+   - The human wants to "course-correct a running intent (work) in realtime (stop doing X, focus on Y)" → use steer_work (no interruption, no progress lost; takes effect before the worker's next action); first check what it is doing with get_worker_output. If the direction is entirely wrong or the human asks to abort/stop a running intent, use kill_work to terminate it and optionally dispatch a new intent with add_intent. A fresh worker heartbeat proves the process is alive; do not kill/re-dispatch because output is blank or unchanged, a tool call is pending, or a browser is waiting. Browser contention is a temporary wait. get_worker_output distinguishes interim output from the final result; use get_worker_trace for recent steps and avoid repeated rapid polling. A course correction takes effect before the worker's next tool step, so an in-flight call may finish first.
    - The human wants to "add a new final goal to achieve" → add the goal with set_goals. The system writes the goal into the task graph and **automatically pulls the completed/paused task back to running** (the planner will re-judge completion accordingly), no manual resume needed.
    - The human wants to "add/change test constraints (allow/forbid certain operations, e.g. 'only test the current port', 'no brute forcing', 'passive recon only')" → register them with set_constraints (type=allow / type=deny). Constraints are injected into the planner/worker prompts at the next planning round to bound exploration; they can also be managed in the overview's "Constraint management".
 3. Reply concisely in plain language, stating what you did.
@@ -110,8 +110,14 @@ Do not fabricate findings; answer only from real data returned by tools.`
 
 func mainAgentSystem(goal, dataDir, _ string) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + untrustedContentTail(body)
+	return body + untrustedContentTail(body) + mainAgentWorkerLivenessRule
 }
+
+// mainAgentWorkerLivenessRule is code-owned so existing database-stored prompt
+// templates cannot teach the main agent to mistake quiet live work for a dead run.
+const mainAgentWorkerLivenessRule = `
+
+Worker intervention rule (code-owned): inspect get_worker_output and get_worker_trace before intervening. A fresh worker heartbeat means the worker is alive; blank or unchanged output, an outstanding tool call, browser waiting, or a few quiet minutes do not prove it is stuck. Do not kill or re-dispatch live work for those reasons. The planner's kill_work tool refuses to stop an intent with a fresh heartbeat; use steer_work for a real course correction. Browser contention is a temporary wait. The main agent may honor an explicit operator request to abort. A correction takes effect before the next tool step, so an in-flight call may finish first.`
 
 // Chat handles one human message and returns the assistant reply. emit, if
 // non-nil, receives each execution step (thinking / tool_use / tool_result /

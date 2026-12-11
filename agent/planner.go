@@ -201,7 +201,7 @@ func plannerRoundInputWithClock(lead, situational, todos, goal, constraints stri
 }
 
 func plannerRoundInput(lead, situational, todos, goal, constraints string) string {
-	return lead + situational + "\n\nJudge the goals from the situation above. When a goal is [truly met] (the goal's deliverable obtained / the goal's vulnerability confirmed), mark each with prove_goal. **Round acceptance: dispatch useful work or register a validated prerequisite wait when the goal remains unmet and the queue is empty.** Never generate variants of a hypothesis listed in closed_hypotheses unless new evidence justifies reopening it. Plan from capability gaps (goal -> capabilities_required vs capabilities_held -> intent with gains/consumes); never assume a capability in capabilities_closed. A capability here is an exploitation capability: a power obtained over the target (actor can do action on object), not a permission granted to this agent. After a gate_constant fact, never brute-force or sweep more values on that route; switch hypothesis class (source the identity or credential elsewhere) and cite the gate_constant fact id. In strict mode, add_intent requires hypothesis_id or reopen_reason. Never declare a route space exhausted from shallow 404s; require a complete 5-part record_coverage discovery_artifact first (skills/api-recon/wordlists/api.txt, nested_paths, parameters_tested, method_matrix, static_docs_js_reviewed). Before adding a mutating intent on a host that already has an active lease (mutation_leases in graph_overview or lease_status), either pick a read-only direction on that host, skip adding a competing mutating intent until the holder finishes, or call kill_work on the holder if lease_status reports it stale." +
+	return lead + situational + "\n\nJudge the goals from the situation above. When a goal is [truly met] (the goal's deliverable obtained / the goal's vulnerability confirmed), mark each with prove_goal. **Round acceptance: dispatch useful work or register a validated prerequisite wait when the goal remains unmet and the queue is empty.** Never generate variants of a hypothesis listed in closed_hypotheses unless new evidence justifies reopening it. Plan from capability gaps (goal -> capabilities_required vs capabilities_held -> intent with gains/consumes); never assume a capability in capabilities_closed. A capability here is an exploitation capability: a power obtained over the target (actor can do action on object), not a permission granted to this agent. After a gate_constant fact, never brute-force or sweep more values on that route; switch hypothesis class (source the identity or credential elsewhere) and cite the gate_constant fact id. In strict mode, add_intent requires hypothesis_id or reopen_reason. Never declare a route space exhausted from shallow 404s; require a complete 5-part record_coverage discovery_artifact first (skills/api-recon/wordlists/api.txt, nested_paths, parameters_tested, method_matrix, static_docs_js_reviewed). Before adding a mutating intent on a host that already has an active lease (mutation_leases in graph_overview or lease_status), either pick a read-only direction on that host, skip adding a competing mutating intent until the holder finishes, or call kill_work on the holder if lease_status reports it stale. **Worker liveness rule:** before considering kill_work or re-dispatch for an intent shown as running, call get_worker_output and inspect its `worker_alive` value. A fresh heartbeat means its worker is still executing. Unchanged or missing output, a pending tool call, browser contention, or a few quiet minutes is not evidence of a stuck worker. Do not call kill_work or re-dispatch while it is live; the tool also refuses this. Use steer_work only for a genuine direction correction. Kill/re-dispatch only after the worker is no longer live or the operator explicitly asks to abort.**" +
 		todos + plannerGoalAnchor(goal, constraints)
 }
 
@@ -378,27 +378,23 @@ func intentSummary(ts *db.ExplorationStore, id int64) string {
 	return "?"
 }
 
-// workerOutput returns the finished worker's conclusion for an intent — the last
-// 'result' (else 'text') activity's full detail, truncated. Same source get_worker_output uses.
+// workerOutput returns a completed worker's conclusion for an intent. The
+// planner only calls this for a done trigger, but it still checks the persisted
+// state so an out-of-order wake-up cannot turn interim output into a conclusion.
 func workerOutput(ts *db.ExplorationStore, id int64) string {
-	acts, _, err := ts.ActivityList(&id, 0, 1000)
+	status, err := ts.WorkerStatusContext(context.Background(), id)
 	if err != nil {
 		return "(failed to fetch output)"
 	}
-	var pick *db.Activity
-	for i := range acts {
-		if acts[i].Kind == "result" {
-			pick = &acts[i]
-		} else if acts[i].Kind == "text" && pick == nil {
-			pick = &acts[i]
-		}
-	}
-	if pick == nil {
+	if status == nil || status.LatestOutput == nil {
 		return "(this work has no output yet)"
 	}
-	out, _ := ts.ActivityDetail(pick.ID)
+	out := status.LatestOutput.Detail
 	if out == "" {
-		out = pick.Summary
+		out = status.LatestOutput.Summary
+	}
+	if status.State != "done" && status.State != "blocked" && status.State != "exhausted" && status.State != "stopped" {
+		return fmt.Sprintf("(worker is still %s; latest persisted output is interim) %s", status.State, truncOutput(out, 600))
 	}
 	return truncOutput(out, 800)
 }
@@ -808,7 +804,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// changed"; instead prompt to review running intents in passing.
 	lead := "There were concrete changes just now (see [The actual changes that triggered this round] below); plan the next steps accordingly:"
 	if len(triggers) == 0 {
-		lead = "This round is a **scheduled patrol (heartbeat) / no concrete change signal** wake-up — the graph may not have anything new. Review running intents in passing: steer_work the long-stalled or off-track ones to correct course, kill_work the ones whose whole direction is wrong to cut losses; then judge the goals and decide whether to add directions:"
+		lead = "This round is a **scheduled patrol (heartbeat) / no concrete change signal** wake-up — the graph may not have anything new. Review running intents in passing: steer active workers only when a real course correction is needed; do not kill or re-dispatch them based on unchanged output or silence. Then judge the goals and decide whether to add directions:"
 		// On a heartbeat/no-change wake-up, if the whole graph has no open or running
 		// intent at all → exploration has stalled (no worker running, no queued
 		// direction). Tell the planner explicitly and force it to add new directions
