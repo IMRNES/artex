@@ -256,18 +256,20 @@ func TestTargetGateAsksAgainOnRebind(t *testing.T) {
 	input := []byte(`{"url":"http://` + key + `/e2e"}`)
 
 	// call runs the gate as the hook does: check, open the request, wait for the
-	// decision. The decision is made from the test once the row is visible.
-	call := func() (intercept.TargetResult, chan struct{}) {
+	// decision. The decision is made from the test once the row is visible, so
+	// call returns before the request settles: the result arrives on the returned
+	// channel instead of through a variable the goroutine and the caller share.
+	call := func() (intercept.TargetResult, chan struct{}, <-chan intercept.TargetResult) {
 		ctx := gatedCtx(task, 60*time.Second)
 		reqs, out := g.m.interceptor.CheckTargets(ctx, task.targetScope(60*time.Second), "WebFetch", input)
 		if out.Code != "" {
-			return out, nil
+			return out, nil, nil
 		}
 		done := make(chan struct{})
-		var res intercept.TargetResult
+		got := make(chan intercept.TargetResult, 1)
 		go func() {
 			defer close(done)
-			res = g.m.interceptor.RequestTargets(ctx, task.targetScope(60*time.Second), "WebFetch", input, reqs, nil)
+			got <- g.m.interceptor.RequestTargets(ctx, task.targetScope(60*time.Second), "WebFetch", input, reqs, nil)
 		}()
 		t.Cleanup(func() {
 			select {
@@ -276,7 +278,7 @@ func TestTargetGateAsksAgainOnRebind(t *testing.T) {
 				t.Error("the request did not settle")
 			}
 		})
-		return res, done
+		return intercept.TargetResult{}, done, got
 	}
 	// awaitRow waits for the open request of the task on key, decides it, and
 	// returns its id.
@@ -291,7 +293,7 @@ func TestTargetGateAsksAgainOnRebind(t *testing.T) {
 		return id
 	}
 
-	if out, done := call(); done == nil {
+	if out, done, _ := call(); done == nil {
 		t.Fatalf("first call: %+v", out)
 	} else {
 		id := awaitRow("allowed", 0)
@@ -303,7 +305,7 @@ func TestTargetGateAsksAgainOnRebind(t *testing.T) {
 	}
 
 	// The approved pin covers the address: the next call asks nothing.
-	if _, done := call(); done != nil {
+	if _, done, _ := call(); done != nil {
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
@@ -316,7 +318,7 @@ func TestTargetGateAsksAgainOnRebind(t *testing.T) {
 	// would after resolveCacheTTL.
 	res.set("api.example.com", "203.0.113.9")
 	g.m.interceptor.SetResolver(res)
-	first, done := call()
+	first, done, _ := call()
 	if done == nil {
 		t.Fatalf("the rebound call: %+v", first)
 	}
@@ -331,7 +333,7 @@ func TestTargetGateAsksAgainOnRebind(t *testing.T) {
 	}
 
 	// The extended pin covers both addresses.
-	if _, done := call(); done != nil {
+	if _, done, _ := call(); done != nil {
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):

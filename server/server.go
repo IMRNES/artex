@@ -209,6 +209,7 @@ type Server struct {
 	// channel coalesces enqueue bursts; the database remains the source of truth.
 	archiveWake     chan struct{}
 	archiveWG       sync.WaitGroup
+	backgroundLoops bool
 	archiveStore    *archivestore.Store
 	archiveStoreErr error
 	side            *sideQuestionState
@@ -253,7 +254,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now),
-		sharedBrowserOn: true}
+		sharedBrowserOn: true, backgroundLoops: true}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
@@ -415,7 +416,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.discoverEmptyMCPsOnStartup()
 	s.restoreTaskRuntimes()
 	go s.reconcileConcurrency()
-	s.startTaskArchiveWorker()
+	if s.backgroundLoops {
+		s.startTaskArchiveWorker()
+	}
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
 	s.wireScopeResolver()     // task authorization scope injected into the judge (target list from the DB)
 	// Ported FORANG subsystems: construct the services their handlers dereference. Both

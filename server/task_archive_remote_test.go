@@ -31,13 +31,14 @@ func TestRemoteArchiveLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
-	s.archiveWG.Wait()
-	s.ctx = context.Background()
+	// A live context, but no background workers: this test calls
+	// runOneTaskArchiveJob directly, and a started worker would both race with
+	// the fields set below and block shutdown waiting for its own loop.
+	ctx := context.Background()
 	client := &stubSandboxClient{}
-	s.sandboxClient, s.sandboxMode = client, sandbox.ModeRequired
+	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir(),
+		WithBackgroundLoops(false), WithSandbox(client, sandbox.ModeRequired))
+	s.archiveWG.Wait()
 	var mu sync.Mutex
 	objects := map[string][]byte{}
 	corrupt, failDelete := false, false

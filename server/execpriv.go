@@ -131,6 +131,16 @@ func WithSharedBrowserAutoStart(on bool) Option {
 	return func(s *Server) { s.sharedBrowserAutoStart = on }
 }
 
+// WithBackgroundLoops controls whether New starts the server's background
+// workers (the task-archive FIFO worker, the ported FORANG loops, the orphan
+// container sweep). Production always leaves it on. A test that drives the
+// workers' internals directly passes false so New does not start goroutines
+// that outlive the test, and one that needs a live context does not deadlock
+// shutdown waiting for a loop that only exits when the context is cancelled.
+func WithBackgroundLoops(on bool) Option {
+	return func(s *Server) { s.backgroundLoops = on }
+}
+
 // WithSharedBrowserLockTimeout configures how long an idle operator take-over
 // lock or ask_operator hold keeps the shared browser before expiring.
 func WithSharedBrowserLockTimeout(d time.Duration) Option {

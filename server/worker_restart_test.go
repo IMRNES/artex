@@ -366,14 +366,15 @@ func TestForceShutdownClaimJournalPreservesChatSession(t *testing.T) {
 }
 
 func TestPauseTaskForSandboxFailureIgnoredDuringShutdown(t *testing.T) {
-	g := newGateServer(t)
+	// The cancelled context is installed before New: shutdown guards read s.ctx
+	// from background loops, so assigning it after New races with them.
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(agent.AbortShutdown)
+	g := newGateServerFull(t, "", ctx)
 	task := g.newTask(t, db.TaskCreateOptions{})
 	if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancelCause(context.Background())
-	g.s.ctx = ctx
-	cancel(agent.AbortShutdown)
 
 	g.s.pauseTaskForSandboxFailure(task.ID, errors.New("runner down"))
 

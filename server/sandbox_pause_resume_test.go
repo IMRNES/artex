@@ -98,9 +98,8 @@ func TestSandboxPausedTaskResumesOnDemand(t *testing.T) {
 // The engine reports it through the hook; the hook itself is what writes the
 // reason (covered by TestSandboxPauseReasonSurvivesReload).
 func TestRunnerDownAtStartReportsSandboxCause(t *testing.T) {
-	g := newGateServer(t)
 	down := &stubSandboxClient{healthEr: sandbox.ErrRunnerUnavailable}
-	g.s.sandboxMode = sandbox.ModeRequired
+	g := newGateServerWithOpts(t, WithSandbox(down, sandbox.ModeRequired))
 	g.s.engine.SetSandbox(down, sandbox.ModeRequired, t.TempDir())
 
 	var gotID string
@@ -130,10 +129,8 @@ func TestRunnerDownAtStartReportsSandboxCause(t *testing.T) {
 // the runner was unreachable is resumed once the runner answers, while a task the
 // operator paused stays paused.
 func TestRestoreResumesOnlySandboxPauses(t *testing.T) {
-	g := newGateServer(t)
 	ready := &stubSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true, Backend: "daytona"}}
-	g.s.sandboxClient = ready
-	g.s.sandboxMode = sandbox.ModeRequired
+	g := newGateServerWithOpts(t, WithSandbox(ready, sandbox.ModeRequired))
 	g.s.engine.SetSandbox(ready, sandbox.ModeRequired, t.TempDir())
 
 	sandboxTask := g.newTask(t, db.TaskCreateOptions{})
@@ -163,10 +160,8 @@ func TestRestoreResumesOnlySandboxPauses(t *testing.T) {
 // A runner that is still down leaves the task paused rather than starting work
 // that cannot run.
 func TestRestoreKeepsSandboxPauseWhileRunnerDown(t *testing.T) {
-	g := newGateServer(t)
 	down := &stubSandboxClient{healthEr: sandbox.ErrRunnerUnavailable}
-	g.s.sandboxClient = down
-	g.s.sandboxMode = sandbox.ModeRequired
+	g := newGateServerWithOpts(t, WithSandbox(down, sandbox.ModeRequired))
 	g.s.engine.SetSandbox(down, sandbox.ModeRequired, t.TempDir())
 
 	task := g.newTask(t, db.TaskCreateOptions{})

@@ -138,6 +138,9 @@ func (s *Server) mintInternalToken() {
 // New(). Each is a no-op until its feature is configured, so starting them all
 // on every boot is safe.
 func (s *Server) startPortedLoops() {
+	if !s.backgroundLoops {
+		return
+	}
 	s.seedDictBuiltins()      // dictionary centre built-in seeds
 	s.seedC2Plugins()         // C2 plugin library (incl. the Windows command set)
 	s.ensureC2AuditTable()    // C2 audit log

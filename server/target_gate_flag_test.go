@@ -35,7 +35,21 @@ func newGateServer(t *testing.T) *gateServer {
 	return newGateServerWithProxy(t, "")
 }
 
+// newGateServerWithOpts builds the gate server with server options applied
+// BEFORE New starts its background loops. A test must not assign s.sandboxMode
+// (or any other field the loops read) after New: cleanupOrphanContainers reads
+// sandboxMode from its own goroutine, so a post-New write is a data race.
+func newGateServerWithOpts(t *testing.T, opts ...Option) *gateServer {
+	t.Helper()
+	return newGateServerFull(t, "", nil, opts...)
+}
+
 func newGateServerWithProxy(t *testing.T, proxyAddr string) *gateServer {
+	t.Helper()
+	return newGateServerFull(t, proxyAddr, nil)
+}
+
+func newGateServerFull(t *testing.T, proxyAddr string, ctx context.Context, opts ...Option) *gateServer {
 	t.Helper()
 	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), proxyAddr)
@@ -43,9 +57,16 @@ func newGateServerWithProxy(t *testing.T, proxyAddr string) *gateServer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(context.Background())
+		cancel() // no task started by these tests ever reaches the engine
+	}
+	// Background loops stay off: they read Server fields (sandboxMode,
+	// sandboxClient, ctx) from their own goroutines, and a test that needs to set
+	// one of those would race with them. The tests that exercise a loop call the
+	// loop's function directly instead.
+	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir(), append([]Option{WithBackgroundLoops(false)}, opts...)...)
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
 		t.Fatal(err)
