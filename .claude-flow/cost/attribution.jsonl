@@ -1,3 +1,0 @@
-{"v":1,"endedAt":1796985330969,"reason":"other","totalUsd":0.065119,"byAgent":{"main":0.065119},"byTool":{"Read":0.028942,"Glob":0.027495,"mcp__hindsight__hindsight_ingest_document":0.005788,"Grep":0.001447,"ToolSearch":0.001447},"refusals":0,"budget":null}
-{"v":1,"endedAt":1796986989531,"reason":"prompt_input_exit","totalUsd":3.105047,"byAgent":{"main":3.105047},"byTool":{"Bash":2.270477,"Read":0.324555,"mcp__ruflo__agent_spawn":0.18546,"Edit":0.18546,"ToolSearch":0.046365,"mcp__ruflo__swarm_init":0.046365,"mcp__ruflo__swarm_shutdown":0.046365},"refusals":0,"budget":null}
-{"v":1,"endedAt":1796987138312,"reason":"other","totalUsd":0.779463,"byAgent":{"main":0.779463},"byTool":{"Bash":0.641911,"Write":0.091702,"ToolSearch":0.045851},"refusals":0,"budget":null}
