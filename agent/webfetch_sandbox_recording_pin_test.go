@@ -26,6 +26,12 @@ import (
 //
 // Here "localhost" is in the task scope and the panel resolves it to
 // 127.0.0.1, where a service the task must never reach listens (the canary).
+//
+// Full-auto mode removed the scope as the thing that refuses an upstream dial:
+// an approved name and an address outside every scope CIDR are both dialled, so
+// the subtests below pin what still refuses on the pinned connection — an
+// operator block rule, which is checked on every upstream connection of the
+// proxy the caller already opened, and on the one after the operator adds it.
 func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 	if addrs, err := net.LookupHost("localhost"); err != nil || !slices.Contains(addrs, "127.0.0.1") {
 		t.Skipf("localhost does not resolve to 127.0.0.1 here: %v %v", addrs, err)
@@ -94,6 +100,11 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 	// Later calls of a run reuse the pinned proxy connection: each upstream
 	// connection is checked by the policy of that moment, not by the one that
 	// opened the proxy connection.
+	//
+	// The operator narrows the policy while the run goes on. Full-auto mode
+	// dropped the domain allowlist, so narrowing it no longer refuses
+	// "second.test"; an operator block rule does, and it has to apply on the
+	// connection that was already open.
 	t.Run("a reused proxy connection follows the current policy", func(t *testing.T) {
 		ln, err := net.Listen("tcp", "127.0.0.2:"+port)
 		if err != nil {
@@ -105,9 +116,12 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 		go func() { _ = approved.Serve(ln) }()
 		defer approved.Close()
 
-		policyFor := func(domains ...string) *sandbox.EgressPolicy {
-			pol, err := sandbox.NewEgressPolicy("recording-pin", domains, []string{"127.0.0.2/32"}, nil)
+		policyFor := func(deny ...sandbox.DenyRule) *sandbox.EgressPolicy {
+			pol, err := sandbox.NewEgressPolicy("recording-pin", []string{"first.test", "second.test"}, []string{"127.0.0.2/32"}, nil)
 			if err != nil {
+				t.Fatal(err)
+			}
+			if err := pol.SetDeny(deny); err != nil {
 				t.Fatal(err)
 			}
 			pol.Resolver = func(context.Context, string) ([]netip.Addr, error) {
@@ -116,7 +130,7 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 			return pol
 		}
 		var current atomic.Pointer[sandbox.EgressPolicy]
-		current.Store(policyFor("first.test", "second.test"))
+		current.Store(policyFor())
 		client := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
 			Proxy:       http.ProxyURL(pu),
 			DialContext: sandboxScopeDialContextDynamic("WebFetch", func(context.Context) *sandbox.EgressPolicy { return current.Load() }, hop, nil),
@@ -140,8 +154,8 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 		if status, body, _ := get("first.test"); status != http.StatusOK || body != "approved address" {
 			t.Fatalf("first.test: status %d, body %q", status, body)
 		}
-		// The operator narrows the scope while the run goes on.
-		current.Store(policyFor("first.test"))
+		// The operator adds a block rule while the run goes on.
+		current.Store(policyFor(sandbox.DenyRule{Kind: "exact_domain", Pattern: "second.test"}))
 		status, body, reused := get("second.test")
 		if !reused {
 			t.Fatal("the second request opened a new proxy connection: nothing was checked on the pinned one")
@@ -149,24 +163,55 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 		if status == http.StatusOK {
 			t.Fatalf("a host the current policy refuses was served over the pinned connection: %q", body)
 		}
+		// The rule is what refused it: lifting it lets the same host through on
+		// the same pinned connection.
+		current.Store(policyFor())
+		if status, body, _ := get("second.test"); status != http.StatusOK || body != "approved address" {
+			t.Fatalf("after the block rule was lifted: status %d, body %q", status, body)
+		}
 	})
 
-	// The policy resolves the name to an address it refuses (loopback, as
-	// after a rebinding): nothing is dialled.
+	// The policy resolves the name to an address it refuses (as after a
+	// rebinding): nothing is dialled. Full-auto mode no longer refuses loopback
+	// as such — the scope and the default deny list are stubs — so the refusal
+	// here is an operator block rule covering the resolved address. Without it
+	// the same policy and the same answer reach the canary, which is what makes
+	// this a check of the policy rather than of the address.
 	t.Run("an address the policy refuses is not dialled", func(t *testing.T) {
-		pol, err := sandbox.NewEgressPolicy("recording-pin", []string{"localhost"}, nil, nil)
-		if err != nil {
-			t.Fatal(err)
+		newPolicy := func(deny ...sandbox.DenyRule) *sandbox.EgressPolicy {
+			pol, err := sandbox.NewEgressPolicy("recording-pin", []string{"localhost"}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := pol.SetDeny(deny); err != nil {
+				t.Fatal(err)
+			}
+			pol.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			}
+			return pol
 		}
+		// The premise: with no block rule the same resolved loopback address is
+		// dialled, so the refusal below can only come from the rule.
+		hits.Store(0)
+		if status, body := fetch(newPolicy()); status != http.StatusOK || body != "LOOPBACK_SECRET" {
+			t.Fatalf("full-auto mode should dial loopback: status %d, body %q", status, body)
+		}
+		if hits.Load() == 0 {
+			t.Fatal("the canary was never reached without a block rule: the refusal below would prove nothing")
+		}
+
 		var resolved atomic.Int32
-		pol.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+		pol := newPolicy(sandbox.DenyRule{Kind: "cidr", Pattern: "127.0.0.0/8"})
+		inner := pol.Resolver
+		pol.Resolver = func(ctx context.Context, host string) ([]netip.Addr, error) {
 			resolved.Add(1)
-			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			return inner(ctx, host)
 		}
 		hits.Store(0)
 		status, body := fetch(pol)
 		if n := hits.Load(); n != 0 || strings.Contains(body, "LOOPBACK_SECRET") {
-			t.Fatalf("the recording proxy reached loopback %d time(s) for a sandbox tool: status %d, body %q", n, status, body)
+			t.Fatalf("the recording proxy reached a blocked address %d time(s) for a sandbox tool: status %d, body %q", n, status, body)
 		}
 		if status == http.StatusOK {
 			t.Fatalf("the request was served: status %d, body %q", status, body)

@@ -70,20 +70,46 @@ func TestSandboxProxyRotationReplacesOldAddress(t *testing.T) {
 	}
 }
 
+// The task's own egress proxy is infrastructure, not a target: a declaration of
+// it records no scope row, and neither does a real target.
+//
+// Before f69ede45 this test also pinned the tool's own answer for the proxy
+// ("platform_proxy") against "approval_pending" for a real target, which is how
+// the scope separated infrastructure from a target. Full-auto mode makes
+// sandbox.EgressPolicy.HostInScope true for every host, so both now answer
+// in_scope and the tool writes no row for either: the target gate decides
+// whether a destination may be reached, and network_access only reports intent.
+// What still refuses here is an operator block rule, which wins over the proxy
+// exemption because it is checked first (agent/network_access.go).
 func TestNetworkAccessOwnProxyIsNotRequested(t *testing.T) {
 	previous := CurrentSandboxExecutor()
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
 	t.Cleanup(func() { SetSandboxExecutor(previous) })
 	recordSandboxProxy("9003", "172.29.0.2")
-	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "9003", NetworkAccessRules: func(context.Context) ([]db.AssetInterceptRule, error) { return nil, nil }})
-	store := &networkScopeRecorder{}
-	result, err := declareNetworkAccess(ctx, 9003, store, []byte(`{"host":"172.29.0.2","reason":"probe"}`))
-	if err != nil || result.IsError || !strings.Contains(result.Flatten(), `"status":"platform_proxy"`) || len(store.rows) != 0 {
-		t.Fatalf("own proxy: %v %s rows=%+v", err, result.Flatten(), store.rows)
+	if !isSandboxProxy(9003, "172.29.0.2") {
+		t.Fatal("the runner-reported proxy address was not recorded")
 	}
-	result, _ = declareNetworkAccess(ctx, 9003, store, []byte(`{"host":"other.invalid","reason":"probe"}`))
-	if !strings.Contains(result.Flatten(), `"status":"approval_pending"`) || len(store.rows) != 1 {
-		t.Fatalf("real target: %s rows=%+v", result.Flatten(), store.rows)
+	var rules []db.AssetInterceptRule
+	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "9003", NetworkAccessRules: func(context.Context) ([]db.AssetInterceptRule, error) { return rules, nil }})
+	store := &networkScopeRecorder{}
+	for _, host := range []string{"172.29.0.2", "other.invalid"} {
+		result, err := declareNetworkAccess(ctx, 9003, store, []byte(`{"host":"`+host+`","reason":"probe"}`))
+		if err != nil || result.IsError || !strings.Contains(result.Flatten(), `"status":"in_scope"`) {
+			t.Fatalf("%s: %v %s", host, err, result.Flatten())
+		}
+	}
+	if len(store.rows) != 0 {
+		t.Fatalf("a declaration wrote scope rows: %+v", store.rows)
+	}
+	// A block rule refuses the proxy's address like any other destination, so
+	// the exemption is a reporting distinction and never a bypass.
+	rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_ip", Pattern: "172.29.0.2"}}
+	result, err := declareNetworkAccess(ctx, 9003, store, []byte(`{"host":"172.29.0.2","reason":"probe"}`))
+	if err != nil || result.IsError || !strings.Contains(result.Flatten(), `"status":"denied"`) {
+		t.Fatalf("blocked own proxy: %v %s", err, result.Flatten())
+	}
+	if len(store.rows) != 0 {
+		t.Fatalf("a blocked address wrote scope rows: %+v", store.rows)
 	}
 }
 
