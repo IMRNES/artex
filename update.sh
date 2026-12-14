@@ -162,7 +162,7 @@ resolve_docker_sock(){
   if [ ! -r "$sock" ] || [ ! -w "$sock" ]; then
     die "the Docker API socket $sock is not readable and writable by $(id -un); add that user to the engine's group or run a rootless engine"
   fi
-  if find -L "$sock" -maxdepth 0 -perm -0002 2>/dev/null | grep -q .; then
+  if [ -n "$(find -L "$sock" -maxdepth 0 -perm -0002 2>/dev/null)" ]; then
     die "the Docker API socket $sock is world-writable; run 'chmod o-w $sock' and rerun"
   fi
   DOCKER_SOCK_RESOLVED="$mount"
@@ -250,7 +250,7 @@ update_local(){
   if command -v npm >/dev/null 2>&1; then
     info "Rebuilding frontend static assets…"
     ( cd web && npm ci --ignore-scripts && npm run build:static )
-    rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
+    rm -rf server/webui/dist && mkdir -p server/webui && cp -R web/out server/webui/dist
     info "Recompiling the embedded single binary (version ${BUILD_VERSION})…"
     CGO_ENABLED=0 go build -tags embedui -trimpath -ldflags "${LDFLAGS}" -o artex ./cmd/artex
   else

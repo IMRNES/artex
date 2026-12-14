@@ -109,7 +109,9 @@ fi
 echo "PASS: dnsmasq --test failure keeps bootstrap-deny in place (fail-closed)"
 
 # Test 3: selftest.sh must exit non-zero when fail > 0
-if ! tail -n 3 "$DIR/selftest.sh" | grep -qE 'fail.*-eq 0|exit'; then
+# A here-string rather than a pipe: `tail | grep -q` trips the pipefail/SIGPIPE
+# race (SC2337), where grep matches early and the pipeline reports 141.
+if ! grep -qE 'fail.*-eq 0|exit' <<<"$(tail -n 3 "$DIR/selftest.sh")"; then
   echo "FAIL: selftest.sh does not exit non-zero when fail > 0"
   exit 1
 fi

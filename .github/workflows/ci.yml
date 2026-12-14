@@ -75,7 +75,31 @@ jobs:
       # update.sh, an unquoted glob in backup.sh's prune), so fail on warnings.
       # deploy.sh runs on the production host, where a syntax error costs a
       # deploy, so it is linted here rather than trusted.
-      - run: shellcheck -S warning install.sh update.sh start.sh build.sh deploy.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/next-version.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-verify.sh scripts/test-build-packaging.sh
+      #
+      # The set is the tracked tree, not a list: a hand-maintained list is how
+      # this step went stale. It named `.github/scripts/bot.sh` and
+      # `scripts/test-bot-context.sh` for three days after the commit that
+      # deleted them, and shellcheck exits 2 on a missing path without linting
+      # anything else — so the gate failed every run and no deploy happened,
+      # while the scripts it was supposed to check were never read. `-z` and
+      # `-0` for the same reason the gofmt step uses them.
+      - name: shellcheck
+        run: |
+          git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
+      # Every harness in scripts/test-*.sh, discovered rather than listed. The
+      # merge that synced upstream (e2c4706b) kept our ci.yml and dropped the
+      # upstream one, which silently removed this job's `test-verify`,
+      # `test-build-packaging` and `test-docker-sock` steps: three harnesses
+      # that guard packaging, the deploy gate and the Docker socket guard then
+      # ran nowhere, and two of them were failing. Discovery means a harness
+      # added later cannot be left unwired the same way.
+      - name: script harnesses
+        run: |
+          for t in scripts/test-*.sh; do
+            echo "::group::$t"
+            bash "$t"
+            echo "::endgroup::"
+          done
 
   web:
     name: Web
@@ -91,10 +115,37 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - run: npx biome ci .
       # Type-check and export: a frontend that does not compile cannot ship, and
       # the panel serves this exact build.
       - run: npx tsc --noEmit
-      - run: npx tsc --noEmit
+      # One step per suite, because the gate must name the suite that failed.
+      # These were dropped by the same merge; `scripts/test-verify.sh` compares
+      # this list against the scripts the verifier runs, which is how the loss
+      # was caught.
+      - run: npm run test:polling
+      - run: npm run test:replay
+      - run: npm run test:upload
+      - run: npm run test:traffic-stream
+      - run: npm run test:sse
+      - run: npm run test:auth
+      - run: npm run test:tamper-hooks
+      - run: npm run test:i18n
+      - run: npm run test:navigation
+      - run: npm run test:chat-filter
+      - run: npm run test:bash
+      - run: npm run test:openai-compatible
+      - run: npm run test:reducers
+      - run: npm run test:scope-approval
+      - run: npm run test:coverage-frontier
+      - run: npm run test:task-egress-view
+      - run: npm run test:activity-merge
+      - run: npm run test:chat-mentions
+      - run: npm run test:format
+      - run: npm run test:http-href
+      - run: npm run test:markdown
+      - run: npm run test:scroll-to-bottom
+      - run: npm run test:query
       - run: npm run build:static
 
   python:

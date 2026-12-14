@@ -75,11 +75,20 @@ $version
 EOF
 : "${patch:=0}"
 
-if printf '%s\n' "$log" | grep -qE '^[A-Za-z]+(\([^)]*\))?!:'; then
+# Match with a here-string, never `producer | grep -q`. Under `set -o pipefail`
+# grep exits on its first match, the producer takes SIGPIPE, and the pipeline
+# reports 141 — so the branch is skipped and the change reads as absent. That is
+# not theoretical on this repository: over the 440-commit v0.29.9..HEAD range
+# the pipe form matched a planted breaking subject only 291-294 times in 300,
+# and a missed one ships a breaking change as a minor bump. A here-string is a
+# file, so there is no pipe to break; 300/300.
+full=$(messages)
+
+if grep -qE '^[A-Za-z]+(\([^)]*\))?!:' <<<"$log"; then
   major=$((major + 1)); minor=0; patch=0
-elif messages | grep -qE '^BREAKING[ -]CHANGE:'; then
+elif grep -qE '^BREAKING[ -]CHANGE:' <<<"$full"; then
   major=$((major + 1)); minor=0; patch=0
-elif printf '%s\n' "$log" | grep -qiE '^feat(\([^)]*\))?:'; then
+elif grep -qiE '^feat(\([^)]*\))?:' <<<"$log"; then
   minor=$((minor + 1)); patch=0
 else
   patch=$((patch + 1))
