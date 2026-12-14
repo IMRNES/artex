@@ -79,4 +79,4 @@ require (
 	modernc.org/memory v1.11.0 // indirect
 )
 
-replace github.com/Autumn-27/norma => github.com/IMRNES/Norma v0.4.15
+replace github.com/Autumn-27/norma => github.com/IMRNES/Norma v0.4.16
