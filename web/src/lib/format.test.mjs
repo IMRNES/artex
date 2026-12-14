@@ -62,3 +62,21 @@ test("formatBytes moves to the next unit instead of rounding up to 1024.0", () =
   assert.equal(formatBytes(1024 ** 3 - 1), "1.0 GB");
   assert.equal(formatBytes(1023), "1023 B");
 });
+
+test("formatTokens rounds decimal ties up in both compact units", () => {
+  assert.equal(formatTokens(1_150), "1.2k");
+  assert.equal(formatTokens(1_150_000), "1.2M");
+  assert.equal(formatTokens(1_149_999), "1.1M");
+});
+
+test("formatShortDateTime uses the empty value for invalid dates and preserves epoch zero", () => {
+  for (const value of ["bad date", Number.NaN, Infinity, 1e16]) {
+    assert.equal(formatShortDateTime(value, { empty: "—" }), "—");
+  }
+  assert.equal(formatShortDateTime(0), formatShortDateTime("1970-01-01T00:00:00Z"));
+});
+
+test("formatDurationMs handles clock skew and non-finite durations", () => {
+  assert.equal(formatDurationMs(-1), "0s");
+  for (const value of [Number.NaN, Infinity, -Infinity]) assert.equal(formatDurationMs(value), "—");
+});

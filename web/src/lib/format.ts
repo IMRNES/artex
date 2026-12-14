@@ -19,8 +19,10 @@ export function formatBytes(bytes: number | null | undefined, { empty = "0 B" }:
 }
 
 /** Compact token count: 950, 1.2k, 25k, 123.5k, 12.5M (one decimal, a trailing ".0" dropped). */
+// Round in whole tenths to avoid binary rounding errors such as 1.15 becoming 1.1.
+const oneDecimal = (v: number): string => (v + 1e-9).toFixed(1).replace(/\.0$/, "");
+
 export function formatTokens(n: number): string {
-  const oneDecimal = (v: number) => v.toFixed(1).replace(/\.0$/, "");
   // From 999,950 the "k" value would round up to "1000k", so switch to "M" there.
   if (n >= 999_950) return `${oneDecimal(n / 1_000_000)}M`;
   if (n >= 1000) return `${oneDecimal(n / 1000)}k`;
@@ -29,7 +31,8 @@ export function formatTokens(n: number): string {
 
 /** Elapsed time from milliseconds: 42s, 3m05s, 2h07m. */
 export function formatDurationMs(ms: number): string {
-  const s = Math.floor(ms / 1000);
+  if (!Number.isFinite(ms)) return "—";
+  const s = Math.max(0, Math.floor(ms / 1000));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m${String(s % 60).padStart(2, "0")}s`;
@@ -47,7 +50,9 @@ export function formatShortDateTime(
   { seconds = true, year = false, empty = "" }: { seconds?: boolean; year?: boolean; empty?: string } = {},
 ): string {
   if (value == null || value === "") return empty;
-  return new Date(value).toLocaleString(intlLocale, {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return empty;
+  return date.toLocaleString(intlLocale, {
     ...(year ? { year: "2-digit" as const } : {}),
     month: "2-digit",
     day: "2-digit",
