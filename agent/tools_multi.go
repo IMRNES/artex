@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -43,6 +44,44 @@ func toolMaxConcurrency() int {
 type multiToolCallItem struct {
 	Tool  string          `json:"tool"`
 	Input json.RawMessage `json:"input,omitempty"`
+}
+
+// decodeMultiToolCalls parses the "calls" field, accepting both the array the
+// schema declares and the JSON-encoded string the model often sends instead
+// ("calls": "[{\"tool\":...}]"). A string that does not decode to an array is
+// refused with the expected shape; null and absent mean "no calls".
+func decodeMultiToolCalls(raw json.RawMessage) ([]multiToolCallItem, error) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || string(t) == "null" {
+		return nil, nil
+	}
+	switch t[0] {
+	case '[':
+		var calls []multiToolCallItem
+		if err := json.Unmarshal(t, &calls); err != nil {
+			return nil, err
+		}
+		return calls, nil
+	case '"':
+		var inner string
+		if err := json.Unmarshal(t, &inner); err != nil {
+			return nil, err
+		}
+		inner = strings.TrimSpace(inner)
+		if inner == "" {
+			return nil, nil
+		}
+		if !strings.HasPrefix(inner, "[") {
+			return nil, fmt.Errorf(`calls was sent as a string that is not a JSON array; send an array of {"tool","input"} objects`)
+		}
+		var calls []multiToolCallItem
+		if err := json.Unmarshal([]byte(inner), &calls); err != nil {
+			return nil, fmt.Errorf("calls was sent as a JSON string but does not decode to an array of calls: %w", err)
+		}
+		return calls, nil
+	default:
+		return nil, fmt.Errorf(`calls must be an array of {"tool","input"} objects`)
+	}
 }
 
 type multiToolSubResult struct {
@@ -95,6 +134,7 @@ func withMultiToolCall(tools []actool.CoreTool, hooks harness.HookRunner) []acto
 			maxMultiToolBatch,
 		),
 		Schema:     schema,
+		RawInput:   true,
 		ReadOnly:   func(json.RawMessage) bool { return false },
 		Concurrent: func(json.RawMessage) bool { return false },
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
@@ -102,16 +142,28 @@ func withMultiToolCall(tools []actool.CoreTool, hooks harness.HookRunner) []acto
 		},
 		Run: func(ctx context.Context, raw json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 			var req struct {
-				Calls       []multiToolCallItem `json:"calls"`
-				MaxParallel int                 `json:"max_parallel"`
+				Calls       json.RawMessage `json:"calls"`
+				MaxParallel int             `json:"max_parallel"`
 			}
 			if err := json.Unmarshal(raw, &req); err != nil {
 				return actool.Errorf("invalid multi_tool_call input: " + err.Error()), nil
 			}
-			if len(req.Calls) == 0 {
+			// The model frequently serialises the call list as a JSON string
+			// ("calls": "[{\"tool\":...}]") instead of an array. Measured on
+			// production traffic: 16 of 27 real multi_tool_call calls arrived that
+			// way and every one was rejected with "calls: expected array", costing
+			// the worker a full round to rediscover the shape. Accept the string
+			// form here and decode it, the same coercion record_coverage already
+			// applies to its list fields. Any other shape is refused with the
+			// expected type so the error still teaches the fix.
+			calls, err := decodeMultiToolCalls(req.Calls)
+			if err != nil {
+				return actool.Errorf("invalid multi_tool_call input: " + err.Error()), nil
+			}
+			if len(calls) == 0 {
 				return actool.Errorf("calls must not be empty"), nil
 			}
-			if len(req.Calls) > maxMultiToolBatch {
+			if len(calls) > maxMultiToolBatch {
 				return actool.Errorf(fmt.Sprintf("at most %d calls allowed per multi_tool_call", maxMultiToolBatch)), nil
 			}
 			limit := req.MaxParallel
@@ -121,16 +173,16 @@ func withMultiToolCall(tools []actool.CoreTool, hooks harness.HookRunner) []acto
 			if maxC := toolMaxConcurrency(); limit > maxC {
 				limit = maxC
 			}
-			if limit > len(req.Calls) {
-				limit = len(req.Calls)
+			if limit > len(calls) {
+				limit = len(calls)
 			}
 
 			startedAll := time.Now()
-			results := make([]multiToolSubResult, len(req.Calls))
+			results := make([]multiToolSubResult, len(calls))
 			sem := make(chan struct{}, limit)
 			var wg sync.WaitGroup
 
-			for i, item := range req.Calls {
+			for i, item := range calls {
 				wg.Add(1)
 				go func(idx int, c multiToolCallItem) {
 					defer wg.Done()
