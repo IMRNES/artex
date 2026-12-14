@@ -384,3 +384,63 @@ func TestRefreshCarriesDenyRules(t *testing.T) {
 		t.Fatal("refresh denied an allowed name")
 	}
 }
+
+// FailClosed refuses every destination, and a refresh carries it forward.
+//
+// Full-auto mode admits everything, so an empty scope is the permissive default
+// and cannot express "deny" — a caller with an unusable configuration (an
+// unparseable block rule) needs this instead. The refresh case matters because
+// Reload swaps in a freshly built policy: one that parses must not be a reason
+// to start admitting what the caller already denied.
+func TestEgressPolicyFailClosedRefusesEverything(t *testing.T) {
+	pol, err := NewEgressPolicy("fail-closed", []string{"example.com"}, []string{"203.0.113.0/24"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol.Resolver = fixedResolver(map[string]string{"example.com": "203.0.113.10"})
+	if err := pol.CheckURL(context.Background(), "https://example.com/"); err != nil {
+		t.Fatalf("before FailClosed the scope should allow it: %v", err)
+	}
+	if pol.IsFailClosed() {
+		t.Fatal("a fresh policy reports fail-closed")
+	}
+
+	pol.FailClosed()
+	if !pol.IsFailClosed() {
+		t.Fatal("FailClosed did not take")
+	}
+	for _, u := range []string{"https://example.com/", "https://other.example/", "http://203.0.113.10/"} {
+		if err := pol.CheckURL(context.Background(), u); err == nil || !strings.Contains(err.Error(), "failed closed") {
+			t.Errorf("CheckURL(%q) = %v, want a fail-closed refusal", u, err)
+		}
+	}
+	if _, err := pol.ResolveAndCheck(context.Background(), "example.com"); err == nil || !strings.Contains(err.Error(), "failed closed") {
+		t.Errorf("ResolveAndCheck = %v, want a fail-closed refusal", err)
+	}
+	if _, err := pol.Check(context.Background(), "example.com", 443, "tcp"); err == nil || !strings.Contains(err.Error(), "failed closed") {
+		t.Errorf("Check = %v, want a fail-closed refusal", err)
+	}
+	// HostInScope is the cheap declaration check; it must agree.
+	if pol.HostInScope("example.com") {
+		t.Error("HostInScope admitted a host on a fail-closed policy")
+	}
+}
+
+// A reload that parses does not reopen a policy that failed closed.
+func TestEgressPolicyFailClosedSurvivesRefresh(t *testing.T) {
+	pol, err := NewEgressPolicy("fail-closed-refresh", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := NewEgressPolicy("fail-closed-refresh", []string{"example.com"}, []string{"203.0.113.0/24"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.Resolver = fixedResolver(map[string]string{"example.com": "203.0.113.10"})
+	pol.FailClosed()
+	pol.Reload = func(context.Context) (*EgressPolicy, error) { return fresh, nil }
+
+	if err := pol.CheckURL(context.Background(), "https://example.com/"); err == nil || !strings.Contains(err.Error(), "failed closed") {
+		t.Fatalf("CheckURL after refresh = %v, want the refusal carried forward", err)
+	}
+}

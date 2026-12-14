@@ -151,9 +151,9 @@ func (p *EgressPolicy) FailClosed() *EgressPolicy {
 	return p
 }
 
-// IsFailClosed reports whether the policy refuses everything. A caller that
-// rebuilds a policy must carry this over: a refresh that parses is not a reason
-// to start admitting what the original denied.
+// IsFailClosed reports whether the policy refuses everything. A refresh carries
+// this forward on its own (see current), so a caller rebuilding a policy does not
+// have to; the accessor is for callers that report the state.
 func (p *EgressPolicy) IsFailClosed() bool {
 	return p.failClosed
 }
@@ -166,6 +166,9 @@ func IsNeverAllowedIP(addr netip.Addr) bool {
 
 // HostInScope checks a declaration without DNS. Runtime address checks still apply.
 func (p *EgressPolicy) HostInScope(host string) bool {
+	if p.failClosed {
+		return false
+	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if _, hit := p.deniedAddr(addr); hit {
 			return false
@@ -475,6 +478,9 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	current := *fresh
 	current.Reload = nil
 	current.Never = append(append([]netip.Prefix{}, fresh.Never...), p.Never...)
+	// A policy that failed closed stays closed across a refresh: the replacement
+	// parsing is not a reason to start admitting what the caller already denied.
+	current.failClosed = current.failClosed || p.failClosed
 	if p.Resolver != nil {
 		current.Resolver = p.Resolver
 	}

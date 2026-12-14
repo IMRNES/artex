@@ -340,11 +340,6 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 			if err := current.SetDeny(fresh.DenyRules); err != nil {
 				return nil, fmt.Errorf("refresh deny rules: %w", err)
 			}
-			// A policy that failed closed stays closed: a refresh that parses
-			// is not a reason to start admitting what the caller denied.
-			if pol.IsFailClosed() {
-				current.FailClosed()
-			}
 			return current, nil
 		}
 	}
