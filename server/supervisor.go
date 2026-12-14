@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"runtime/debug"
@@ -387,7 +388,7 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 	}
 
 	if len(ep.Avoid) == 0 && len(ep.Next) == 0 {
-		log.Printf("[supervisor] task %s: %s (no intervention suggested)", taskID, ep.Assessment)
+		logSupervisorOutcome(taskID, ep, nil)
 		return
 	}
 	note := renderSupervisorNote(ep)
@@ -405,7 +406,21 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 	if len(hints) > 0 {
 		t.NotifyHint("supervisor", hints)
 	}
-	log.Printf("[supervisor] task %s: injected %d hints (phase=%s): %s", taskID, len(hints), ep.Phase, ep.Assessment)
+	logSupervisorOutcome(taskID, ep, hints)
+}
+
+// logSupervisorOutcome records what the supervisor did. The model's assessment
+// is emitted as a structured slog field, never spliced into a log.Printf
+// message: the sink classifies plain lines by scanning for words like "failed",
+// and an assessment that describes earlier failures would mark a successful
+// intervention as level=error (~110 per 14h in production). slog's explicit
+// INFO word is what parseLog honours first.
+func logSupervisorOutcome(taskID string, ep supervisorEpisode, hints []string) {
+	if hints == nil {
+		slog.Info("[supervisor] no intervention suggested", "task_id", taskID, "assessment", ep.Assessment)
+		return
+	}
+	slog.Info("[supervisor] injected hints", "task_id", taskID, "phase", ep.Phase, "hints", len(hints), "assessment", ep.Assessment)
 }
 
 const (
@@ -527,6 +542,17 @@ func parseSupervisorEpisode(text string) (supervisorEpisode, error) {
 			break
 		} else {
 			lastErr = err
+			// The dominant real failure is the model emitting the next key
+			// while an array is still open. Repair that one shape and retry;
+			// anything else stays a failure rather than being guessed at.
+			if repaired := repairStrayKeyInArray(s[idx:]); repaired != s[idx:] {
+				var fixed supervisorEpisode
+				if rerr := json.NewDecoder(strings.NewReader(repaired)).Decode(&fixed); rerr == nil {
+					ep = fixed
+					lastErr = nil
+					break
+				}
+			}
 		}
 		offset = idx + 1
 	}
