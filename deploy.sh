@@ -180,6 +180,37 @@ if [ "$(cat "$APP/.deploy-mode" 2>/dev/null || echo compose)" = "systemd" ]; the
     say "installed $APP/$bin"
   done
 
+  # The archive ships skills/ beside the binaries, and the panel resolves its
+  # skill directory from the binary's own location unless ARTEX_SKILL_DIR or
+  # skill_dir says otherwise. Installing only the binaries left /opt/artex/skills
+  # at whatever a manual copy last put there: nuclei-scan was seeded as visible
+  # in the database and absent on disk, so the worker answered "the nuclei-scan
+  # skill isn't available in this environment" while the seed said otherwise.
+  # The destination follows config.SkillDir's precedence exactly — env, then the
+  # config file, then <binary dir>/skills — so the copy lands where the panel
+  # actually reads. A skill_dir the operator set is honoured; a copy to the
+  # default while the panel reads elsewhere would repeat the same silent gap.
+  SKILL_DIR=${ARTEX_SKILL_DIR:-}
+  if [ -z "$SKILL_DIR" ]; then
+    cfg=${ARTEX_CONFIG:-$APP/config.json}
+    [ -f "$cfg" ] || cfg=$APP/config.json
+    if [ -f "$cfg" ]; then
+      SKILL_DIR=$(sed -n 's/.*"skill_dir"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg" | head -1)
+    fi
+  fi
+  [ -n "$SKILL_DIR" ] || SKILL_DIR=$APP/skills
+  helper=
+  if [ -x "$root/sync-skills.sh" ]; then
+    helper=$root/sync-skills.sh
+  elif [ -f "$APP/sync-skills.sh" ]; then
+    # A host that has deployed before keeps the helper it unpacked then, so an
+    # archive built before this change still publishes instead of failing.
+    helper=$APP/sync-skills.sh
+  fi
+  [ -n "$helper" ] || die "the archive carries skills/ but no sync-skills.sh to publish them; refusing a deploy that would leave $SKILL_DIR stale"
+  sh "$helper" "$root" "$SKILL_DIR" || die "publishing $root/skills to $SKILL_DIR failed"
+  say "published $root/skills to $SKILL_DIR"
+
   # Record what was installed, then check it again immediately before the
   # restart. On this host a local hybrid build has rewritten $APP/artex between
   # install and restart, and the deploy then failed with "the panel did not

@@ -200,7 +200,8 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
       scripts/test-next-version.sh .github/scripts/bot.sh \
       scripts/test-bot-context.sh scripts/test-start-sh.sh \
       scripts/test-docker-sock.sh scripts/test-verify.sh \
-      scripts/test-build-packaging.sh
+      scripts/test-build-packaging.sh scripts/sync-skills.sh \
+      scripts/test-sync-skills.sh
   else
     printf 'note: shellcheck is not installed; skipping the shellcheck step\n'
   fi
@@ -212,6 +213,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   run_step "docker socket tests" bash scripts/test-docker-sock.sh
   run_step "build packaging tests" bash scripts/test-build-packaging.sh
   run_step "verification script tests" bash scripts/test-verify.sh
+  run_step "skill publish tests" bash scripts/test-sync-skills.sh
 fi
 
 printf '\n'

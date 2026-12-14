@@ -210,6 +210,11 @@ package_binary() {
     chmod +x "$package_root/start.sh"
   fi
   cp -R skills "$package_root/"
+  # The systemd deploy publishes skills/ through this helper, so it has to
+  # travel with the archive it reads; a host that unpacks the zip by hand gets
+  # the same one the deploy runs.
+  cp scripts/sync-skills.sh "$package_root/"
+  chmod +x "$package_root/sync-skills.sh"
   cp -R wordlists "$package_root/"
   rm -rf "$package_root/wordlists/seclists" "$package_root/wordlists/upstream" "$package_root/wordlists/.cache"
   cp config.example.json "$package_root/"

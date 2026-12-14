@@ -114,6 +114,22 @@ install -m 0644 /opt/artex/docs/examples/artex-runner.service /etc/systemd/syste
 systemctl daemon-reload
 ```
 
+The archive also carries `skills/` and `scripts/sync-skills.sh`. The panel
+resolves its skill directory from the binary's own location
+(`config.SkillDir` → `<binary dir>/skills`, unless `ARTEX_SKILL_DIR` or
+`skill_dir` says otherwise), so publish them where the panel will read them:
+
+```bash
+sh /tmp/rel/x/artex-*-linux-amd64/sync-skills.sh \
+   /tmp/rel/x/artex-*-linux-amd64 \
+   /opt/artex/skills
+```
+
+Skipping this step leaves the binaries current and the skill bodies stale: the
+database seeds `nuclei-scan` as visible for worker/pentest/planner, so an agent
+tries to load it and finds nothing on disk. `deploy.sh` runs this helper on
+every systemd deploy after this cutover, so a manual copy is only needed here.
+
 ### 5. Edit `.env`
 
 The panel and the runner both read `/opt/artex/.env`. Changes:

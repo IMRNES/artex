@@ -74,6 +74,14 @@ sudo install -o root -g artex -m 0755 artex /opt/artex/artex
 
 For a running deployment, build into a separate staging path and stop the service before replacing `/opt/artex/artex` or generated assets. Avoid rerunning `install.sh` without reviewing its prompts: it regenerates `config.json` and starts a separate process.
 
+The binary reads its skills from `<install-dir>/skills` (`config.SkillDir`, overridden by `ARTEX_SKILL_DIR` or `skill_dir`), and a build does not copy them. Publish them from the checkout after installing the binary:
+
+```bash
+sudo sh scripts/sync-skills.sh . /opt/artex/skills
+```
+
+Without it the panel seeds `nuclei-scan` and `bbot-recon` as visible to the worker, pentest and planner agents while no skill body exists on disk, so an agent that loads one is told it is not available. The same helper is what `deploy.sh` runs on every systemd deploy.
+
 Review `User`, `Group`, `WorkingDirectory`, `Environment=ARTEX_JWT_KEY_DIR=...`, and `ExecStart` in `docs/examples/artex.service` before installing it on your host:
 
 ```bash

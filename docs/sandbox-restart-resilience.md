@@ -160,5 +160,8 @@ baru buat snapshot.
 - **Daytona sendiri** adalah titik tunggal: kalau stack Daytona belum siap saat
   panel start, task tetap paused sampai runner sehat. Perilaku ini disengaja
   (tidak ada fallback host), dan sekarang terlihat sebagai log yang jelas.
-- **Skill di `/opt/artex/skills`** masih harus disalin manual saat skill baru
-  ditambahkan ke repo; `deploy.sh` mode systemd belum menyinkronkannya.
+- **Skill di `/opt/artex/skills`** kini ikut ter-deploy: `deploy.sh` mode
+  systemd menjalankan `scripts/sync-skills.sh` pada arsip rilis, sehingga body
+  skill baru (termasuk `nuclei-scan` dan `bbot-recon`) masuk bersama binary.
+  Untuk instalasi manual, jalankan helper yang sama (lihat
+  [docs/production-systemd-migration.md](production-systemd-migration.md) langkah 4).

@@ -148,6 +148,10 @@ jobs:
       # The egress-hosts loop runs under /bin/sh too, and its "address
       # unchanged" check is what keeps it from rewriting /etc/hosts forever.
       - run: bash scripts/test-egress-proxy-hosts.sh
+      # The systemd deploy publishes skills/ through this helper. Without it the
+      # binaries update and the skill bodies do not, which is how nuclei-scan
+      # ended up visible in the database and absent on disk.
+      - run: bash scripts/test-sync-skills.sh
 
   python:
     name: Python

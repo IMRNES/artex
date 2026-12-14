@@ -218,3 +218,20 @@ instruksi operator) tetapi menambah noise di context.
 
 Sampai langkah 1–3 selesai, status yang tepat: **jalur Nuclei terbukti bekerja pada
 konfigurasi ini, tetapi belum tahan terhadap restart infrastruktur.**
+
+## Tindak lanjut — 2026-12-11
+
+Temuan di atas dibiarkan apa adanya sebagai catatan pada tanggalnya. Bagian ini
+mencatat apa yang sudah dikerjakan setelahnya.
+
+| Temuan | Keadaan sekarang | Bukti |
+| --- | --- | --- |
+| S1 — alamat proxy rapuh | Selesai. `ARTEX_DAYTONA_EGRESS_PROXY` memakai nama (`http://artex-vpn-proxy:8888`), di-resolve pada setiap exec; `Ping` juga menguji TCP ke proxy. | `sandbox/daytona.go:egressProxyAddr`, `TestEgressProxyAddrResolvesName`, `TestDaytonaExecResolvesProxyPerExec`, `TestDaytonaPingChecksEgressProxy`; [sandbox-restart-resilience.md](sandbox-restart-resilience.md) |
+| S2 — memori sandbox 1 GiB | Selesai di infrastruktur. Snapshot aktif `artex-worker-v11`: 2 vCPU, 4 GiB memori, 10 GiB disk, diverifikasi dari `/sys/fs/cgroup/memory.max` = 4294967296. Ukuran lebih besar butuh snapshot baru karena Daytona menolak resource saat memakai snapshot. | [sandbox-restart-resilience.md](sandbox-restart-resilience.md) §Ukuran sandbox |
+| S3 — skill tidak ikut ter-deploy | Selesai. `scripts/sync-skills.sh` mempublikasikan `skills/` dari arsip rilis ke direktori skill panel; `deploy.sh` mode systemd memanggilnya pada setiap deploy, `build.sh` menyertakannya dalam arsip. Arsip tanpa `skills/`, `skills/` kosong, atau direktori tanpa `SKILL.md` ditolak, dan skill yang tidak lagi dibawa rilis dihapus. | `scripts/test-sync-skills.sh`, [production-systemd-migration.md](production-systemd-migration.md) langkah 4 |
+| S5 — task-archive worker mati saat startup | Selesai. `shareDirWithParentGroup` masuk commit (`sandbox/dirgroup_unix.go`), dan `discardInertStageDir` tidak lagi menggagalkan recovery karena satu direktori sisa. | `TestPullDirSharesNewDirectoryWithParentGroup`, `TestRecoverTaskArchiveStagesKeepsInertDirItCannotRemove` |
+
+Yang masih terbuka: S4 (`tasks.status` selama task berjalan), S6 (planner
+menyalahkan prasyarat yang tidak ada), dan S7 (supervisor menyarankan arah yang
+tidak bisa dijalankan). Ketiganya menurunkan kualitas sinyal, bukan menghalangi
+eksekusi.
