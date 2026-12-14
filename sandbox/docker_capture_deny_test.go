@@ -33,7 +33,7 @@ func (f *captureExecDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newCaptureExecBackend(t *testing.T, f *captureExecDocker, upstream string) *DockerBackend {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
+	sock := filepath.Join(shortTempDir(t), "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

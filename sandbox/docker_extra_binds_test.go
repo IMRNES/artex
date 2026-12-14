@@ -17,7 +17,7 @@ import (
 // newFakeDockerBackend but lets the test control WorkspaceRoot/AuditRoot/KeysRoot.
 func newExtraBindsBackend(t *testing.T, cfg DockerConfig, f http.Handler) *DockerBackend {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
+	sock := filepath.Join(shortTempDir(t), "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

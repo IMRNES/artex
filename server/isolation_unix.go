@@ -85,6 +85,27 @@ func IsolationSelfTest(p ExecPrivilege, t IsolationTargets) error {
 	return nil
 }
 
+// isExecutableDir reports whether dir is the directory the running binary lives
+// in. Both sides are resolved through EvalSymlinks so a symlinked install dir
+// compares equal to the real one. A failure to resolve is reported as false: the
+// caller then keeps the historical behaviour rather than skipping the chmod on a
+// path it could not compare.
+func isExecutableDir(dir string) bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	exeDir, err := filepath.EvalSymlinks(filepath.Dir(exe))
+	if err != nil {
+		return false
+	}
+	key, err := filepath.EvalSymlinks(filepath.Clean(dir))
+	if err != nil {
+		return false
+	}
+	return key == exeDir
+}
+
 // LockDownKeyDir ensures keyDir exists with mode 0700 and tightens an existing
 // directory (such as a host bind mount whose default 0755 masks the image's
 // 0700) plus any existing jwt.key / secret.key files inside it to 0600.
@@ -99,6 +120,21 @@ func LockDownKeyDir(keyDir string) error {
 	if strings.TrimSpace(keyDir) == "" {
 		return nil
 	}
+	// A keyDir that IS the executable's own directory gets the key FILES
+	// narrowed below but not the directory itself. KeyDir falls back to
+	// BaseDir() when ARTEX_JWT_KEY_DIR is unset, which is the normal
+	// single-binary layout, so this is a supported configuration and must not
+	// fail. But chmodding that directory to 0700 is destructive: a systemd unit
+	// with WorkingDirectory=<install dir> running as a non-root user cannot
+	// chdir once the directory is 0700 and owned by root. That is not
+	// hypothetical — running `/opt/artex/artex version` by hand (no such
+	// subcommand, and no ARTEX_JWT_KEY_DIR in the environment, so it starts the
+	// full server) as root narrowed /opt/artex to 0700 root:root and the live
+	// service then failed every start with "Changing to the requested working
+	// directory failed: Permission denied" (status=200/CHDIR). The files are
+	// what must stay private, and they are still restricted to 0600; a 0755
+	// directory does not expose a 0600 file.
+	narrowDir := !isExecutableDir(keyDir)
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {
 		return fmt.Errorf("create key dir %s: %w", keyDir, err)
 	}
@@ -113,14 +149,18 @@ func LockDownKeyDir(keyDir string) error {
 		return fmt.Errorf("open key dir %s: %w", keyDir, err)
 	}
 	defer dir.Close()
-	d, err := dir.Open(".")
-	if err != nil {
-		return fmt.Errorf("open key dir %s: %w", keyDir, err)
-	}
-	err = d.Chmod(0o700)
-	d.Close()
-	if err != nil {
-		return fmt.Errorf("chmod 0700 key dir %s: %w", keyDir, err)
+	// The directory itself is narrowed only when it is not the install
+	// directory (see narrowDir above); the key files are always restricted.
+	if narrowDir {
+		d, err := dir.Open(".")
+		if err != nil {
+			return fmt.Errorf("open key dir %s: %w", keyDir, err)
+		}
+		err = d.Chmod(0o700)
+		d.Close()
+		if err != nil {
+			return fmt.Errorf("chmod 0700 key dir %s: %w", keyDir, err)
+		}
 	}
 	for _, name := range []string{jwtKeyFilename, "secret.key"} {
 		if err := traffic.RestrictFile(dir, name, 0o600); err != nil {

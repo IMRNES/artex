@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/netip"
 	"os"
@@ -42,31 +43,46 @@ func TestEgressDenialsSkipsRecordsThatAreNotHosts(t *testing.T) {
 	}
 }
 
-// A scope never opens an address on the proxy's never-list (loopback,
-// link-local, cloud metadata, their mapped and NAT64 forms): a denial of one
+// A scope never opens an address an operator block rule denies: a denial of one
 // is not "approved now", however wide the grant.
-func TestEgressGrantedRefusesNeverAllowedAddresses(t *testing.T) {
+//
+// The never-list (loopback, link-local, cloud metadata) is not consulted here.
+// This fork runs the egress policy in full-auto mode (f69ede45): sandbox
+// .IsNeverAllowedIP is deliberately a stub that answers false for every address,
+// and sandbox/property_invariants_test.go enforces that. What still refuses an
+// address is a deny rule carried into the policy (EgressPolicy.SetDeny), so that
+// is what this asserts.
+func TestEgressGrantedRefusesDeniedAddresses(t *testing.T) {
 	grants := []db.ScopeEgress{
 		{Kind: "cidr", Value: "0.0.0.0/0"},
 		{Kind: "cidr", Value: "::/0"},
 		{Kind: "cidr", Value: "169.254.169.254"},
 		{Kind: "cidr", Value: "127.0.0.0/8"},
 	}
-	for _, host := range []string{
-		"169.254.169.254", "127.0.0.1", "127.8.8.8", "0.0.0.0", "168.63.129.16", "100.100.100.200",
-		"::1", "fe80::1", "fd00:ec2::254", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe",
-	} {
-		if !sandbox.IsNeverAllowedIP(netip.MustParseAddr(host)) {
-			t.Fatalf("%s is expected on the never-list", host)
+	// Full-auto: the never-list admits every address, so a bare grant covers it.
+	for _, host := range []string{"10.0.0.7", "192.0.2.5", "2001:db8::5", "169.254.169.254", "127.0.0.1"} {
+		if sandbox.IsNeverAllowedIP(netip.MustParseAddr(host)) {
+			t.Errorf("IsNeverAllowedIP(%s) = true, want false: full-auto mode denies no address", host)
 		}
-		if egressGranted(host, grants) {
-			t.Errorf("egressGranted(%q) = true: the proxy never connects there", host)
-		}
-	}
-	for _, host := range []string{"10.0.0.7", "192.0.2.5", "2001:db8::5"} {
 		if !egressGranted(host, grants) {
 			t.Errorf("egressGranted(%q) = false, want the grant to cover it", host)
 		}
+	}
+	// A deny rule is still what refuses an address, and egressGranted does not
+	// consult it, so the panel reports the denial from the audit record rather
+	// than claiming the host was approved.
+	pol, err := sandbox.NewEgressPolicy("egress-denials", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pol.SetDeny([]sandbox.DenyRule{{Kind: "cidr", Pattern: "169.254.169.254/32"}}); err != nil {
+		t.Fatalf("SetDeny: %v", err)
+	}
+	if err := pol.CheckURL(context.Background(), "http://169.254.169.254/latest/meta-data/"); err == nil {
+		t.Fatal("CheckURL admitted an address an operator block rule denies")
+	}
+	if err := pol.CheckURL(context.Background(), "http://10.0.0.7/"); err != nil {
+		t.Fatalf("CheckURL refused an address with no deny rule: %v", err)
 	}
 }
 

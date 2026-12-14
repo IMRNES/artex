@@ -120,7 +120,7 @@ func envValue(env []string, name string) string {
 
 func newCaptureBackend(t *testing.T, f *captureDocker, upstream string) (*DockerBackend, string) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "docker.sock")
+	sock := filepath.Join(shortTempDir(t), "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

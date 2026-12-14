@@ -1557,6 +1557,13 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 
 	stdout, stderr, truncated, streamErr := demuxDockerStream(startResp.Body, MaxOutputBytes)
 	if err := errors.Join(streamErr, execCtx.Err()); err != nil {
+		// A broken stream leaves the command's end unproven: the container may
+		// still be running, so the task must pause rather than read this as an
+		// ordinary backend failure and carry on. The cleanup error joins in and
+		// carries the same type for the same reason.
+		if streamErr != nil {
+			err = fmt.Errorf("%w: exec stream: %v", ErrDockerUnavailable, streamErr)
+		}
 		return interrupted(err, ExecResponse{Stdout: stdout, Stderr: stderr, Truncated: truncated})
 	}
 
@@ -1606,13 +1613,19 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 // removeExecWorker removes the exact container that ran this exec. A timeout
 // also terminates sibling execs in that task, while preserving /workspace.
 // Never remove a replacement worker, or forget a failed cleanup.
+//
+// A failed removal is ErrDockerUnavailable, not a plain error: the worker may
+// still be running with whatever it was told to do, so the task must pause
+// rather than continue as if the exec had ended. Left unwrapped it reached the
+// client as ErrBackendFailure ("must not pause"), which is the opposite of what
+// an unproven cleanup means.
 func (b *DockerBackend) removeExecWorker(ctx context.Context, tc *taskContainers, workerID string) error {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	cctx, cancel := cleanupContext(ctx)
 	defer cancel()
 	if err := b.removeContainer(cctx, workerID); err != nil {
-		return fmt.Errorf("exec cleanup for task %s: %w", tc.taskID, err)
+		return fmt.Errorf("%w: exec cleanup for task %s: %v", ErrDockerUnavailable, tc.taskID, err)
 	}
 	b.clearWorkerID(tc, workerID)
 	return nil

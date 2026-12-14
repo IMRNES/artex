@@ -123,8 +123,24 @@ func (f *fakeDocker) seen(prefix string) bool {
 // sandbox, a cache directory) overflows it and net.Listen fails with "invalid
 // argument" — a failure that looks like a code bug and is not one. The
 // directory is still per-test and cleaned up.
+//
+// os.MkdirTemp("") honours TMPDIR, so a deep TMPDIR reintroduces the overflow.
+// The short roots are tried in order and the first that exists is used; if none
+// does, TMPDIR is the only option left and the caller gets its error.
 func shortTempDir(t *testing.T) string {
 	t.Helper()
+	roots := []string{"/tmp", "/var/tmp", "/dev/shm"}
+	for _, root := range roots {
+		if st, err := os.Stat(root); err != nil || !st.IsDir() {
+			continue
+		}
+		dir, err := os.MkdirTemp(root, "sock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		return dir
+	}
 	dir, err := os.MkdirTemp("", "sock")
 	if err != nil {
 		t.Fatal(err)

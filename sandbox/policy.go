@@ -134,6 +134,28 @@ type EgressPolicy struct {
 	denyDomains []DenyRule
 	denyIPs     []netip.Addr
 	denyCIDRs   []netip.Prefix
+
+	// failClosed refuses every host and address. Full-auto mode admits
+	// everything by design (see IsNeverAllowedIP), so a caller that has to deny
+	// on a bad configuration — an unparseable block rule, say — cannot express
+	// that with an empty scope: an empty scope is the permissive default. It
+	// sets this instead.
+	failClosed bool
+}
+
+// FailClosed marks the policy as refusing every host and address, whatever its
+// scope. It is how a caller that cannot trust its configuration denies egress
+// rather than falling back to full-auto's admit-everything default.
+func (p *EgressPolicy) FailClosed() *EgressPolicy {
+	p.failClosed = true
+	return p
+}
+
+// IsFailClosed reports whether the policy refuses everything. A caller that
+// rebuilds a policy must carry this over: a refresh that parses is not a reason
+// to start admitting what the original denied.
+func (p *EgressPolicy) IsFailClosed() bool {
+	return p.failClosed
 }
 
 // IsNeverAllowedIP checks the common runner hard denies without resolving a name.
@@ -532,6 +554,9 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		}
 		return current.ResolveAndCheck(ctx, host)
 	}
+	if p.failClosed {
+		return netip.Addr{}, errors.New("egress denied: the policy failed closed")
+	}
 	h := strings.TrimSpace(host)
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
 	if h == "" {
@@ -566,6 +591,9 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 // Check enforces the policy on host:port without dialling: it logs a denial or
 // resolve failure as DialPinned does and returns the address DialPinned would dial.
 func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
+	if p.failClosed {
+		return netip.Addr{}, errors.New("egress denied: the policy failed closed")
+	}
 	if port <= 0 || port > 65535 {
 		p.logDecision(host, port, "", protocol, "deny", 0)
 		return netip.Addr{}, fmt.Errorf("egress denied: invalid port %d", port)
@@ -629,6 +657,9 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 			return err
 		}
 		return current.CheckURL(ctx, rawURL)
+	}
+	if p.failClosed {
+		return errors.New("egress denied: the policy failed closed")
 	}
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {

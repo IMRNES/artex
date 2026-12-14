@@ -395,7 +395,63 @@ func TestLockDownKeyDirRefusesHardlinkedKey(t *testing.T) {
 	wantMode(t, victim, 0o644)
 }
 
-// A key at 0644 becomes 0600 with its content intact.
+// The install-directory case: a keyDir that IS the executable's directory keeps
+// its directory mode (so a systemd WorkingDirectory=<install dir> stays usable)
+// while the key files are still restricted to 0600. Chmodding that directory to
+// 0700 is what locked the live service out of /opt/artex.
+func TestLockDownKeyDirKeepsInstallDirectoryMode(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installDir := filepath.Dir(exe)
+	if !isExecutableDir(installDir) {
+		t.Fatalf("isExecutableDir(%s) = false for the running binary's own directory", installDir)
+	}
+
+	// Copy the directory mode, then run the lockdown against it with a key file
+	// present, and check the directory mode is unchanged.
+	before, err := os.Stat(installDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The files this function owns are still what must be private.
+	key := filepath.Join(installDir, "secret.key")
+	writeMode(t, key, 0o644)
+	defer os.Remove(key)
+
+	if err := LockDownKeyDir(installDir); err != nil {
+		t.Fatalf("LockDownKeyDir(%s): %v", installDir, err)
+	}
+	after, err := os.Stat(installDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Mode().Perm() != after.Mode().Perm() {
+		t.Fatalf("install directory mode changed from %o to %o; a 0700 root-owned install directory makes a non-root systemd unit fail CHDIR", before.Mode().Perm(), after.Mode().Perm())
+	}
+	// The files are still what must be private.
+	wantMode(t, key, 0o600)
+}
+
+// The ordinary case is unchanged: a key directory of its own is still 0700.
+func TestLockDownKeyDirStillNarrowsItsOwnDirectory(t *testing.T) {
+	keyDir := filepath.Join(t.TempDir(), "keys")
+	if err := os.MkdirAll(keyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if isExecutableDir(keyDir) {
+		t.Skip("temp dir resolved to the executable's directory; not a representative layout")
+	}
+	if err := LockDownKeyDir(keyDir); err != nil {
+		t.Fatalf("LockDownKeyDir: %v", err)
+	}
+	wantMode(t, keyDir, 0o700)
+}
+
 func TestLockDownKeyDirKeepsKeyContent(t *testing.T) {
 	keyDir := filepath.Join(t.TempDir(), "keys")
 	key := filepath.Join(keyDir, "secret.key")

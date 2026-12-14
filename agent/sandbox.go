@@ -319,10 +319,11 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	if err != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
 	} else if err := pol.SetDeny(info.DenyRules); err != nil {
-		// A block rule that cannot be parsed must not widen egress: an empty
-		// policy allows nothing. Reload stays wired, so a corrected scope or
-		// rule set is picked up without a new run.
+		// A block rule that cannot be parsed must not widen egress. An empty
+		// scope is not "allows nothing" in full-auto mode — it admits
+		// everything — so the fallback has to say so explicitly.
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+		pol.FailClosed()
 	}
 	if info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil {
 		pol.Reload = func(ctx context.Context) (*sandbox.EgressPolicy, error) {
@@ -338,6 +339,11 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 			// rebuilt mid-task would silently drop every block rule it had.
 			if err := current.SetDeny(fresh.DenyRules); err != nil {
 				return nil, fmt.Errorf("refresh deny rules: %w", err)
+			}
+			// A policy that failed closed stays closed: a refresh that parses
+			// is not a reason to start admitting what the caller denied.
+			if pol.IsFailClosed() {
+				current.FailClosed()
 			}
 			return current, nil
 		}
