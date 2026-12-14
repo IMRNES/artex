@@ -5,7 +5,7 @@ description: "Invoke this skill when a hunt task needs breadth-first recon on an
 
 # bbot-recon: recursive recon under program-policy gates
 
-bbot (blacklanternsecurity/bbot, AGPL-3.0 like ARTEX, pinned v3.0.2 at
+bbot (blacklanternsecurity/bbot, AGPL-3.0 like ARTEX, pinned v3.1.0 at
 `/usr/local/bin/bbot`, venv `/opt/bbot`, module dependencies preinstalled in
 the image) chains every discovery into an event graph and emits structured
 JSON. Use it for breadth. Keep the single-purpose tools (subfinder, httpx,
@@ -38,7 +38,7 @@ a single host. ffuf wordlists are bundled at `/opt/wordlists/` in the image
    and continue without it: a scan-time pip install makes the run depend on
    whatever upstream published that moment, so it is never the answer.
 
-## Modes and module sets (v3.0.2, all keyless)
+## Modes and module sets (v3.1.0, all keyless)
 
 **Mode P (passive, zero-touch)**: run with seeds only (`-s`, no `-t`) so
 nothing enters scope and no module contacts the target. Sources: `crt`,
@@ -65,8 +65,10 @@ masscan with `sudo` and raw sockets, and the worker is uid 10001 with
 `-update-templates` from its `setup()`, which is an uncontrolled template
 update at task time; run the pinned `nuclei` binary directly and ingest with
 `nuclei-jsonl`. `legba` and `medusa` are credential testing and need root to
-fetch their binaries. `dnsresolve` does not exist in v3.0.2; resolution is part
-of the `http` spider and `dnscommonsrv`.
+fetch their binaries. `dnsresolve` is an internal module, not a scan module: it
+resolves DNS for every event on its own and `-m dnsresolve` is rejected with
+`Could not find scan module "dnsresolve"`. Do not pass it in a mode set;
+resolution happens inside the `http` spider and `dnscommonsrv`.
 
 ## Recipes
 

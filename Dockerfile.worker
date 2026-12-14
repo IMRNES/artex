@@ -249,8 +249,14 @@ FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1
 # unreviewed code inside a task container.
 COPY requirements-arjun.lock requirements-graphql-cop.lock /tmp/
 COPY requirements-bbot.lock /tmp/
+# orjson <= 3.13.0 is unpatched (CVE-2026-111182, CVE-2026-111186,
+# CVE-2026-111189) and the lock pins exactly that. The panel image already
+# shadows it with Trail of Bits' meteorjson fork (8d8d6af4); the worker runs the
+# same bbot against untrusted scanner output inside a task container, so it
+# needs the same shadow, not the vulnerable wheel.
+COPY requirements-bbot-meteorjson.lock /tmp/
 COPY requirements-semgrep.lock /tmp/
-ARG BBOT_VERSION=3.0.2
+ARG BBOT_VERSION=3.1.0
 ARG SEMGREP_VERSION=1.188.0
 ARG SEMGREP_RULES_COMMIT=a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2
 ARG SEMGREP_RULES_LANGS="python javascript typescript go java php ruby generic"
@@ -334,8 +340,9 @@ COPY --from=tools /opt/nuclei-templates /opt/nuclei-templates
 RUN set -eux; \
     python -m venv /opt/bbot; \
     /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
+    /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot-meteorjson.lock; \
     /opt/bbot/bin/python -c 'import bbot, sys; assert bbot.__version__ == sys.argv[1], bbot.__version__' "$BBOT_VERSION"; \
-    rm -f /tmp/requirements-bbot.lock; \
+    rm -f /tmp/requirements-bbot.lock /tmp/requirements-bbot-meteorjson.lock; \
     HOME=/home/exec /opt/bbot/bin/bbot --version >/dev/null; \
     passive="crt,crt_db,certspotter,dnsdumpster,hackertarget,anubisdb,rapiddns,subdomaincenter,urlscan,myssl,wayback,asn,shodan_idb,ipneighbor,dnscaa,dnstlsrpt,emailformat,pgp,skymem"; \
     active="dnscommonsrv,baddns,baddns_direct,baddns_zone,sslcert,robots,securitytxt,oauth,graphql_introspection,fingerprintx,reflected_parameters,retirejs,badsecrets,gowitness,iis_shortnames,filedownload,newsletters,hunt,http"; \
@@ -348,6 +355,8 @@ RUN set -eux; \
       ! grep -qE "\[ERRR\]|\[CRITICAL\]" "/tmp/bbot-$log.log" || { cat "/tmp/bbot-$log.log"; exit 1; }; \
     done; \
     rm -f /tmp/bbot-*.log; \
+    /opt/bbot/bin/pip uninstall -y orjson; \
+    /opt/bbot/bin/python -c 'import orjson, meteorjson; assert orjson is meteorjson, orjson.__file__'; \
     mv /home/exec/.bbot/tools /opt/bbot-tools; \
     rm -rf /home/exec/.bbot /opt/bbot-tools/nuclei-state; \
     chmod -R a+rX /opt/bbot-tools; \

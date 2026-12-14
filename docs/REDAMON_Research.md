@@ -67,7 +67,7 @@ image dengan versi dan checksum terpin (lihat ARG dan `sha256sum -c` di
   menunjuk ke set itu dan `DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true`, jadi
   tidak ada update template tanpa kontrol saat runtime.
 - httpx, Subfinder, Katana, ffuf, Dalfox, dan sqlmap.
-- BBOT 3.0.2 sebagai opsi workflow recon, bukan proses otomatis untuk setiap
+- BBOT 3.1.0 sebagai opsi workflow recon, bukan proses otomatis untuk setiap
   task: hanya modul yang disebut [skill bbot-recon](../skills/bbot-recon/SKILL.md)
   yang dependensinya dipasang, tool tree-nya di-bake ke `/opt/bbot-tools`, dan
   wrapper `bbot` menjalankan `deps.behavior: disable` sehingga tidak ada unduhan
