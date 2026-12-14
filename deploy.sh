@@ -180,6 +180,42 @@ if [ "$(cat "$APP/.deploy-mode" 2>/dev/null || echo compose)" = "systemd" ]; the
     say "installed $APP/$bin"
   done
 
+  # The service runs as an unprivileged user (User=artex), and this script runs as
+  # root. Any root start of the panel — a manual `artex` invocation to check a
+  # version, say — resolves the executor drop (exec-uid defaults to 10001, and a
+  # root server can apply it) and then root-owns the key files and every path it
+  # prepares under the data directory. The unit's own user can no longer read
+  # jwt.key or create a task directory, so the next restart crash-loops with
+  # "read jwt key: permission denied" and every agent command fails to make its
+  # run directory. The deploy installs the state, so it restores the owner the
+  # unit runs as; run-directory entries keep the executor's group (10001) and are
+  # left alone. SERVICE_USER is read from the unit rather than assumed.
+  SERVICE_USER=$(systemctl show -p User --value artex.service 2>/dev/null || true)
+  if [ -n "$SERVICE_USER" ] && [ "$SERVICE_USER" != root ] && id "$SERVICE_USER" >/dev/null 2>&1; then
+    for p in "$APP/keys" "$APP/data"; do
+      [ -e "$p" ] || continue
+      if [ "$(stat -c %U "$p")" != "$SERVICE_USER" ]; then
+        chown "$SERVICE_USER:$SERVICE_USER" "$p"
+        say "restored owner of $p to $SERVICE_USER"
+      fi
+    done
+    # Only the top two levels: data/tasks/<id>/<run> belongs to the executor
+    # group by design, and chowning it would break the run-directory contract.
+    for p in "$APP"/keys/* "$APP"/data/*; do
+      [ -e "$p" ] || continue
+      if [ "$(stat -c %U "$p")" = root ]; then
+        chown "$SERVICE_USER:$SERVICE_USER" "$p"
+      fi
+    done
+    # Task and session directories are created by the panel; a root-owned one
+    # cannot be written by it, and its run directories must stay group-owned.
+    for d in "$APP/data/tasks" "$APP/data/sessions"; do
+      [ -d "$d" ] || continue
+      find "$d" -mindepth 1 -maxdepth 1 -user root \
+        -exec chown "$SERVICE_USER:$SERVICE_USER" {} + 2>/dev/null || true
+    done
+  fi
+
   # The archive ships skills/ beside the binaries, and the panel resolves its
   # skill directory from the binary's own location unless ARTEX_SKILL_DIR or
   # skill_dir says otherwise. Installing only the binaries left /opt/artex/skills
