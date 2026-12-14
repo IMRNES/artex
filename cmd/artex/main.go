@@ -131,6 +131,7 @@ func run() int {
 		// Scope export for the optional egress-guard overlay, invoked by egress-guard/export-scope.sh.
 		exportEgressGuardScope = flag.Bool("export-egress-guard-scope", false, "print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit")
 		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
+		printVersion           = flag.Bool("version", false, "print the build version and exit, without starting the server")
 	)
 	vedasRoot := flag.String("vedas-catalog-root", "", "inspect an operator-staged VEDAS catalog under this absolute directory and exit")
 	vedasRevision := flag.String("vedas-revision", "", "full commit SHA of the staged VEDAS snapshot")
@@ -138,6 +139,17 @@ func run() int {
 	vedasOffset := flag.Int("vedas-offset", 0, "VEDAS catalog page offset")
 	vedasLimit := flag.Int("vedas-limit", 50, "VEDAS catalog page size (maximum 100)")
 	flag.Parse()
+
+	// A version check must not start the server. Without this, `artex version`
+	// (a positional arg, which flag.Parse leaves unread) falls through to a full
+	// boot: started as root — the usual way an operator inspects a release
+	// binary — that resolves the executor drop and root-owns data/tasks,
+	// data/sessions and the key files, after which the unit's own unprivileged
+	// user cannot create a task directory or read jwt.key.
+	if *printVersion {
+		fmt.Println(version)
+		return 0
+	}
 
 	vedasMode := flagWasSet("vedas-catalog-root") || flagWasSet("vedas-revision") ||
 		flagWasSet("vedas-query") || flagWasSet("vedas-offset") || flagWasSet("vedas-limit")
