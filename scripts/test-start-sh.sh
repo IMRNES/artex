@@ -23,14 +23,23 @@ trap 'stop_all; rm -rf "$tmp"' EXIT
 cp "$start" "$tmp/start.sh"
 # Fake artex: the first $(cat crashes) runs crash; every later run behaves
 # like a server that shuts down cleanly on SIGTERM.
+#
+# The trap is installed BEFORE the pid file is published. `second_run_up` waits
+# on pid.2 and then the test signals the supervisor, which forwards TERM to the
+# child — so if the pid file existed while the trap did not, the signal would
+# land in that gap and kill the fake by the default action. It never wrote to
+# `events`, and the test failed with "SIGTERM while artex runs; artex runs: 2,
+# supervisor alive: no" about 1 run in 8. The supervisor was forwarding
+# correctly the whole time; the fixture was announcing a readiness it did not
+# have. Publishing the pid file last makes pid.2 mean "trap installed".
 cat > "$tmp/artex" <<'FAKE'
 #!/bin/sh
 cd "$(dirname "$0")" || exit 1
 n=$(($(cat runs 2>/dev/null || echo 0) + 1))
 echo "$n" > runs
-echo "$$" > "pid.$n"
 [ "$n" -le "$(cat crashes)" ] && exit 1
 trap 'echo "run $n got SIGTERM" >> events; exit 0' TERM
+echo "$$" > "pid.$n"
 while :; do sleep 0.1; done
 FAKE
 chmod +x "$tmp/artex"

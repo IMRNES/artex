@@ -65,7 +65,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
         wrote = true;
       }
       if (wrote) {
-        toast.success(t("Scope approved. Worker egress opens on the task's next command."));
+        toast.success(t("Scope approved. Targets it names no longer need a separate approval."));
       } else {
         // Another operator approved or removed every selected entry before the
         // fresh read; do not claim a grant this click did not create.

@@ -28,8 +28,12 @@ chmod +x "$tmp/bin/go"
 run_case() (
   label="$1" goos="$2" custom_name="$3"
   fixture="$tmp/$label"
-  mkdir -p "$fixture"/{skills,wordlists,server/webui/dist}
+  mkdir -p "$fixture"/{skills,wordlists,server/webui/dist,scripts}
   cp "$repo/build.sh" "$repo/start.sh" "$repo/start.bat" "$repo/config.example.json" "$fixture/"
+  # build.sh packages scripts/sync-skills.sh beside the binaries (6228807b), so
+  # the fixture needs it or build.sh fails on a missing file. It is copied rather
+  # than stubbed because the package contents are what this test checks.
+  cp "$repo/scripts/sync-skills.sh" "$fixture/scripts/"
   printf 'fixture\n' > "$fixture/skills/fixture.txt"
   printf 'fixture\n' > "$fixture/wordlists/fixture.txt"
   cd "$fixture"

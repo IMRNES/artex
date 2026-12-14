@@ -164,13 +164,17 @@ test("an approved cidr row clears the same address stored as an auto ip row", ()
   assert.deepEqual(pending, []);
 });
 
+// Superseded by "ip and cidr host rows collapse to one pending approval" below,
+// which a566ce82 added for this exact input. That commit made a bare host
+// canonical as `ip:`, so the key asserted here was no longer what the code
+// produced — it updated 264 lines of this file and missed this one.
 test("ip and cidr share one key, so a duplicate is listed once", () => {
   const pending = pendingScopeApprovals(
     [row({ id: 1, kind: "ip", net: "203.0.113.7/32" }), row({ id: 2, kind: "cidr", net: "203.0.113.7/32" })],
     "7",
   );
   assert.equal(pending.length, 1);
-  assert.equal(pending[0].key, "cidr:203.0.113.7");
+  assert.equal(pending[0].key, "ip:203.0.113.7");
 });
 
 test("an unapproved ip row is still pending when only a different cidr is approved", () => {
