@@ -2048,7 +2048,6 @@ CREATE INDEX IF NOT EXISTS idx_ws_targets_task ON webshell_targets(task_id) WHER
 ALTER TABLE webshell_targets ADD COLUMN IF NOT EXISTS carrier TEXT NOT NULL DEFAULT '';
 ALTER TABLE webshell_targets ADD COLUMN IF NOT EXISTS disguise TEXT NOT NULL DEFAULT '';
 ALTER TABLE c2_plugins ADD COLUMN IF NOT EXISTS commands_win TEXT NOT NULL DEFAULT '';
-=======
 -- Active-SLAM coverage mode and frontier columns (mirrors migration 0030 for pre-migration schema tests).
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS task_mode TEXT NOT NULL DEFAULT 'goal';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_profile TEXT NOT NULL DEFAULT '';
