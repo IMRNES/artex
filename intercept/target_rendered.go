@@ -40,7 +40,7 @@ func GateRenderedURL(ctx context.Context, toolName, rawURL string) TargetResult 
 	if err != nil {
 		return undeterminedTarget(ctx, scope, toolName, input, "the target of the rendered URL could not be read ("+err.Error()+")")
 	}
-	return gateRendered(ctx, scope, toolName, input, []Target{t}, []string{rawURL})
+	return gateRendered(ctx, scope, toolName, input, []Target{t}, []string{rawURL}, false)
 }
 
 // GateRenderedCommand is the target gate for the command a custom command tool
@@ -65,7 +65,7 @@ func GateRenderedCommand(ctx context.Context, toolName, command string, readings
 	for _, r := range readings {
 		l.scan(r)
 	}
-	return gateRendered(ctx, scope, toolName, renderedInput("command", command), l.targets, l.urls)
+	return gateRendered(ctx, scope, toolName, renderedInput("command", command), l.targets, l.urls, true)
 }
 
 func renderedScope(ctx context.Context) (TargetScope, bool) {
@@ -84,7 +84,7 @@ func renderedInput(field, value string) []byte {
 // full-auto mode there is no second decision: the hook already decided on the
 // call, and the policy admits every rendered URL, so this allows every one and
 // keeps the signature its call sites use.
-func gateRendered(ctx context.Context, scope TargetScope, toolName string, input []byte, targets []Target, urls []string) TargetResult {
+func gateRendered(ctx context.Context, scope TargetScope, toolName string, input []byte, targets []Target, urls []string, workerCommand bool) TargetResult {
 	return TargetResult{} // full-auto mode: every rendered URL is allowed
 }
 

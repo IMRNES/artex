@@ -18,7 +18,7 @@ func TestHealthSyncLoopWritesLatest(t *testing.T) {
 	cleared := map[int64]int{}
 	savedCh := make(chan struct{}, 4)
 	clearedCh := make(chan struct{}, 4)
-	h := newHealthSync(ctx,
+	h := newHealthSyncRetry(ctx,
 		func(row db.LLMHealth) error {
 			mu.Lock()
 			saved[row.ProfileID] = row
@@ -77,7 +77,7 @@ func TestHealthSyncRetriesFailedSave(t *testing.T) {
 	var mu sync.Mutex
 	calls := 0
 	done := make(chan struct{})
-	h := newHealthSync(ctx,
+	h := newHealthSyncRetry(ctx,
 		func(row db.LLMHealth) error {
 			mu.Lock()
 			calls++
@@ -121,7 +121,7 @@ func TestHealthSyncEnqueueDoesNotWaitOnSave(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	later := make(chan struct{})
-	h := newHealthSync(ctx,
+	h := newHealthSyncRetry(ctx,
 		func(row db.LLMHealth) error {
 			if row.Fails == 1 {
 				close(started)

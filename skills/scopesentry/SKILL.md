@@ -17,28 +17,28 @@ Prerequisite: the operator must have configured the `ScopeSentry` MCP data sourc
 
 | Tool                      | Purpose                |
 | ---------------------- | ----------------- |
-| `list_projects`        | Project tree grouped by tag (with project IDs) |
-| `list_projects_data`   | Paginated project list, searchable by name     |
-| `get_project`          | Project details              |
-| `create_project`       | Create a project              |
-| `list_tasks`           | Scan task list            |
-| `get_task`             | Task details              |
-| `list_scan_templates`  | Scan template list            |
-| `get_scan_template`    | Template details              |
-| `list_plugin_modules`  | Scan pipeline module names          |
-| `list_plugins`         | Available plugins (with hash, default parameters) |
-| `create_scan_template` | Create a scan template            |
-| `create_scan_task`     | Create a scan task            |
-| `list_assets`          | Query all kinds of assets (paginated list)       |
-| `count_assets`         | Count assets (`/api/assets/common/total`) |
-| `get_asset_detail`     | Asset or vulnerability details           |
-| `add_asset_tag`        | Add a tag to an asset           |
-| `list_nodes`           | Scan node list            |
+| `mcp__scopesentry__list_projects`        | Project tree grouped by tag (with project IDs) |
+| `mcp__scopesentry__list_projects_data`   | Paginated project list, searchable by name     |
+| `mcp__scopesentry__get_project`          | Project details              |
+| `mcp__scopesentry__create_project`       | Create a project              |
+| `mcp__scopesentry__list_tasks`           | Scan task list            |
+| `mcp__scopesentry__get_task`             | Task details              |
+| `mcp__scopesentry__list_scan_templates`  | Scan template list            |
+| `mcp__scopesentry__get_scan_template`    | Template details              |
+| `mcp__scopesentry__list_plugin_modules`  | Scan pipeline module names          |
+| `mcp__scopesentry__list_plugins`         | Available plugins (with hash, default parameters) |
+| `mcp__scopesentry__create_scan_template` | Create a scan template            |
+| `mcp__scopesentry__create_scan_task`     | Create a scan task            |
+| `mcp__scopesentry__list_assets`          | Query all kinds of assets (paginated list)       |
+| `mcp__scopesentry__count_assets`         | Count assets (`/api/assets/common/total`) |
+| `mcp__scopesentry__get_asset_detail`     | Asset or vulnerability details           |
+| `mcp__scopesentry__add_asset_tag`        | Add a tag to an asset           |
+| `mcp__scopesentry__list_nodes`           | Scan node list            |
 
 
-Refer to each tool's MCP description (schema) for parameters; `list_assets` / `count_assets` share the same search and filter syntax — read the `list_assets` description before querying assets.
+Refer to each tool's MCP description (schema) for parameters; `mcp__scopesentry__list_assets` / `mcp__scopesentry__count_assets` share the same search and filter syntax - read the `mcp__scopesentry__list_assets` description before querying assets.
 
-Use `count_assets` (it maps to the Web paginated-total endpoint) when you need to know "how many in total"; there is no need to page through `list_assets` just to count.
+Use `mcp__scopesentry__count_assets` (it maps to the Web paginated-total endpoint) when you need to know "how many in total"; there is no need to page through `mcp__scopesentry__list_assets` just to count.
 
 ---
 
@@ -48,8 +48,8 @@ Use `count_assets` (it maps to the Web paginated-total endpoint) when you need t
 
 When the user or context **already has a project constraint**, include `filter.project` to narrow the scope and avoid slow responses from too much cross-project data. Without an explicit project, the project filter is not mandatory.
 
-1. Use `list_projects` or `list_projects_data` to get the target project's **ObjectID** (`id` / `children[].value`)
-2. Pass `filter.project` to `list_assets` (**it must be the ID, not the project's display name**)
+1. Use `mcp__scopesentry__list_projects` or `mcp__scopesentry__list_projects_data` to get the target project's **ObjectID** (`id` / `children[].value`)
+2. Pass `filter.project` to `mcp__scopesentry__list_assets` (**it must be the ID, not the project's display name**)
 
 ```json
 {
@@ -146,9 +146,9 @@ flowchart LR
 
 ---
 
-## 4. Asset queries (`list_assets` / `count_assets`)
+## 4. Asset queries (`mcp__scopesentry__list_assets` / `mcp__scopesentry__count_assets`)
 
-`count_assets` takes the same `asset_type`, `search`, and `filter` as `list_assets`, returns `{ "total": N }`, and maps to the web endpoint `/api/assets/common/total`.
+`mcp__scopesentry__count_assets` takes the same `asset_type`, `search`, and `filter` as `mcp__scopesentry__list_assets`, returns `{ "total": N }`, and maps to the web endpoint `/api/assets/common/total`.
 
 ```json
 {
@@ -158,7 +158,7 @@ flowchart LR
 }
 ```
 
-**Performance tips (common to `list_assets` / `count_assets`):** with a project constraint, prefer `filter.project` to narrow the scope; in `search`, prefer `==` equality or `^` prefix matching on indexed fields (see [4.3](#43-search-expressions)) and avoid large-scale `=` fuzzy queries that slow responses. Without project context, the project filter is not mandatory.
+**Performance tips (common to `mcp__scopesentry__list_assets` / `mcp__scopesentry__count_assets`):** with a project constraint, prefer `filter.project` to narrow the scope; in `search`, prefer `==` equality or `^` prefix matching on indexed fields (see [4.3](#43-search-expressions)) and avoid large-scale `=` fuzzy queries that slow responses. Without project context, the project filter is not mandatory.
 
 See the [4.4](#44-filter-exact-filtering) table for types that support `filter.project`.
 
@@ -242,8 +242,8 @@ A JSON object: multiple values for the same key mean **OR**; different keys mean
 
 | filter key   | Meaning | Value notes |
 | ------------ | -------- | -------------------------------------------------------- |
-| `project`    | Owning project | **ObjectID**, obtained via `list_projects` / `list_projects_data` |
-| `task`       | Source task | **Task name**, the `name` from `list_tasks` |
+| `project`    | Owning project | **ObjectID**, obtained via `mcp__scopesentry__list_projects` / `mcp__scopesentry__list_projects_data` |
+| `task`       | Source task | **Task name**, the `name` from `mcp__scopesentry__list_tasks` |
 | `port`       | Port | e.g. `"443"` |
 | `service`    | Service/protocol | e.g. `"https"` |
 | `app`        | Application fingerprint | e.g. `"Nginx"` |

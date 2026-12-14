@@ -214,6 +214,11 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 		return g.block(ev.ToolName, reason, cmd)
 	}
 	res := g.applyIntercept(ctx, ev, cmd)
+	if res.Decision != "block" {
+		if err := intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", ""); err != nil {
+			res = g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
+		}
+	}
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat
 		// calls. A block still writes through block().
@@ -240,10 +245,14 @@ func toolAuditCommand(ev hook.Event) string {
 		return in.Command
 	case "shell_send":
 		var in struct {
-			Text string `json:"text"`
+			Text  string `json:"text"`
+			Paste string `json:"paste"`
 		}
 		_ = json.Unmarshal(ev.Input, &in)
-		return in.Text
+		if in.Text != "" {
+			return in.Text
+		}
+		return in.Paste
 	}
 	return ""
 }
@@ -424,9 +433,6 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
 		}
 	}
-	if err := intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", ""); err != nil {
-		return g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
-	}
 	return hook.Result{}
 }
 
@@ -452,13 +458,19 @@ type ruleDecision struct {
 	ok    bool
 }
 
-// consider keeps the stricter decision; on a tie the first one stands.
+// consider keeps the stricter decision; on a tie the first one stands. An ask
+// only an operator decides (HumanOnly) stays one whichever ask stands, so a
+// plain ask on the same call never hands it to Turbo.
 func (d *ruleDecision) consider(dec intercept.Decision, tool string, input []byte, ok bool) {
 	if !ok {
 		return
 	}
+	humanOnly := dec.Action == "ask" && dec.HumanOnly || d.ok && d.dec.Action == "ask" && d.dec.HumanOnly
 	if !d.ok || actionRank(dec.Action) > actionRank(d.dec.Action) {
 		d.dec, d.tool, d.input, d.ok = dec, tool, input, true
+	}
+	if d.dec.Action == "ask" && humanOnly {
+		d.dec.HumanOnly = true
 	}
 }
 

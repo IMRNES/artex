@@ -36,7 +36,7 @@ func TestDenyReasonIsAValidHeaderValue(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := denyReason(tc.err)
+			got := egressDenyHeader(tc.err)
 			if got != tc.want {
 				t.Fatalf("denyReason = %q, want %q", got, tc.want)
 			}
@@ -53,7 +53,7 @@ func TestDenyReasonIsAValidHeaderValue(t *testing.T) {
 }
 
 func TestDenyReasonTruncates(t *testing.T) {
-	got := denyReason(errors.New(strings.Repeat("a", 1000)))
+	got := egressDenyHeader(errors.New(strings.Repeat("a", 1000)))
 	if len(got) != 300 {
 		t.Fatalf("len = %d, want 300", len(got))
 	}

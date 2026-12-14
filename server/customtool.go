@@ -706,6 +706,11 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 
 // ---------- http: native request + proxy ----------
 
+// httpToolTransportHook is an optional test hook invoked in runHTTPTool right
+// after the call's transport is built, allowing deterministic tests of an
+// operator state change during the call (always nil in production).
+var httpToolTransportHook func()
+
 func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
 	var spec httpExec
 	_ = json.Unmarshal(execRaw, &spec)
@@ -731,6 +736,9 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if err := checkToolProxyScheme(spec); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	// The proxy of the call is chosen once, from the operator's capture and
+	// global proxy state as it is now.
+	toolProxy := s.chooseHTTPToolProxy(spec)
 	// ARTEX_SANDBOX=required: the request leaves from the panel process, not from
 	// the task's worker container and its egress proxy. The task's egress policy
 	// applies here to the URL, to every redirect hop and to every connection
@@ -751,11 +759,10 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 			return actool.Errorf("sandbox http tool blocked: " + err.Error()), nil
 		}
 		// With the gate on, the tool's own proxy is a target too (below). It
+		// With the gate on, the tool's own proxy is a target too (below). It
 		// must clear the target gate first, so a proxy that is itself
 		// unapproved opens no approval request for the target behind it.
-		// CheckURL validates the scheme only (full-auto policy), so a socks5
-		// proxy is checked as http.
-		if proxy := s.toolOwnProxy(spec); proxy != "" && intercept.GateOn(ctx) {
+		if proxy := toolProxy.own; proxy != "" && intercept.GateOn(ctx) {
 			if u, err := url.Parse(gateProxyURL(proxy)); err == nil && u.Host != "" {
 				if err := sbPolicy.CheckURL(ctx, "http://"+u.Host+"/"); err != nil {
 					return actool.Errorf("sandbox http tool blocked: tool proxy: " + err.Error()), nil
@@ -771,11 +778,12 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	}
 	// The tool's own proxy is a connection the panel opens too: with the gate
 	// on it is a target, as a proxy named on a Bash command line is, and the
-	// dial is checked again (httpToolTransport). Gate off, it is not checked,
-	// like the tool URL itself, which may name a loopback or private address
-	// in that mode. In required mode too: the sandbox scope says where the
-	// panel may connect, not which targets the operator approved.
-	if proxy := s.toolOwnProxy(spec); proxy != "" {
+	// dial is checked again (httpToolTransport, or sandboxHTTPTransport in
+	// required mode). Gate off, it is not checked, like the tool URL itself,
+	// which may name a loopback or private address in that mode. In required
+	// mode too: the sandbox scope says where the panel may connect, not which
+	// targets the operator approved.
+	if proxy := toolProxy.own; proxy != "" {
 		// The proxy is a direct hop: ARTEX dials it itself, so its pin binds
 		// the addresses the approval resolved, not the name alone.
 		if res := intercept.GateRenderedURL(intercept.WithDirectHop(ctx), key, gateProxyURL(proxy)); res.Code != "" {
@@ -815,9 +823,28 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// under the noise profile (off by default: the base transport itself). It is
 	// resolved per request, so a changed profile applies to the next call.
 	var base http.RoundTripper = http.DefaultTransport
-	tr, recorder := s.httpToolTransport(ctx, key, spec)
+	tr, recorder := s.httpToolTransport(ctx, key, toolProxy)
+	if httpToolTransportHook != nil {
+		httpToolTransportHook()
+	}
 	if sbPolicy != nil {
-		tr = sandboxHTTPTransport(tr, policyFn)
+		// The gate is not read here: in a call with a target scope the tool's
+		// own proxy is always dialled through the pinned dialer, which reads the
+		// gate at the dial and, with the gate off there, dials the address the
+		// sandbox allowed. A gate switched off now and back on before the
+		// connection cannot leave the proxy dialled without it.
+		var proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error)
+		if _, scoped := intercept.TargetScopeFromContext(ctx); scoped && toolProxy.own != "" {
+			proxyDial = intercept.PinnedDialerDirectAt(key)
+		}
+		// Through the recording proxy (use_recording_proxy with capture on)
+		// the transport dials the proxy, not the target: that hop is opened
+		// without the egress check. The tool's own proxy stays a checked hop.
+		hop := ""
+		if toolProxy.own == "" {
+			hop = agent.SandboxProxyHop(toolProxy.url)
+		}
+		tr = sandboxHTTPTransportVia(tr, policyFn, hop, proxyDial)
 	}
 	if tr != nil {
 		base = tr
@@ -993,7 +1020,25 @@ func sandboxRedirectCheck(policy func(context.Context) *sandbox.EgressPolicy, ch
 // not: no connection outlives the call it was checked for. The policy is
 // resolved on every dial, like the redirect check, so a scope change while the
 // call is in flight is enforced on the next connection.
-func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sandbox.EgressPolicy) *http.Transport {
+//
+// proxyDial is set for the tool's own proxy in a call with a target scope,
+// whatever the gate state when the transport is built
+// (intercept.PinnedDialerDirectAt): it opens each connection in place of tr's
+// dialer, given the proxy name and the address the sandbox dialer allowed. It
+// reads the gate at the dial: gate off, it dials that address; gate on, the
+// gate decides on the name as outside required mode. Under a pin, a grant or a
+// stored exemption the proxy is dialled at that address only when it is one
+// the decision compared, so a name that answers another in-scope address after
+// the approval is not dialled. A derived exemption does not compare: it dials
+// the address the sandbox dialer allowed.
+func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sandbox.EgressPolicy, proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error)) *http.Transport {
+	return sandboxHTTPTransportVia(tr, policy, "", proxyDial)
+}
+
+// sandboxHTTPTransportVia is sandboxHTTPTransport for a transport whose proxy
+// is the recording proxy at hop (agent.SandboxProxyHop): the connection to
+// exactly hop is not checked against the policy, every other one is.
+func sandboxHTTPTransportVia(tr *http.Transport, policy func(context.Context) *sandbox.EgressPolicy, hop string, proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error)) *http.Transport {
 	if tr == nil {
 		base, ok := http.DefaultTransport.(*http.Transport)
 		if !ok {
@@ -1009,7 +1054,13 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 		if pol == nil {
 			return nil, errors.New("sandbox http tool blocked: missing task egress policy")
 		}
-		return agent.SandboxScopeDialContext("http tool", pol, baseDial)(ctx, network, addr)
+		dial := baseDial
+		if proxyDial != nil {
+			dial = func(ctx context.Context, network, at string) (net.Conn, error) {
+				return proxyDial(ctx, network, addr, at)
+			}
+		}
+		return agent.SandboxScopeDialContextVia("http tool", pol, hop, dial)(ctx, network, addr)
 	}
 	return tr
 }
@@ -1021,8 +1072,8 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 // on the rendered URL, and the dial takes no second decision). In required mode
 // the proxy was gated in runHTTPTool and the sandbox dialer connects only to the
 // in-scope address it resolved (sandboxHTTPTransport).
-func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExec) (*http.Transport, bool) {
-	if tr, recorder := s.httpProxyTransport(spec); tr != nil {
+func (s *Server) httpToolTransport(ctx context.Context, key string, proxy httpToolProxy) (*http.Transport, bool) {
+	if tr, recorder := s.httpProxyTransport(proxy); tr != nil {
 		return tr, recorder
 	}
 	if !intercept.GateOn(ctx) {
@@ -1040,27 +1091,48 @@ func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExe
 	return tr, false
 }
 
-// httpProxyTransport builds a Transport for the http tool's proxy config, or nil
-// (direct). use_recording_proxy routes through the recording proxy + trusts its CA.
-func (s *Server) httpProxyTransport(spec httpExec) (*http.Transport, bool) {
-	proxyStr := proxyURLString(spec.Proxy)
-	var caFile string
+// httpToolProxy is the proxy one http tool call goes through, read once per
+// call (see chooseHTTPToolProxy).
+type httpToolProxy struct {
+	url    string // the proxy URL, "" when the call is direct
+	caFile string // the recording proxy's CA certificate, when url is that proxy
+	own    string // url when it is the tool's own exec.proxy, else ""
+}
+
+// chooseHTTPToolProxy chooses the proxy of an http tool call from its exec
+// and the operator's state: use_recording_proxy routes through the recording
+// proxy and trusts its CA while capture is on, else through the global proxy
+// when one is set. own is the tool's own exec.proxy when the call goes
+// through it, "" when the call is direct or goes through the recording or
+// global proxy, endpoints the gate exempts as configured.
+func (s *Server) chooseHTTPToolProxy(spec httpExec) httpToolProxy {
 	if spec.UseRecordingProxy {
 		if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
-			proxyStr = proxyURLString(tr.ProxyAddr())
-			caFile = tr.CACertPath()
-		} else if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
-			proxyStr = addr
+			return httpToolProxy{url: proxyURLString(tr.ProxyAddr()), caFile: tr.CACertPath()}
+		}
+		if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
+			return httpToolProxy{url: addr}
 		}
 	}
-	if proxyStr == "" {
+	proxy := proxyURLString(spec.Proxy)
+	if _, err := url.Parse(proxy); err != nil {
+		return httpToolProxy{} // direct
+	}
+	return httpToolProxy{url: proxy, own: proxy}
+}
+
+// httpProxyTransport builds a Transport for the call's proxy, or nil (direct).
+// The recording proxy's transport trusts its CA.
+func (s *Server) httpProxyTransport(proxy httpToolProxy) (*http.Transport, bool) {
+	if proxy.url == "" {
 		return nil, false
 	}
-	pu, err := url.Parse(proxyStr)
+	pu, err := url.Parse(proxy.url)
 	if err != nil {
 		return nil, false
 	}
 	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
+	caFile := proxy.caFile
 	if caFile != "" {
 		// Keep recorded HTTP requests on separate connections across redirects.
 		tr.DisableKeepAlives = true
@@ -1075,26 +1147,6 @@ func (s *Server) httpProxyTransport(spec httpExec) (*http.Transport, bool) {
 	// explicitly configured proxy can have the very same loopback address.
 	ip, _ := netip.ParseAddr(pu.Hostname())
 	return tr, caFile != "" && pu.User == nil && ip.Unmap().IsLoopback()
-}
-
-// toolOwnProxy returns the proxy URL of the tool's own exec.proxy when the call
-// goes through it, "" when the call is direct or goes through the recording or
-// global proxy, endpoints the gate exempts as configured (see
-// httpProxyTransport).
-func (s *Server) toolOwnProxy(spec httpExec) string {
-	if spec.UseRecordingProxy {
-		if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
-			return ""
-		}
-		if proxyURLString(s.m.GlobalProxy()) != "" {
-			return ""
-		}
-	}
-	proxy := proxyURLString(spec.Proxy)
-	if _, err := url.Parse(proxy); err != nil {
-		return "" // httpProxyTransport goes direct
-	}
-	return proxy
 }
 
 // gateProxyURL is a tool proxy as the gate reads it: without credentials,

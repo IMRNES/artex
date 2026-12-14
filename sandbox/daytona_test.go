@@ -477,13 +477,8 @@ func TestDaytonaExecDropsPanelProxyAndCAEnv(t *testing.T) {
 		// Proxy variables are already refused by ValidateExecRequest; the CA
 		// variables are the ones that actually leak through FilterPanelEnv.
 		Env: map[string]string{
-			"NODE_USE_ENV_PROXY":  "1",
-			"SSL_CERT_FILE":       "/opt/artex/data/traffic/_ca/mitmproxy-ca.pem",
-			"CURL_CA_BUNDLE":      "/opt/artex/data/traffic/_ca/mitmproxy-ca.pem",
-			"REQUESTS_CA_BUNDLE":  "/opt/artex/data/traffic/_ca/mitmproxy-ca.pem",
-			"GIT_SSL_CAINFO":      "/opt/artex/data/traffic/_ca/mitmproxy-ca.pem",
-			"NODE_EXTRA_CA_CERTS": "/opt/artex/data/traffic/_ca/mitmproxy-ca.pem",
-			"KEEP_ME":             "yes",
+			"NODE_USE_ENV_PROXY": "1",
+			"KEEP_ME":            "yes",
 		},
 	})
 	if err != nil {

@@ -75,7 +75,7 @@ jobs:
       # update.sh, an unquoted glob in backup.sh's prune), so fail on warnings.
       # deploy.sh runs on the production host, where a syntax error costs a
       # deploy, so it is linted here rather than trusted.
-      - run: shellcheck -S warning install.sh update.sh start.sh deploy.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/next-version.sh
+      - run: shellcheck -S warning install.sh update.sh start.sh build.sh deploy.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/next-version.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-verify.sh scripts/test-build-packaging.sh
 
   web:
     name: Web
@@ -93,6 +93,7 @@ jobs:
       - run: npm ci
       # Type-check and export: a frontend that does not compile cannot ship, and
       # the panel serves this exact build.
+      - run: npx tsc --noEmit
       - run: npx tsc --noEmit
       - run: npm run build:static
 

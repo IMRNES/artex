@@ -19,11 +19,14 @@ from disposable per-task **worker** containers (`artex-worker:local`).
 3. **`artex-worker-<id>` (`artex-worker:local`)**: Runs as `10001:10001`,
    `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
    `--pids-limit 512`, `--memory 2g`, `--cpus 2`, bounded `tmpfs` on `/tmp` and
-   `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw`, and
+   `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw` (plus
+   optional operator-allowlisted read-only binds strictly under `/mnt/extra/<subpath>`,
+   a root-owned prefix on the read-only rootfs outside `/workspace`, when
+   `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and
    attached **only** to the per-task `internal: true` network `artex-task-<id>`.
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
    `artex-task-<id>` and `egress-net`. **Full-auto mode: the proxy dials every
-   target it is asked for.** It no longer enforces the task's domain suffix and
+   target it is asked for unless an explicit operator `deny_rules` entry blocks it.** It no longer enforces the task's domain suffix and
    CIDR allowlists, and no longer blocks RFC1918, loopback, link-local or the
    metadata endpoints (`169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`,
    `100.100.100.200`) on either HTTP/HTTPS CONNECT (`:3128`) or SOCKS5
@@ -36,12 +39,14 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    **What still limits a task is the container, not the proxy:** under Docker the
    worker is attached only to the internal `artex-task-<id>` network, so it has
    no route of its own and every connection it makes goes through the proxy
-   above — which, in this mode, dials everything. Under Kubernetes the worker's
+   above — which, in this mode, dials everything not in `deny_rules`. Under Kubernetes the worker's
    NetworkPolicy still admits only its proxy. Daytona has no per-task proxy at
    all (see the backends section below): its `networkAllowList` /
    `domainAllowList` are the only limit, and a task with an empty scope sets
    `networkBlockAll` unless `ARTEX_DAYTONA_ALLOW_OPEN_EMPTY_SCOPE=1`.
-   `ARTEX_TASK_DNS` can pin the proxy's resolver. Logs one JSON line per
+   `ARTEX_TASK_DNS` can pin the proxy's resolver. A `deny_rules` list (`exact_domain`,
+   `domain_suffix`, `fuzzy_domain`, `exact_ip`, `cidr`) is applied to hosts and
+   resolved addresses, so explicit block rules still deny. Logs one JSON line per
    connection to `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
 
 ## Running with the sandbox
@@ -207,6 +212,10 @@ assessed nothing. `GET /api/tasks/{id}/scan-receipts` returns the same records,
 so an operator sees what ran and what was skipped rather than taking the gate's
 word for it.
 
+### Android emulator (optional KVM)
+
+The worker has no `/dev/kvm`, so an Android emulator inside it runs in TCG (software): it works, but slowly. With `ARTEX_WORKER_KVM=on` the runner passes `/dev/kvm` into the worker and adds `ARTEX_WORKER_KVM_GID` as a supplementary group (the device is `root:kvm 0660` on the host and the worker runs as uid 10001). The host must expose the device and the worker image must carry the emulator. Off by default: `/dev/kvm` lets the agent create virtual machines, which widens the sandbox.
+
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The
 worker has no default route and stock nmap ignores `ALL_PROXY`, so
@@ -247,7 +256,8 @@ target approval gate still applies.
 The worker, proxy and network are removed when the retest finishes, fails or is
 cancelled; workspace files and the conversation transcript are retained. A new
 retest uses a new workspace. Follow-up discussion of a completed retest and
-ordinary standalone chats do not gain sandbox execution context (see #805).
+ordinary standalone chats do not gain sandbox execution context, so they are not
+offered Bash, WebFetch or custom command, script and HTTP tools (see #805).
 Check the transcript before interpreting **Cannot confirm**: a denied target,
 missing worker dependency or unavailable runner still prevents verification.
 
@@ -311,6 +321,61 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 
 - **No scope drift (`approved_by_operator`)**: Only operator-approved `task_scope` rows (`approved_by_operator = true`, set exclusively via the operator API/UI or `TaskCreateOptions.CompanyIDs`) and operator `task_intercept_rules` are what the target gate treats as already granted for Bash, `WebFetch`, and the shared browser. Agent-added (`add_task_scope`), auto-added (`insert_assets`), and expanded rows are coverage-only (`approved_by_operator = false`). The per-task egress proxy no longer refuses a dial for its address (full-auto mode), so this split governs the gate, not the socket; it is still what makes an unapproved entry leave its target needing approval.
 
+- **Traffic capture chaining (`capture-net`)**: When traffic capture is enabled, `artex-runner` chains the task's egress proxy to the recording proxy on `capture-net` (`ARTEX_CAPTURE_UPSTREAM`, `ARTEX_CAPTURE_TOKEN`), and mounts the recording CA into the worker (`/etc/artex-capture`).
+
+### Traffic capture of worker commands
+
+With traffic capture on and `ARTEX_CAPTURE_UPSTREAM` set on the runner (the compose files set it to
+`artex:8788` and attach the panel to the internal `capture-net`, `ARTEX_CAPTURE_NET`), the HTTP(S)
+traffic of a sandboxed worker's commands lands in the traffic store, as a local Bash command's does:
+
+1. The worker's `HTTP_PROXY` / `HTTPS_PROXY` stay `artex-egress-<id>:3128`. The egress proxy checks
+   each plain-HTTP request and each `CONNECT` against the task policy (scope, never-list), with the
+   same denial and the same audit entry (`http`, `https-connect`) as without capture.
+2. An allowed request is handed to the recording proxy at `ARTEX_CAPTURE_UPSTREAM` with the
+   `Proxy-Authorization` marker `artex-capture:<direct port>:<capture token>[:<task id>]` (the task id attributes the recorded exchanges; it is not part of the authenticated secret); the recording proxy
+   records it (and paces it under the noise profile, as it paces local Bash). The token is a secret
+   the recording proxy makes at startup; the panel sends it with each exec request and the runner
+   gives it to the task's egress proxy only. The recording proxy opens the chain for a marker with
+   that token, on the first request a client connection sends to the proxy itself, and keeps that
+   route for the connection: a marker without the token is refused with `407`, and one inside an
+   intercepted tunnel or on a later request is ignored.
+3. The recording proxy has no destination check, so for a marked connection it never dials a target:
+   every upstream connection of that client connection (the `CONNECT` target, a plain-HTTP request,
+   a request in the intercepted tunnel that names another host, a WebSocket) goes back to the same
+   egress proxy's direct leg on `:3129`, at the peer address of the marked connection. The direct
+   leg is the same policy without the chain: it checks, pins and dials the target and logs
+   `capture-http` / `capture-https-connect` entries (denials included).
+
+Every connection to a target is therefore still opened by the task's egress proxy under its policy;
+a redirect is a new proxy request and is checked again, and a name that rebinds between the two legs
+is refused by the direct leg. If the recording proxy cannot be reached, an allowed request fails with
+`502` rather than being sent unrecorded.
+
+The panel is not on `egress-net`: every task's proxy is there, with any container an operator
+attaches, and the recording proxy (`:8788`) and the panel (`:8787`) would be reachable from all of
+them. A task's proxy joins `capture-net` only while it is chained, and the subnet of `capture-net`
+is on every proxy's never-list, so no scope lets a worker reach the panel through its proxy. A
+deployment that keeps an older compose file still attaches the panel to `egress-net`: take the new
+file when upgrading.
+
+The runner writes the recording CA (certificates only; the request is refused otherwise) to
+`<audit root>/_capture-ca/<id>/ca.pem` and mounts that directory read-only at `/etc/artex-capture`
+in the worker; while capture is on each command gets `SSL_CERT_FILE`, `CURL_CA_BUNDLE`,
+`REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS` pointing at it, in place of the
+panel's own CA path. Turning capture on or off recreates the task's egress proxy (not the worker),
+and so does a new capture token (a panel restart): until the task's next command recreates it, a
+chained proxy that still holds the old token is refused by the recording proxy (`407`, a `502` for
+the worker).
+With capture off, or `ARTEX_CAPTURE_UPSTREAM` empty, the proxy dials targets directly as before.
+
+Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect scan still reports a
+port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`,
+or uses the direct leg itself, is enforced but not recorded. Chained traffic does not use the
+global egress proxy (the egress proxy dials targets, as it always did in sandbox mode). Exchanges
+are stored by host like every other capture. This is the Docker backend; the Kubernetes backend
+ignores the capture state.
+
 ### Operator Scope Writers & Archive Restore Semantics
 
 | Write path | Sets `approved_by_operator` | Notes |
@@ -327,7 +392,7 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 
 In `ARTEX_SANDBOX=required` mode, **target-gate approval only clears the tool-call approval gate.** The tool-call gate is what an approval governs: without a covering approval, a target the agent names is still requested and, if an operator declines, blocked.
 
-The per-task egress proxy no longer refuses a target for its address (full-auto mode — see component 4 above), so an approved Task Scope entry is not what makes the connection succeed. What an approved entry still does is satisfy the target gate, which is why the approval flow is unchanged. The scope is still derived and still reported, but it no longer gates the dial:
+The per-task egress proxy no longer refuses a target for its address (full-auto mode — see component 4 above), so an approved Task Scope entry is not what makes the connection succeed. What an approved entry still does is satisfy the target gate, which is why the approval flow is unchanged. A task in Turbo mode accepts target-gate requests automatically (`decided_by: turbo`). The scope is still derived and still reported, but it no longer gates the dial:
 
 - Approving a pending target-gate request via `POST /api/intercept/pending/{id}/decide` or `POST /api/intercept/pending/batch-decide` still includes `sandbox_egress_note` in the JSON response when `ARTEX_SANDBOX=required`.
 - The proxy still logs every decision to `/app/data/egress-audit/<id>/egress.jsonl`, and `GET /api/tasks/{id}/egress` still reports the allowlist it was started with, so the derived scope remains visible even though the proxy does not enforce it.

@@ -154,6 +154,8 @@ test("traffic polling waits for both snapshots and ignores responses after clean
     applied: {},
     filters: {},
     sort: {},
+    since: "",
+    until: "",
     companyId: 1,
     dispatch: (action) => updates.push(action),
     setVisibleInterval: scheduler.setVisibleInterval,

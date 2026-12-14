@@ -13,6 +13,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"os"
@@ -124,11 +126,14 @@ func (s *Server) queryDictEntries(kind, q string, limit int) ([]agent.DictEntry,
 // fingerprint tools send back to the platform. Same key and same validation as
 // a login token; it expires with the process and is refreshed on restart.
 func (s *Server) mintInternalToken() {
-	tok, err := signJWT(s.jwtKey)
-	if err != nil {
-		log.Printf("[auth] internal tool token signing failed (fingerprint/scan tools unavailable): %v", err)
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		log.Printf("[auth] internal tool token generation failed (fingerprint/scan tools unavailable): %v", err)
 		return
 	}
+	tok := base64.RawURLEncoding.EncodeToString(raw)
+	s.internalToken = tok
+	s.internalTokenAt = time.Now()
 	if err := os.Setenv("FORANG_TOKEN", tok); err != nil {
 		log.Printf("[auth] could not export FORANG_TOKEN: %v", err)
 	}

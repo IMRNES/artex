@@ -596,13 +596,16 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
 		MaxTokens: c.outputBudget(),
 	}
-	msg, _, _, err := c.prov.Complete(ctx, req)
+	msg, stop, _, err := c.prov.Complete(ctx, req)
 	if err != nil && isThinkingBetweenToolsError(err) {
 		req.Thinking = "between_tools"
-		msg, _, _, err = c.prov.Complete(ctx, req)
+		msg, stop, _, err = c.prov.Complete(ctx, req)
 	}
 	if err != nil {
 		return "", err
+	}
+	if stop == "max_tokens" || stop == "length" {
+		return "", fmt.Errorf("compaction summary truncated (%s)", stop)
 	}
 	body := strings.TrimSpace(msg.Text())
 	if body == "" {

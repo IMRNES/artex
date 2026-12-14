@@ -114,8 +114,6 @@ export const sidebarItems: NavGroup[] = [
       { id: "skills", title: t("Skill"), url: "/system/skills", icon: Sparkles },
       { id: "tools", title: t("Tools"), url: "/system/tools", icon: Wrench },
       { id: "pocs", title: t("POC Library"), url: "/system/pocs", icon: FlaskConical },
-      { id: "notify", title: t("Notifications"), url: "/system/notify", icon: BellRing },
-      { id: "chat-bridge", title: t("Chat bot"), url: "/system/chat-bridge", icon: Send },
       { id: "mcp", title: t("MCP"), url: "/system/mcp", icon: Plug },
     ],
   },

@@ -43,7 +43,7 @@ func TestSandboxCustomToolResolvesScopePerHopAndDial(t *testing.T) {
 	tr := sandboxHTTPTransport(&http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 		baseDialed = true
 		return nil, errors.New("base dial reached")
-	}}, resolve)
+	}}, resolve, nil)
 	_, _ = tr.DialContext(context.Background(), "tcp", "127.0.0.1:80")
 	_ = baseDialed
 }

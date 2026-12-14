@@ -188,7 +188,10 @@ package_binary() {
   command -v zip >/dev/null 2>&1 || die "packaging requires zip"
   rm -rf "$package_root" "$archive"
   mkdir -p "$package_root"
-  cp "$binary" "$package_root/"
+  # ARTEX_OUTPUT controls the build path, but the launchers use a fixed name.
+  local packaged_binary=artex
+  if [ "$goos" = windows ]; then packaged_binary=artex.exe; fi
+  cp "$binary" "$package_root/$packaged_binary"
   # Ship the runner and the exec wrapper beside the panel. Without artex-runner
   # the default ARTEX_SANDBOX=required refuses every task, so an archive missing
   # them is not usable on its own.

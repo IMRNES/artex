@@ -31,8 +31,8 @@ func TestMintInternalTokenExportsEnv(t *testing.T) {
 		t.Fatal("mintInternalToken did not export FORANG_TOKEN")
 	}
 	// It must be the platform's own session token, not an arbitrary string.
-	if subject := jwtSubject(tok, s.jwtKey); subject == "" {
-		t.Fatalf("minted token does not validate against the server key: %q", tok)
+	if pr, err := s.principalForToken(tok); err != nil || pr.Username == "" {
+		t.Fatalf("minted token does not validate against the server: %v (%+v)", err, pr)
 	}
 }
 
