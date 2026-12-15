@@ -27,6 +27,7 @@ import { api, type RepHistoryItem, type ScanJob } from "@/lib/api";
 import { copyText } from "@/lib/utils";
 
 import MumuPanel from "./_components/mumu-panel";
+import WasmdroidPanel from "./_components/wasmdroid-panel";
 
 interface Hop {
   request_sent: string;
@@ -145,7 +146,7 @@ function renderHighlightedResponse(text: string): React.ReactNode {
 
 const defaultRaw = "GET / HTTP/1.1\nHost: example.com\nUser-Agent: FORANG-Repeater\nAccept: */*\nConnection: close";
 
-type Tab = "repeater" | "cyberchef" | "portscan" | "dirscan" | "mumu";
+type Tab = "repeater" | "cyberchef" | "portscan" | "dirscan" | "mumu" | "wasmdroid";
 
 export default function ToolboxPage() {
   const [tab, setTab] = React.useState<Tab>("repeater");
@@ -155,6 +156,7 @@ export default function ToolboxPage() {
     { key: "portscan", label: "Port Scan", icon: <RadarIcon className="size-4" /> },
     { key: "dirscan", label: "Directory Scan", icon: <FolderSearchIcon className="size-4" /> },
     { key: "mumu", label: "MuMu Emulator", icon: <SmartphoneIcon className="size-4" /> },
+    { key: "wasmdroid", label: "Android (WASM)", icon: <SmartphoneIcon className="size-4" /> },
   ];
   return (
     <div className="space-y-4 p-4">
@@ -181,6 +183,7 @@ export default function ToolboxPage() {
       {tab === "portscan" && <PortScanTab />}
       {tab === "dirscan" && <DirScanTab />}
       {tab === "mumu" && <MumuPanel />}
+      {tab === "wasmdroid" && <WasmdroidPanel />}
     </div>
   );
 }
