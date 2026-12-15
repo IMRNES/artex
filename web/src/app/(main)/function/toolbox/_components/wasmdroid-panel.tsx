@@ -8,12 +8,23 @@
 //   pointed at 127.0.0.1:5555. artex is the brain: once a device is online it connects, installs an APK the
 //   operator supplies, enumerates and drives installed apps, and captures traffic/logs — fully autonomously.
 import React from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+
+import {
+  CopyIcon,
+  ExternalLinkIcon,
+  KeyRoundIcon,
+  PlayIcon,
+  RefreshCw,
+  SmartphoneIcon,
+  UploadIcon,
+  ZapIcon,
+} from "lucide-react";
+
 import { Button } from "@/components/ui/button";
-import { copyText } from "@/lib/utils";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { apiFetch } from "@/lib/api-fetch";
-import { SmartphoneIcon, PlayIcon, RefreshCw, ZapIcon, ExternalLinkIcon, CopyIcon, KeyRoundIcon, UploadIcon } from "lucide-react";
+import { copyText } from "@/lib/utils";
 
 type Status = {
   service_active?: boolean;
@@ -44,7 +55,7 @@ function buildGoal(target: string, apkName: string): string {
     );
   }
   lines.push(
-    "4) Drive the app like a user: droid_uiautomator to dump the clickable UI tree with center coordinates, droid_screencap to see the screen, and droid_shell \"input tap/text/swipe\" to navigate. Exercise the real flows — onboarding, login, forms, deep links (am start -d), and any WebView.",
+    '4) Drive the app like a user: droid_uiautomator to dump the clickable UI tree with center coordinates, droid_screencap to see the screen, and droid_shell "input tap/text/swipe" to navigate. Exercise the real flows — onboarding, login, forms, deep links (am start -d), and any WebView.',
     "5) Instrument while you drive: droid_proxy set addr 127.0.0.1:8788 to route traffic through the platform MITM proxy and capture API calls (import/trust the proxy CA if HTTPS capture needs it); droid_logcat to catch crash stacks, stack traces and sensitive logs; droid_file_pull /data/app/.../base.apk if you need the on-device APK for deeper static audit.",
     "6) For each issue (exported components, insecure storage, cleartext/API auth flaws, secrets in logs, weak crypto, etc.) call report_finding and attach screenshots/logs with bind_finding_evidence; finish with a summary.",
     "Boundary: this is a self-built in-browser test device; standard dynamic analysis is allowed, but do not perform destructive actions.",
@@ -77,11 +88,13 @@ export default function WasmdroidPanel() {
     try {
       const r = await api.wasmdroidStatus();
       setSt(r.data || {});
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   }, []);
   React.useEffect(() => {
-    load();
-    const t = setInterval(load, 8000);
+    void load();
+    const t = setInterval(() => void load(), 8000);
     return () => clearInterval(t);
   }, [load]);
 
@@ -92,10 +105,12 @@ export default function WasmdroidPanel() {
       const r = await api.wasmdroidStart();
       const d = r.data as { active?: boolean; output?: string };
       append(`Service: ${d.active ? "active" : "not active"}${d.output ? ` (${d.output})` : ""}`);
-      load();
+      await load();
     } catch (e) {
-      append("Failed: " + (e instanceof Error ? e.message : String(e)));
-    } finally { setBusy(false); }
+      append(`Failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const connectAdb = async () => {
@@ -104,9 +119,14 @@ export default function WasmdroidPanel() {
       const r = await api.wasmdroidConnect();
       const a = r.data as { target?: string; connect?: string; devices?: string; online?: boolean; error?: string };
       if (a.error) append(`adb: ${a.error}`);
-      else append(`adb connect ${a.target} → ${a.connect}\n${a.devices}${a.online ? "" : "\n(device not online yet — open the page, boot the phone, and run the setup line in the phone's terminal)"}`);
-      load();
-    } finally { setBusy(false); }
+      else
+        append(
+          `adb connect ${a.target} → ${a.connect}\n${a.devices}${a.online ? "" : "\n(device not online yet — open the page, boot the phone, and run the setup line in the phone's terminal)"}`,
+        );
+      await load();
+    } finally {
+      setBusy(false);
+    }
   };
 
   // Integrated test over the apps already installed on the in-browser device.
@@ -122,8 +142,10 @@ export default function WasmdroidPanel() {
       append(`Integrated task created: #${id}; opening task details…`);
       window.open(`/function/tasks/detail?id=${id}`, "_self");
     } catch (e) {
-      append("Failed to create task: " + (e instanceof Error ? e.message : String(e)));
-    } finally { setBusy(false); }
+      append(`Failed to create task: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   // Hand artex an APK: upload it into a fresh App task, then tell the agent (in chat, with the file attached) to
@@ -151,8 +173,10 @@ export default function WasmdroidPanel() {
       append(`Task #${id} created, APK uploaded, agent instructed. Opening task details…`);
       window.open(`/function/tasks/detail?id=${id}`, "_self");
     } catch (err) {
-      append("Install task failed: " + (err instanceof Error ? err.message : String(err)));
-    } finally { setBusy(false); }
+      append(`Install task failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const url = st?.page_url || "https://android.imrnes.team";
@@ -166,45 +190,73 @@ export default function WasmdroidPanel() {
             <SmartphoneIcon className="size-5 text-emerald-500" /> Android in Browser (wasmdroid)
           </CardTitle>
           <div className="flex items-center gap-2 text-xs">
-            <span className={`rounded px-2 py-1 ${st?.service_active && st?.serving ? "bg-green-500/15 text-green-600" : "bg-red-500/15 text-red-500"}`}>
+            <span
+              className={`rounded px-2 py-1 ${st?.service_active && st?.serving ? "bg-green-500/15 text-green-600" : "bg-red-500/15 text-red-500"}`}
+            >
               {st?.service_active && st?.serving ? "Service online" : "Service down"}
             </span>
-            <span className={`rounded px-2 py-1 ${ready ? "bg-green-500/15 text-green-600" : "bg-muted text-muted-foreground"}`}>
+            <span
+              className={`rounded px-2 py-1 ${ready ? "bg-green-500/15 text-green-600" : "bg-muted text-muted-foreground"}`}
+            >
               {ready ? "Device online" : "No device"}
             </span>
-            <Button variant="outline" size="sm" onClick={load}><RefreshCw className="size-3.5" /></Button>
+            <Button variant="outline" size="sm" onClick={load}>
+              <RefreshCw className="size-3.5" />
+            </Button>
           </div>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
-          <div className="rounded border bg-muted/30 p-3 space-y-2">
+          <div className="space-y-2 rounded border bg-muted/30 p-3">
             <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground w-16">Page</span>
+              <span className="w-16 text-muted-foreground text-xs">Page</span>
               <code className="font-mono text-xs">{url}</code>
-              <Button variant="outline" size="sm" onClick={() => window.open(url, "_blank")}><ExternalLinkIcon className="mr-1 size-3.5" /> Open Android</Button>
+              <Button variant="outline" size="sm" onClick={() => window.open(url, "_blank")}>
+                <ExternalLinkIcon className="mr-1 size-3.5" /> Open Android
+              </Button>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground w-16">Login</span>
+              <span className="w-16 text-muted-foreground text-xs">Login</span>
               <KeyRoundIcon className="size-3.5 text-amber-500" />
               <code className="font-mono text-xs">{st?.basic_user || "artex"}</code>
               <span className="text-muted-foreground">/</span>
-              <code className="font-mono text-xs">{showPass ? (st?.basic_pass || "—") : "••••••••"}</code>
-              <Button variant="ghost" size="sm" onClick={() => setShowPass((v) => !v)}>{showPass ? "Hide" : "Show"}</Button>
-              <Button variant="ghost" size="sm" onClick={() => copyText(st?.basic_pass || "")}><CopyIcon className="size-3.5" /></Button>
+              <code className="font-mono text-xs">{showPass ? st?.basic_pass || "—" : "••••••••"}</code>
+              <Button variant="ghost" size="sm" onClick={() => setShowPass((v) => !v)}>
+                {showPass ? "Hide" : "Show"}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => copyText(st?.basic_pass || "")}>
+                <CopyIcon className="size-3.5" />
+              </Button>
             </div>
-            <div className="text-[10px] text-muted-foreground">The page is behind basic_auth so strangers cannot reach it. Enter this user/password in the browser prompt. Rotate it on the server if needed.</div>
+            <div className="text-[10px] text-muted-foreground">
+              The page is behind basic_auth so strangers cannot reach it. Enter this user/password in the browser
+              prompt. Rotate it on the server if needed.
+            </div>
           </div>
 
-          <ol className="list-decimal space-y-1 pl-5 text-xs text-muted-foreground">
-            <li>Click <b>Open Android</b> and sign in with the login above.</li>
-            <li>Press <b>Start</b> (or <b>Continue</b>) on the page and wait for the phone to boot.</li>
-            <li>Open the phone&apos;s <b>Terminal</b> (beside the phone) and run, once:
+          <ol className="list-decimal space-y-1 pl-5 text-muted-foreground text-xs">
+            <li>
+              Click <b>Open Android</b> and sign in with the login above.
+            </li>
+            <li>
+              Press <b>Start</b> (or <b>Continue</b>) on the page and wait for the phone to boot.
+            </li>
+            <li>
+              Open the phone&apos;s <b>Terminal</b> (beside the phone) and run, once:
               <div className="mt-1 flex items-center gap-2">
                 <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">nc 192.0.2.1 5554 | sh</code>
-                <Button variant="ghost" size="sm" onClick={() => copyText("nc 192.0.2.1 5554 | sh")}><CopyIcon className="size-3.5" /></Button>
+                <Button variant="ghost" size="sm" onClick={() => copyText("nc 192.0.2.1 5554 | sh")}>
+                  <CopyIcon className="size-3.5" />
+                </Button>
               </div>
             </li>
-            <li>Back here, click <b>adb connect</b>; the device appears at <code className="font-mono">{st?.adb_target || "127.0.0.1:5555"}</code>.</li>
-            <li><b>Install APK &amp; analyze</b> to hand artex an app to install and drive, or <b>Integrated test</b> to drive the apps already installed.</li>
+            <li>
+              Back here, click <b>adb connect</b>; the device appears at{" "}
+              <code className="font-mono">{st?.adb_target || "127.0.0.1:5555"}</code>.
+            </li>
+            <li>
+              <b>Install APK &amp; analyze</b> to hand artex an app to install and drive, or <b>Integrated test</b> to
+              drive the apps already installed.
+            </li>
           </ol>
 
           <div className="flex flex-wrap gap-2">
@@ -214,7 +266,13 @@ export default function WasmdroidPanel() {
             <Button variant="outline" onClick={connectAdb} disabled={busy}>
               <RefreshCw className="mr-1 size-4" /> adb connect
             </Button>
-            <input ref={fileRef} type="file" accept=".apk,application/vnd.android.package-archive" className="hidden" onChange={onApkPicked} />
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".apk,application/vnd.android.package-archive"
+              className="hidden"
+              onChange={onApkPicked}
+            />
             <Button variant="default" onClick={() => fileRef.current?.click()} disabled={!ready || busy}>
               <UploadIcon className="mr-1 size-4" /> Install APK &amp; analyze
             </Button>
@@ -222,17 +280,21 @@ export default function WasmdroidPanel() {
               <ZapIcon className="mr-1 size-4" /> Integrated test (installed apps)
             </Button>
           </div>
-          <div className="text-xs text-muted-foreground">
-            The heavy Android runs in your browser (2&nbsp;GB RAM, WebGL2); the server only serves the page and relays the
-            adb tunnel. artex is the brain: pick an APK and it uploads, installs (droid_install), then connects and drives
-            the app autonomously — enumerate, tap/type via uiautomator, capture traffic through the MITM proxy, read logcat,
-            and report findings — exactly as it does a MuMu/USB device.
+          <div className="text-muted-foreground text-xs">
+            The heavy Android runs in your browser (2&nbsp;GB RAM, WebGL2); the server only serves the page and relays
+            the adb tunnel. artex is the brain: pick an APK and it uploads, installs (droid_install), then connects and
+            drives the app autonomously — enumerate, tap/type via uiautomator, capture traffic through the MITM proxy,
+            read logcat, and report findings — exactly as it does a MuMu/USB device.
           </div>
           {st?.devices && (
-            <pre className="max-h-24 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2 font-mono text-[11px]">{st.devices}</pre>
+            <pre className="max-h-24 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2 font-mono text-[11px]">
+              {st.devices}
+            </pre>
           )}
           {log && (
-            <pre className="max-h-52 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2 font-mono text-[11px]">{log}</pre>
+            <pre className="max-h-52 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2 font-mono text-[11px]">
+              {log}
+            </pre>
           )}
         </CardContent>
       </Card>
