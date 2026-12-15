@@ -1902,6 +1902,10 @@ export const api = {
   mumuConnect: () => post<{ data: Record<string, unknown> }>("/tools/mumu/connect", {}),
   mumuLaunch: () =>
     post<{ data: { launch?: Record<string, unknown>; adb?: Record<string, unknown> } }>("/tools/mumu/launch", {}),
+  wasmdroidStatus: () => get<{ data: { service_active?: boolean; serving?: boolean; device_online?: boolean; adb_target?: string; devices?: string; page_url?: string; basic_user?: string; basic_pass?: string } }>("/tools/wasmdroid/status"),
+  wasmdroidStart: () => post<{ data: Record<string, unknown> }>("/tools/wasmdroid/start", {}),
+  wasmdroidConnect: () => post<{ data: Record<string, unknown> }>("/tools/wasmdroid/connect", {}),
+  wasmdroidConfig: () => get<{ page_url?: string; basic_user?: string; basic_pass?: string; adb_target?: string }>("/tools/wasmdroid/config"),
   mumuStatus: () =>
     get<{
       data: {
