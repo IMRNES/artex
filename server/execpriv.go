@@ -119,6 +119,10 @@ func execIDString(id uint32) string { return strconv.FormatUint(uint64(id), 10) 
 // take-over lock or an ask_operator browser hold.
 const DefaultSharedBrowserLockTimeout = 15 * time.Minute
 
+// DefaultSharedBrowserTabIdleTimeout is the default idle window after which an
+// extra shared-browser tab/session is closed.
+const DefaultSharedBrowserTabIdleTimeout = 10 * time.Minute
+
 func WithSharedBrowser(on bool) Option {
 	return func(s *Server) { s.sharedBrowserOn = on }
 }
@@ -147,6 +151,16 @@ func WithSharedBrowserLockTimeout(d time.Duration) Option {
 	return func(s *Server) {
 		if d > 0 {
 			s.sharedBrowserLockTimeout = d
+		}
+	}
+}
+
+// WithSharedBrowserTabIdleTimeout configures how long an extra tab/session may
+// sit unused before the shared browser closes it.
+func WithSharedBrowserTabIdleTimeout(d time.Duration) Option {
+	return func(s *Server) {
+		if d > 0 {
+			s.sharedBrowserTabIdleTimeout = d
 		}
 	}
 }

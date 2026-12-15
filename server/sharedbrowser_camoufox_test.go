@@ -232,3 +232,202 @@ func TestServerNewWiresTheBrowserWithoutLaunchingIt(t *testing.T) {
 		t.Fatal("WithSharedBrowserAutoStart(true) must enable the autostart flag")
 	}
 }
+
+func TestCloseIdleTabsClosesOnlyExtraIdleSessions(t *testing.T) {
+	t.Setenv("ARTEX_MCP_ALLOW_LOCAL", "1")
+	var destroyed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string         `json:"jsonrpc"`
+			ID      int            `json:"id"`
+			Method  string         `json:"method"`
+			Params  map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			resp["result"] = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			resp["result"] = map[string]any{"tools": []map[string]any{
+				{"name": "session_list", "description": "list", "inputSchema": map[string]any{"type": "object"}},
+				{"name": "session_create", "description": "create", "inputSchema": map[string]any{"type": "object"}},
+				{"name": "session_destroy", "description": "destroy", "inputSchema": map[string]any{"type": "object"}},
+				{"name": "browser_navigate", "description": "nav", "inputSchema": map[string]any{"type": "object"}},
+			}}
+		case "tools/call":
+			name, _ := req.Params["name"].(string)
+			args, _ := req.Params["arguments"].(map[string]any)
+			if name == "session_destroy" {
+				if sid, _ := args["session_id"].(string); sid != "" {
+					destroyed = append(destroyed, sid)
+				}
+			}
+			text := `{"session_id":"shared-browser"}`
+			if name == "session_list" {
+				text = "[]"
+			}
+			resp["result"] = map[string]any{"content": []map[string]any{{"type": "text", "text": text}}}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	b := newSharedBrowser(ctx, sharedBrowserConfig{
+		TabIdleTimeout: 10 * time.Minute,
+		Now:            func() time.Time { return now },
+	})
+	defer b.Stop()
+	row := &db.MCPServer{Name: "browser", Transport: "http", URL: srv.URL, Enabled: true}
+	if err := b.EnsureCamoufox(ctx, row); err != nil {
+		t.Fatalf("EnsureCamoufox failed: %v", err)
+	}
+
+	b.mu.Lock()
+	old := now.Add(-30 * time.Minute)
+	b.pages["shared-browser"].lastUsed = old
+	b.pages["idle-extra"] = &sbPage{ID: "idle-extra", URL: "https://a.example", created: old, changed: old, lastUsed: old}
+	b.pages["viewed-tab"] = &sbPage{ID: "viewed-tab", URL: "https://b.example", created: old, changed: old, lastUsed: old}
+	b.pages["fresh-extra"] = &sbPage{ID: "fresh-extra", URL: "https://c.example", created: now, changed: now, lastUsed: now}
+	b.viewed = "viewed-tab"
+	b.mu.Unlock()
+
+	// Nobody is watching the live view, so the idle viewed tab is closed too.
+	closed := b.closeIdleTabs(now)
+	if len(closed) != 2 || closed[0] != "idle-extra" && closed[1] != "idle-extra" {
+		t.Fatalf("closed = %v, want idle-extra and viewed-tab", closed)
+	}
+	if len(destroyed) != 2 {
+		t.Fatalf("destroyed = %v, want both idle tabs", destroyed)
+	}
+	st := b.Status()
+	ids := map[string]bool{}
+	for _, tab := range st.Tabs {
+		ids[tab.ID] = true
+	}
+	if ids["idle-extra"] || ids["viewed-tab"] {
+		t.Fatalf("idle tabs still present after close: %+v", st.Tabs)
+	}
+	if !ids["shared-browser"] || !ids["fresh-extra"] {
+		t.Fatalf("default or fresh tabs were closed: %+v", st.Tabs)
+	}
+	if st.Viewed != "shared-browser" {
+		t.Fatalf("viewed = %q, want fallback to shared-browser", st.Viewed)
+	}
+
+	// While the operator holds control, nothing is closed.
+	b.SetOperator(true)
+	b.mu.Lock()
+	b.pages["idle-extra"] = &sbPage{ID: "idle-extra", URL: "https://a.example", created: old, changed: old, lastUsed: old}
+	b.mu.Unlock()
+	if got := b.closeIdleTabs(now); len(got) != 0 {
+		t.Fatalf("operator control must keep idle tabs, closed %v", got)
+	}
+	b.SetOperator(false)
+
+	// A tab with a pending human check is kept.
+	b.mu.Lock()
+	b.pages["captcha-tab"] = &sbPage{ID: "captcha-tab", URL: "https://d.example", created: old, changed: old, lastUsed: old}
+	b.captcha["captcha-tab"] = sbCaptcha{Kind: "hCaptcha", URL: "https://d.example", Since: old}
+	b.mu.Unlock()
+	if got := b.closeIdleTabs(now); len(got) != 0 {
+		for _, id := range got {
+			if id == "captcha-tab" {
+				t.Fatalf("captcha tab must be kept, closed %v", got)
+			}
+		}
+	}
+	b.mu.Lock()
+	_, kept := b.pages["captcha-tab"]
+	b.mu.Unlock()
+	if !kept {
+		t.Fatal("captcha tab was closed")
+	}
+}
+
+func TestCloseTabsForHolderClosesOnlyRunsExtraTabs(t *testing.T) {
+	t.Setenv("ARTEX_MCP_ALLOW_LOCAL", "1")
+	var destroyed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string         `json:"jsonrpc"`
+			ID      int            `json:"id"`
+			Method  string         `json:"method"`
+			Params  map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			resp["result"] = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			resp["result"] = map[string]any{"tools": []map[string]any{
+				{"name": "session_list", "description": "list", "inputSchema": map[string]any{"type": "object"}},
+				{"name": "session_create", "description": "create", "inputSchema": map[string]any{"type": "object"}},
+				{"name": "session_destroy", "description": "destroy", "inputSchema": map[string]any{"type": "object"}},
+				{"name": "browser_navigate", "description": "nav", "inputSchema": map[string]any{"type": "object"}},
+			}}
+		case "tools/call":
+			name, _ := req.Params["name"].(string)
+			args, _ := req.Params["arguments"].(map[string]any)
+			if name == "session_destroy" {
+				if sid, _ := args["session_id"].(string); sid != "" {
+					destroyed = append(destroyed, sid)
+				}
+			}
+			text := `{"session_id":"shared-browser"}`
+			if name == "session_list" {
+				text = "[]"
+			}
+			resp["result"] = map[string]any{"content": []map[string]any{{"type": "text", "text": text}}}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := newSharedBrowser(ctx, sharedBrowserConfig{})
+	defer b.Stop()
+	row := &db.MCPServer{Name: "browser", Transport: "http", URL: srv.URL, Enabled: true}
+	if err := b.EnsureCamoufox(ctx, row); err != nil {
+		t.Fatalf("EnsureCamoufox failed: %v", err)
+	}
+	b.ObserveCamoufoxTool(ctx, "t1/i1", "mcp__browser__session_create", json.RawMessage(`{"session_id":"run1-tab"}`), actool.Result{})
+	b.ObserveCamoufoxTool(ctx, "t1/i2", "mcp__browser__session_create", json.RawMessage(`{"session_id":"run2-tab"}`), actool.Result{})
+	b.mu.Lock()
+	b.viewed = "shared-browser"
+	b.mu.Unlock()
+
+	if got := b.CloseTabsForHolder("t1/i1"); len(got) != 1 || got[0] != "run1-tab" {
+		t.Fatalf("CloseTabsForHolder(t1/i1) = %v, want [run1-tab]", got)
+	}
+	if len(destroyed) != 1 || destroyed[0] != "run1-tab" {
+		t.Fatalf("destroyed = %v, want [run1-tab]", destroyed)
+	}
+	st := b.Status()
+	ids := map[string]bool{}
+	for _, tab := range st.Tabs {
+		ids[tab.ID] = true
+	}
+	if ids["run1-tab"] || !ids["run2-tab"] || !ids["shared-browser"] {
+		t.Fatalf("unexpected tabs after run1 cleanup: %+v", st.Tabs)
+	}
+
+	// A run that asked the operator and is paused keeps its tabs.
+	b.NoteAsk("t1/i2")
+	if got := b.CloseTabsForHolder("t1/i2"); len(got) != 0 {
+		t.Fatalf("ask_operator hold must keep tabs, closed %v", got)
+	}
+}

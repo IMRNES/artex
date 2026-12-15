@@ -32,7 +32,7 @@ Tools are named `mcp__browser__*` and are **already unlocked and ready to use di
 4. Read: `browser_get_content` (check `extraction_method` and
    `truncation_sources` before concluding a page is short), `browser_screenshot`,
    `browser_console_messages`, `browser_network_requests`.
-5. Keep the shared default session alive (do NOT call `session_destroy` on `"shared-browser"`). Only destroy extra sessions you created yourself.
+5. Keep the shared default session alive (do NOT call `session_destroy` on `"shared-browser"`). Only destroy extra sessions you created yourself — extra tabs you open (via `session_create` / `new_tab`) are closed automatically when your run finishes and after an idle timeout, so do not leave tabs behind.
 
 ## Human checks
 

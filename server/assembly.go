@@ -251,6 +251,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			}
 			if usedSharedBrowser {
 				browser.AgentDone(browserHolder)
+				browser.CloseTabsForHolder(browserHolder)
 			}
 		}
 		var skillNames []string

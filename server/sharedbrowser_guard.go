@@ -211,7 +211,7 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 			}
 		}
 		if err == nil {
-			t.b.ObserveCamoufoxTool(ctx, t.Name(), in, res)
+			t.b.ObserveCamoufoxTool(ctx, t.holder, t.Name(), in, res)
 		}
 		return res, err
 	}
@@ -227,7 +227,7 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 	}
 	res, err := t.CoreTool.Call(ctx, in, tc)
 	if err == nil && t.camoufox && t.b != nil {
-		t.b.ObserveCamoufoxTool(ctx, t.Name(), in, res)
+		t.b.ObserveCamoufoxTool(ctx, t.holder, t.Name(), in, res)
 	}
 	return res, err
 }

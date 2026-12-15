@@ -122,6 +122,7 @@ func run() int {
 		// Disabled by default so each agent run keeps its own private headless browser.
 		sharedBrowser            = flag.Bool("shared-browser", envBool("ARTEX_SHARED_BROWSER", true), "run a shared browser with live view and operator take-over in the web UI; default true (set ARTEX_SHARED_BROWSER=false or -shared-browser=false to turn off)")
 		sharedBrowserLockTimeout = flag.Duration("shared-browser-lock-timeout", envDuration("ARTEX_SHARED_BROWSER_LOCK_TIMEOUT", server.DefaultSharedBrowserLockTimeout), "how long an idle operator take-over or ask_operator hold keeps the shared browser before automatically expiring (env ARTEX_SHARED_BROWSER_LOCK_TIMEOUT)")
+		sharedBrowserTabIdle     = flag.Duration("shared-browser-tab-idle-timeout", envDuration("ARTEX_SHARED_BROWSER_TAB_IDLE_TIMEOUT", server.DefaultSharedBrowserTabIdleTimeout), "how long an extra shared-browser tab/session may sit unused before it is closed (env ARTEX_SHARED_BROWSER_TAB_IDLE_TIMEOUT)")
 		// Development escape of the isolation self-test, off by default (prefer ARTEX_ALLOW_UNISOLATED=1).
 		devNoIsolation = flag.Bool(server.DevNoIsolationFlag, false, "DEVELOPMENT ONLY: start even when the agent isolation self-test fails (legacy alias for ARTEX_ALLOW_UNISOLATED=1); agent processes and file tools may then read the server's keys, config and database credentials")
 		// Offline/atomic secret rotation helper invoked by scripts/rotate-secrets.sh.
@@ -370,7 +371,7 @@ func run() int {
 		server.InstallToolProbe(nil, sandboxCfg.Mode)
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserAutoStart(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserAutoStart(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSharedBrowserTabIdleTimeout(*sharedBrowserTabIdle), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	// Cross-task memory (docs/hindsight-memory-plan.md). Off unless
 	// ARTEX_HINDSIGHT_URL is set and a stage flag turns it on; a bank that is
 	// down, unreachable or misconfigured never fails the start — memory is a

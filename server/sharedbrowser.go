@@ -79,17 +79,22 @@ type sharedBrowserConfig struct {
 	// ask_operator hold keeps the browser before expiring automatically.
 	// Zero defaults to DefaultSharedBrowserLockTimeout (15m).
 	OperatorLockTimeout time.Duration
+	// TabIdleTimeout bounds how long an extra tab/session may sit unused before
+	// it is closed. Zero defaults to sharedBrowserTabIdle (10m).
+	TabIdleTimeout time.Duration
 	// Now overrides the clock in tests; nil uses time.Now.
 	Now func() time.Time
 }
 
 // sbPage is one open tab as the server tracks it.
 type sbPage struct {
-	ID      string    `json:"id"`
-	URL     string    `json:"url"`
-	Title   string    `json:"title"`
-	created time.Time // tab order
-	changed time.Time // last navigation; the live view follows the newest change
+	ID       string    `json:"id"`
+	URL      string    `json:"url"`
+	Title    string    `json:"title"`
+	created  time.Time // tab order
+	changed  time.Time // last navigation; the live view follows the newest change
+	lastUsed time.Time // last agent/operator use; idle tabs are closed after TabIdleTimeout
+	owner    string    // agent run holder that opened this tab, when known
 }
 
 // sbCaptcha is a human check detected on a tab.
@@ -165,6 +170,7 @@ type sharedBrowser struct {
 	lease         sbLease
 	acks          map[string]time.Time // holder → time of its last ask_operator call
 	captcha       map[string]sbCaptcha // target id → detected human check
+	idleLoopOnce  sync.Once            // starts idleTabLoop once per browser
 }
 
 func newSharedBrowser(parent context.Context, cfg sharedBrowserConfig) *sharedBrowser {
@@ -191,6 +197,129 @@ func (b *sharedBrowser) operatorLockTimeout() time.Duration {
 		return b.cfg.OperatorLockTimeout
 	}
 	return DefaultSharedBrowserLockTimeout
+}
+
+// tabIdleTimeout is the idle window before an extra tab is closed. The default
+// session is never closed automatically: agents call browser_navigate on it
+// directly (and the skill tells them not to destroy it), so closing it would
+// lose the shared cookie/CSRF state the next call depends on.
+func (b *sharedBrowser) tabIdleTimeout() time.Duration {
+	if b.cfg.TabIdleTimeout > 0 {
+		return b.cfg.TabIdleTimeout
+	}
+	return DefaultSharedBrowserTabIdleTimeout
+}
+
+// closeTabs destroys the given tab/session IDs in the browser and drops them
+// from the tracked state. It returns the IDs it actually closed.
+func (b *sharedBrowser) closeTabs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	b.mu.Lock()
+	cb := b.camoufox
+	conn := b.conn
+	b.mu.Unlock()
+	ctx, cancel := context.WithTimeout(b.parent, 10*time.Second)
+	defer cancel()
+	closed := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if cb != nil && cb.Active() && cb.hasTool("session_destroy") {
+			if _, err := cb.callTool(ctx, "session_destroy", map[string]any{"session_id": id}); err != nil {
+				continue
+			}
+		} else if conn != nil {
+			if _, err := conn.Call(ctx, "", "Target.closeTarget", map[string]any{"targetId": id}); err != nil {
+				continue
+			}
+		}
+		b.mu.Lock()
+		delete(b.pages, id)
+		delete(b.sessions, id)
+		delete(b.captcha, id)
+		if b.viewed == id {
+			b.viewed = ""
+			if _, ok := b.pages[defaultCamoufoxSessionID]; ok {
+				b.viewed = defaultCamoufoxSessionID
+			}
+			b.castSess = ""
+			b.pinned = false
+		}
+		b.mu.Unlock()
+		closed = append(closed, id)
+	}
+	if len(closed) > 0 {
+		b.broadcastStatus()
+		if cb != nil {
+			cb.triggerFrame()
+		}
+	}
+	return closed
+}
+
+// closeIdleTabs closes extra tabs/sessions that have not been used for the idle
+// window. The default shared-browser session, a tab with a pending human check,
+// and any tab while the operator holds control are kept; the viewed tab is kept
+// while someone is watching the live view. It returns the IDs it closed.
+func (b *sharedBrowser) closeIdleTabs(now time.Time) []string {
+	idle := b.tabIdleTimeout()
+	if idle <= 0 {
+		return nil
+	}
+	b.mu.Lock()
+	if b.operatorActiveLocked(now) {
+		b.mu.Unlock()
+		return nil
+	}
+	watching := len(b.subs) > 0
+	var victims []string
+	for id, p := range b.pages {
+		if id == defaultCamoufoxSessionID {
+			continue
+		}
+		if id == b.viewed && watching {
+			// Someone is watching this tab live; do not pull it out from under them.
+			continue
+		}
+		if _, captcha := b.captcha[id]; captcha {
+			continue
+		}
+		last := p.lastUsed
+		if last.IsZero() {
+			last = p.changed
+		}
+		if last.IsZero() {
+			last = p.created
+		}
+		if now.Sub(last) < idle {
+			continue
+		}
+		victims = append(victims, id)
+	}
+	b.mu.Unlock()
+	if len(victims) == 0 {
+		return nil
+	}
+	closed := b.closeTabs(victims)
+	if len(closed) > 0 {
+		log.Printf("[browser] closed %d idle tab(s): %s", len(closed), strings.Join(closed, ", "))
+	}
+	return closed
+}
+
+// idleTabLoop periodically closes idle tabs so the browser process does not
+// accumulate sessions and its sidecar does not run out of memory.
+func (b *sharedBrowser) idleTabLoop() {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-b.parent.Done():
+			return
+		case <-t.C:
+			b.closeIdleTabs(b.now())
+		}
+	}
 }
 
 // operatorActiveLocked reports whether the operator currently holds control,
@@ -452,8 +581,14 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 	}
 	go b.watch(cmd, conn, exited)
 	go b.captchaLoop(conn)
+	b.startIdleTabLoop()
 	log.Printf("[browser] shared browser up (scope %s, profile %s, pipe=%v)", scope, profileDir, sharedBrowserUsesPipe)
 	return nil
+}
+
+// startIdleTabLoop launches the idle-tab reaper once per browser lifetime.
+func (b *sharedBrowser) startIdleTabLoop() {
+	b.idleLoopOnce.Do(func() { go b.idleTabLoop() })
 }
 
 func drainBrowserLog(r interface{ Read([]byte) (int, error) }) {
@@ -597,6 +732,7 @@ func (b *sharedBrowser) onEvent(method, sessionID string, params json.RawMessage
 			delete(b.captcha, ti.TargetID) // re-checked on the new page
 		}
 		pg.URL, pg.Title = ti.URL, ti.Title
+		pg.lastUsed = now
 		// The live view follows where the work happens: the newest or most recently
 		// navigated tab, unless the operator picked one or holds control.
 		switchView := b.viewed == "" || (follow && !b.pinned && !b.operatorActiveLocked(now) && ti.URL != "about:blank")
@@ -1122,6 +1258,9 @@ func (b *sharedBrowser) AgentGate(ctx context.Context, holder, label, tool strin
 		return fmt.Sprintf("The shared browser is in use by another agent run (%s). Continue with work that does not need the browser and try again in a minute or two; do not loop on this call.", other)
 	}
 	b.lease = sbLease{holder: holder, label: label, last: now}
+	if p, ok := b.pages[b.viewed]; ok && p != nil {
+		p.lastUsed = now
+	}
 	b.mu.Unlock()
 
 	if browserToolIsReadOnly(tool) {
@@ -1158,6 +1297,34 @@ func (b *sharedBrowser) AgentDone(holder string) {
 	}
 }
 
+// CloseTabsForHolder closes the extra tabs an agent run opened and no longer
+// needs. The default shared session and the viewed tab are kept so the live
+// view and the next run still have a page. It returns the IDs it closed.
+func (b *sharedBrowser) CloseTabsForHolder(holder string) []string {
+	if b == nil || holder == "" {
+		return nil
+	}
+	b.mu.Lock()
+	now := b.now()
+	if b.operatorActiveLocked(now) || (b.lease.holder == holder && now.Before(b.lease.hold)) {
+		// The operator is working in the browser, or this run asked the
+		// operator and is paused on a page: keep the tabs.
+		b.mu.Unlock()
+		return nil
+	}
+	var victims []string
+	for id, p := range b.pages {
+		if id == defaultCamoufoxSessionID || id == b.viewed {
+			continue
+		}
+		if p.owner == holder {
+			victims = append(victims, id)
+		}
+	}
+	b.mu.Unlock()
+	return b.closeTabs(victims)
+}
+
 // NoteAsk records that a run asked the operator (ask_operator), which releases the
 // CAPTCHA block for that run.
 func (b *sharedBrowser) NoteAsk(holder string) {
@@ -1169,7 +1336,7 @@ func (b *sharedBrowser) NoteAsk(holder string) {
 		}
 	}
 	b.acks[holder] = now
-	if b.conn != nil && (b.lease.holder == holder || !b.lease.activeLocked(now)) {
+	if (b.conn != nil || (b.camoufox != nil && b.camoufox.Active())) && (b.lease.holder == holder || !b.lease.activeLocked(now)) {
 		b.lease.holder = holder
 		b.lease.hold = now.Add(b.operatorLockTimeout())
 	}

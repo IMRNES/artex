@@ -330,6 +330,7 @@ func (b *sharedBrowser) EnsureCamoufox(ctx context.Context, m *db.MCPServer) err
 	if startLoop {
 		go b.camoufoxFrameLoop(cb)
 	}
+	b.startIdleTabLoop()
 	cb.triggerFrame()
 	b.broadcastStatus()
 	return nil
@@ -396,8 +397,10 @@ func (b *sharedBrowser) camoufoxFrameLoop(cb *camoufoxBridge) {
 }
 
 // ObserveCamoufoxTool keeps sharedBrowser's tab/session state and live view in
-// sync with agent calls to gomoufox MCP tools.
-func (b *sharedBrowser) ObserveCamoufoxTool(_ context.Context, fullToolName string, input json.RawMessage, _ actool.Result) {
+// sync with agent calls to gomoufox MCP tools. holder is the agent run that
+// made the call; tabs it opens are recorded so they can be closed when the run
+// finishes.
+func (b *sharedBrowser) ObserveCamoufoxTool(_ context.Context, holder, fullToolName string, input json.RawMessage, _ actool.Result) {
 	if b == nil {
 		return
 	}
@@ -418,6 +421,13 @@ func (b *sharedBrowser) ObserveCamoufoxTool(_ context.Context, fullToolName stri
 		sid = b.viewed
 	}
 	now := b.now()
+	// Touch the tab this call used so the idle reaper keeps it alive while it
+	// is in use and closes it once the run has moved on.
+	if sid != "" && b.pages != nil {
+		if p, ok := b.pages[sid]; ok {
+			p.lastUsed = now
+		}
+	}
 	statusChanged := false
 	switch bare {
 	case "session_create":
@@ -426,7 +436,7 @@ func (b *sharedBrowser) ObserveCamoufoxTool(_ context.Context, fullToolName stri
 				b.pages = map[string]*sbPage{}
 			}
 			if _, ok := b.pages[sid]; !ok {
-				b.pages[sid] = &sbPage{ID: sid, URL: "about:blank", Title: sid, created: now, changed: now}
+				b.pages[sid] = &sbPage{ID: sid, URL: "about:blank", Title: sid, created: now, changed: now, lastUsed: now, owner: holder}
 				statusChanged = true
 			}
 			if !b.pinned || b.viewed == "" {
@@ -455,11 +465,15 @@ func (b *sharedBrowser) ObserveCamoufoxTool(_ context.Context, fullToolName stri
 			}
 			p, ok := b.pages[sid]
 			if !ok {
-				p = &sbPage{ID: sid, Title: sid, created: now}
+				p = &sbPage{ID: sid, Title: sid, created: now, owner: holder}
 				b.pages[sid] = p
+			}
+			if p.owner == "" {
+				p.owner = holder
 			}
 			p.URL = strings.TrimSpace(args.URL)
 			p.changed = now
+			p.lastUsed = now
 			if !b.pinned || b.viewed == "" {
 				b.viewed = sid
 			}
@@ -503,7 +517,7 @@ func (b *sharedBrowser) camoufoxNavigate(ctx context.Context, action, target str
 			b.pages = map[string]*sbPage{}
 		}
 		now := b.now()
-		b.pages[sid] = &sbPage{ID: sid, URL: "about:blank", Title: sid, created: now, changed: now}
+		b.pages[sid] = &sbPage{ID: sid, URL: "about:blank", Title: sid, created: now, changed: now, lastUsed: now}
 		b.viewed, b.pinned = sid, true
 		b.mu.Unlock()
 		if target != "" && cb.hasTool("browser_navigate") {
@@ -558,6 +572,7 @@ func (b *sharedBrowser) camoufoxNavigate(ctx context.Context, action, target str
 		if p, ok := b.pages[viewed]; ok {
 			p.URL = u
 			p.changed = b.now()
+			p.lastUsed = p.changed
 		}
 		b.mu.Unlock()
 		b.broadcastStatus()
@@ -701,7 +716,7 @@ func (b *sharedBrowser) EnsureCamoufoxSession(ctx context.Context, sessionID str
 	}
 	if _, ok := b.pages[sid]; !ok {
 		now := b.now()
-		b.pages[sid] = &sbPage{ID: sid, URL: "about:blank", Title: sid, created: now, changed: now}
+		b.pages[sid] = &sbPage{ID: sid, URL: "about:blank", Title: sid, created: now, changed: now, lastUsed: now}
 	}
 	if !b.pinned || b.viewed == "" {
 		b.viewed = sid
