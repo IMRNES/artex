@@ -116,11 +116,27 @@ func (s *Server) wasmStatus(w http.ResponseWriter, r *http.Request) {
 	}})
 }
 
-// POST /api/tools/wasmdroid/start — ensure the systemd service is running (idempotent).
+// POST /api/tools/wasmdroid/start — report/ensure the service is running. The platform runs as an unprivileged
+// user and the wasmdroid service is managed by systemd on the host (enabled, Restart=always), so it should already
+// be up; if it is down this still tries to start it and reports a clear message when it cannot, rather than a raw
+// permission-denied from systemctl.
 func (s *Server) wasmStart(w http.ResponseWriter, r *http.Request) {
+	if wasmCmd(5*time.Second, "systemctl", "is-active", wasmService) == "active" {
+		writeJSON(w, 200, map[string]any{"data": map[string]any{"active": true, "output": "already running (managed by systemd)"}})
+		return
+	}
 	out := wasmCmd(30*time.Second, "systemctl", "start", wasmService)
 	active := wasmCmd(5*time.Second, "systemctl", "is-active", wasmService) == "active"
-	writeJSON(w, 200, map[string]any{"data": map[string]any{"active": active, "output": out}})
+	msg := strings.TrimSpace(out)
+	switch {
+	case active:
+		msg = "started"
+	case msg == "":
+		msg = "not running yet; it is managed by systemd on the host (enabled, auto-restart) and should recover shortly"
+	default:
+		msg = "could not start it from the platform (the service is managed by systemd on the host — enabled and auto-restarting; contact an admin if it stays down): " + msg
+	}
+	writeJSON(w, 200, map[string]any{"data": map[string]any{"active": active, "output": msg}})
 }
 
 // POST /api/tools/wasmdroid/connect — adb connect <target> + devices on the VM.
