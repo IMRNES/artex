@@ -5,13 +5,15 @@
 //   bridge on 127.0.0.1:5555. The analyst opens the page in their browser, boots the phone, and runs a one-line
 //   setup in the phone's root terminal; the phone's adbd tunnels back through the Wisp relay to the bridge, so the
 //   device shows up to the VM's adb and the droid_* tools can drive it — the same integrated-test flow as MuMu,
-//   pointed at 127.0.0.1:5555.
+//   pointed at 127.0.0.1:5555. artex is the brain: once a device is online it connects, installs an APK the
+//   operator supplies, enumerates and drives installed apps, and captures traffic/logs — fully autonomously.
 import React from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/utils";
 import { api } from "@/lib/api";
-import { SmartphoneIcon, PlayIcon, RefreshCw, ZapIcon, ExternalLinkIcon, CopyIcon, KeyRoundIcon } from "lucide-react";
+import { apiFetch } from "@/lib/api-fetch";
+import { SmartphoneIcon, PlayIcon, RefreshCw, ZapIcon, ExternalLinkIcon, CopyIcon, KeyRoundIcon, UploadIcon } from "lucide-react";
 
 type Status = {
   service_active?: boolean;
@@ -24,11 +26,50 @@ type Status = {
   basic_pass?: string;
 };
 
+// buildGoal assembles the autonomous "brain" plan the App task runs against the in-browser device.
+// apkName !== "" tells the agent an APK was uploaded to uploads/ and should be installed first.
+function buildGoal(target: string, apkName: string): string {
+  const lines = [
+    "Act as the brain driving an in-browser Android device (wasmdroid) for dynamic penetration testing of a mobile app (authorized self-built test environment). Work autonomously end to end.",
+    `1) droid_connect to device ${target} (the wasmdroid adb bridge on this host; the analyst has booted the phone and run the setup line), then droid_devices to confirm it is online.`,
+  ];
+  if (apkName) {
+    lines.push(
+      `2) An APK has been uploaded to uploads/${apkName}. First carrier_parse uploads/${apkName} for the static surface (package name, version, permissions, exported components, backend domains, API endpoints, hardcoded secrets). Then droid_install uploads/${apkName} onto the device and confirm it installed (droid_list_packages).`,
+      "3) Launch the newly installed app (droid_shell: monkey -p <pkg> 1, or am start the main activity) and make it the test target.",
+    );
+  } else {
+    lines.push(
+      "2) droid_list_packages to enumerate the third-party apps already installed, and pick the most interesting one as the target (or the app the operator names in chat).",
+    );
+  }
+  lines.push(
+    "4) Drive the app like a user: droid_uiautomator to dump the clickable UI tree with center coordinates, droid_screencap to see the screen, and droid_shell \"input tap/text/swipe\" to navigate. Exercise the real flows — onboarding, login, forms, deep links (am start -d), and any WebView.",
+    "5) Instrument while you drive: droid_proxy set addr 127.0.0.1:8788 to route traffic through the platform MITM proxy and capture API calls (import/trust the proxy CA if HTTPS capture needs it); droid_logcat to catch crash stacks, stack traces and sensitive logs; droid_file_pull /data/app/.../base.apk if you need the on-device APK for deeper static audit.",
+    "6) For each issue (exported components, insecure storage, cleartext/API auth flaws, secrets in logs, weak crypto, etc.) call report_finding and attach screenshots/logs with bind_finding_evidence; finish with a summary.",
+    "Boundary: this is a self-built in-browser test device; standard dynamic analysis is allowed, but do not perform destructive actions.",
+  );
+  return lines.join("\n");
+}
+
+// createAppTask posts an App-category task and returns its id (string), or throws with the server error.
+async function createAppTask(name: string, goal: string, description: string): Promise<string> {
+  const r = await apiFetch("/tasks", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, goal, description, category: "App" }),
+  });
+  const j = (await r.json()) as { id?: number | string; error?: string };
+  if (j.id === undefined || j.id === null) throw new Error(j.error || `HTTP ${r.status}`);
+  return String(j.id);
+}
+
 export default function WasmdroidPanel() {
   const [st, setSt] = React.useState<Status | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [log, setLog] = React.useState("");
   const [showPass, setShowPass] = React.useState(false);
+  const fileRef = React.useRef<HTMLInputElement>(null);
 
   const append = (s: string) => setLog((o) => `${o}${o ? "\n" : ""}[${new Date().toLocaleTimeString()}] ${s}`);
 
@@ -68,37 +109,50 @@ export default function WasmdroidPanel() {
     } finally { setBusy(false); }
   };
 
-  // Integrated penetration test: create an app dynamic testing task (droid tool connects to the in-browser device).
+  // Integrated test over the apps already installed on the in-browser device.
   const startPentest = async () => {
     const target = st?.adb_target || "127.0.0.1:5555";
-    const goal = [
-      "Perform dynamic penetration testing on the mobile app running in the in-browser Android (wasmdroid, authorized self-built test environment).",
-      `Steps: 1) droid_connect to device ${target} (the wasmdroid adb bridge on this host; the analyst has booted the phone and run the setup line);`,
-      "2) droid_devices to confirm the device; droid_shell to list installed apps (pm list packages -3) and get the target package name;",
-      "3) Based on the target app type, perform: exported component checks (dumpsys package), sensitive data in logs (logcat),",
-      "capture network traffic (you can point droid_proxy at the platform proxy 127.0.0.1:8788);",
-      "4) Submit each vulnerability with report_finding; attach screenshots/logs with bind_finding_evidence;",
-      "5) Summarize the test results. Boundary: this is a self-built in-browser test device; standard dynamic analysis is allowed, but do not perform destructive actions.",
-    ].join("\n");
+    setBusy(true);
     try {
-      const r = await fetch("/api/tasks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("forang_token") || ""}` },
-        body: JSON.stringify({
-          name: `wasmdroid app dynamic test (${new Date().toLocaleDateString()})`,
-          goal,
-          description: `In-browser Android (wasmdroid) ${target}`,
-          category: "App",
-        }),
-      });
-      const j = await r.json() as { id?: number; error?: string };
-      if (j.id) {
-        append(`Integrated task created: #${j.id}; opening task details…`);
-        window.open(`/function/tasks/detail?id=${j.id}`, "_self");
-      } else append("Failed to create task: " + (j.error || r.status));
+      const id = await createAppTask(
+        `wasmdroid app dynamic test (${new Date().toLocaleDateString()})`,
+        buildGoal(target, ""),
+        `In-browser Android (wasmdroid) ${target}`,
+      );
+      append(`Integrated task created: #${id}; opening task details…`);
+      window.open(`/function/tasks/detail?id=${id}`, "_self");
     } catch (e) {
       append("Failed to create task: " + (e instanceof Error ? e.message : String(e)));
-    }
+    } finally { setBusy(false); }
+  };
+
+  // Hand artex an APK: upload it into a fresh App task, then tell the agent (in chat, with the file attached) to
+  // install it on the device and run full dynamic analysis. artex drives the rest.
+  const onApkPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (e.target) e.target.value = ""; // allow re-picking the same file
+    if (!file) return;
+    const target = st?.adb_target || "127.0.0.1:5555";
+    setBusy(true);
+    append(`Uploading ${file.name} (${(file.size / 1048576).toFixed(1)} MB) and creating an install+analyze task…`);
+    try {
+      const id = await createAppTask(
+        `wasmdroid install ${file.name} (${new Date().toLocaleDateString()})`,
+        buildGoal(target, file.name),
+        `In-browser Android (wasmdroid) ${target} — install & analyze ${file.name}`,
+      );
+      const up = await api.chatUpload("task", id, [file]);
+      const name = up.attachments[0]?.name || file.name;
+      await api.chat(
+        `I uploaded the APK to uploads/${name}. Install it on the wasmdroid device at ${target} and run full dynamic analysis per the task goal.`,
+        id,
+        up.attachments,
+      );
+      append(`Task #${id} created, APK uploaded, agent instructed. Opening task details…`);
+      window.open(`/function/tasks/detail?id=${id}`, "_self");
+    } catch (err) {
+      append("Install task failed: " + (err instanceof Error ? err.message : String(err)));
+    } finally { setBusy(false); }
   };
 
   const url = st?.page_url || "https://android.imrnes.team";
@@ -150,7 +204,7 @@ export default function WasmdroidPanel() {
               </div>
             </li>
             <li>Back here, click <b>adb connect</b>; the device appears at <code className="font-mono">{st?.adb_target || "127.0.0.1:5555"}</code>.</li>
-            <li>Click <b>Integrated test</b> to launch an App dynamic-testing task against it.</li>
+            <li><b>Install APK &amp; analyze</b> to hand artex an app to install and drive, or <b>Integrated test</b> to drive the apps already installed.</li>
           </ol>
 
           <div className="flex flex-wrap gap-2">
@@ -160,13 +214,19 @@ export default function WasmdroidPanel() {
             <Button variant="outline" onClick={connectAdb} disabled={busy}>
               <RefreshCw className="mr-1 size-4" /> adb connect
             </Button>
+            <input ref={fileRef} type="file" accept=".apk,application/vnd.android.package-archive" className="hidden" onChange={onApkPicked} />
+            <Button variant="default" onClick={() => fileRef.current?.click()} disabled={!ready || busy}>
+              <UploadIcon className="mr-1 size-4" /> Install APK &amp; analyze
+            </Button>
             <Button variant="secondary" onClick={startPentest} disabled={!ready || busy}>
-              <ZapIcon className="mr-1 size-4" /> Integrated test (create app testing task)
+              <ZapIcon className="mr-1 size-4" /> Integrated test (installed apps)
             </Button>
           </div>
           <div className="text-xs text-muted-foreground">
             The heavy Android runs in your browser (2&nbsp;GB RAM, WebGL2); the server only serves the page and relays the
-            adb tunnel. Once a device is online, the droid tools drive it exactly like a MuMu/USB device.
+            adb tunnel. artex is the brain: pick an APK and it uploads, installs (droid_install), then connects and drives
+            the app autonomously — enumerate, tap/type via uiautomator, capture traffic through the MITM proxy, read logcat,
+            and report findings — exactly as it does a MuMu/USB device.
           </div>
           {st?.devices && (
             <pre className="max-h-24 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2 font-mono text-[11px]">{st.devices}</pre>
