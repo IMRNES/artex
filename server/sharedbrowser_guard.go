@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -193,9 +194,6 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 	if t.camoufox && t.b != nil {
 		preparedIn, sid, needsSession := prepareCamoufoxCallInput(t.b.DefaultCamoufoxSessionID(), t.Name(), in)
 		in = preparedIn
-		if needsSession && sid != "" && !t.b.HasCamoufoxSession(sid) {
-			_ = t.b.EnsureCamoufoxSession(ctx, sid)
-		}
 		if agent.SandboxRequired() {
 			if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
 				return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
@@ -204,9 +202,17 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 		if refusal := t.b.AgentGate(ctx, t.holder, t.label, t.Name()); refusal != "" {
 			return actool.Errorf(refusal), nil
 		}
+		if needsSession && sid != "" && !t.b.HasCamoufoxSession(sid) {
+			sctx, scancel := context.WithTimeout(ctx, 20*time.Second)
+			_ = t.b.EnsureCamoufoxSession(sctx, sid)
+			scancel()
+		}
 		res, err := t.CoreTool.Call(ctx, in, tc)
 		if err == nil && needsSession && sid != "" && isCamoufoxSessionMissingError(res) {
-			if serr := t.b.EnsureCamoufoxSession(ctx, sid); serr == nil {
+			sctx, scancel := context.WithTimeout(ctx, 20*time.Second)
+			serr := t.b.EnsureCamoufoxSession(sctx, sid)
+			scancel()
+			if serr == nil {
 				res, err = t.CoreTool.Call(ctx, in, tc)
 			}
 		}

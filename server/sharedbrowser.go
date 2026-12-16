@@ -274,7 +274,7 @@ func (b *sharedBrowser) closeIdleTabs(now time.Time) []string {
 	watching := len(b.subs) > 0
 	var victims []string
 	for id, p := range b.pages {
-		if id == defaultCamoufoxSessionID {
+		if isDefaultCamoufoxSessionID(id) {
 			continue
 		}
 		if id == b.viewed && watching {
@@ -1314,7 +1314,7 @@ func (b *sharedBrowser) CloseTabsForHolder(holder string) []string {
 	}
 	var victims []string
 	for id, p := range b.pages {
-		if id == defaultCamoufoxSessionID || id == b.viewed {
+		if isDefaultCamoufoxSessionID(id) || id == b.viewed {
 			continue
 		}
 		if p.owner == holder {

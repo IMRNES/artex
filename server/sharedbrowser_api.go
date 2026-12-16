@@ -124,10 +124,12 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	if camoufoxRow != nil {
-		if err := s.browser.EnsureCamoufox(ctx, camoufoxRow); err == nil {
-			writeJSON(w, 200, s.browser.Status())
+		if err := s.browser.EnsureCamoufox(ctx, camoufoxRow); err != nil {
+			writeErr(w, 500, "start the shared browser (camoufox): "+err.Error())
 			return
 		}
+		writeJSON(w, 200, s.browser.Status())
+		return
 	}
 	if err := s.browser.Ensure(ctx, scope, proxy, caCertPath, ""); err != nil {
 		writeErr(w, 500, "start the shared browser: "+err.Error())

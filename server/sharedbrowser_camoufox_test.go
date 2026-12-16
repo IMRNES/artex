@@ -431,3 +431,142 @@ func TestCloseTabsForHolderClosesOnlyRunsExtraTabs(t *testing.T) {
 		t.Fatalf("ask_operator hold must keep tabs, closed %v", got)
 	}
 }
+
+func TestCloseIdleAndHolderTabsPreserveDefaultSession(t *testing.T) {
+	t.Setenv("ARTEX_MCP_ALLOW_LOCAL", "1")
+	var destroyed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string         `json:"jsonrpc"`
+			ID      int            `json:"id"`
+			Method  string         `json:"method"`
+			Params  map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			resp["result"] = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			resp["result"] = map[string]any{
+				"tools": []map[string]any{
+					{"name": "session_list", "description": "list", "inputSchema": map[string]any{"type": "object"}},
+					{"name": "session_destroy", "description": "destroy", "inputSchema": map[string]any{"type": "object"}},
+				},
+			}
+		case "tools/call":
+			name, _ := req.Params["name"].(string)
+			args, _ := req.Params["arguments"].(map[string]any)
+			if name == "session_destroy" {
+				if sid, _ := args["session_id"].(string); sid != "" {
+					destroyed = append(destroyed, sid)
+				}
+			}
+			resp["result"] = map[string]any{"content": []map[string]any{{"type": "text", "text": `{"sessions":[{"session_id":"default"}]}`}}}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := newSharedBrowser(ctx, sharedBrowserConfig{
+		TabIdleTimeout: 10 * time.Minute,
+		Now:            func() time.Time { return now },
+	})
+	defer b.Stop()
+
+	row := &db.MCPServer{Name: "browser", Transport: "http", URL: srv.URL, Enabled: true}
+	if err := b.EnsureCamoufox(ctx, row); err != nil {
+		t.Fatalf("EnsureCamoufox failed: %v", err)
+	}
+
+	b.mu.Lock()
+	b.pages["default"] = &sbPage{ID: "default", created: now.Add(-time.Hour), lastUsed: now.Add(-time.Hour), owner: "t1/i1"}
+	b.pages["extra-idle"] = &sbPage{ID: "extra-idle", created: now.Add(-time.Hour), lastUsed: now.Add(-time.Hour), owner: "t1/i1"}
+	b.viewed = ""
+	b.mu.Unlock()
+
+	if got := b.closeIdleTabs(now); len(got) != 1 || got[0] != "extra-idle" {
+		t.Fatalf("closeIdleTabs = %v, want [extra-idle] (default must be preserved)", got)
+	}
+	if got := b.CloseTabsForHolder("t1/i1"); len(got) != 0 {
+		t.Fatalf("CloseTabsForHolder must preserve default, closed %v", got)
+	}
+	if len(destroyed) != 1 || destroyed[0] != "extra-idle" {
+		t.Fatalf("destroyed = %v, want [extra-idle]", destroyed)
+	}
+}
+
+func TestSharedBrowserToolSkipsSessionCreateWhenGateBlocks(t *testing.T) {
+	t.Setenv("ARTEX_MCP_ALLOW_LOCAL", "1")
+	sessionCreateCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string         `json:"jsonrpc"`
+			ID      int            `json:"id"`
+			Method  string         `json:"method"`
+			Params  map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			resp["result"] = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			resp["result"] = map[string]any{
+				"tools": []map[string]any{
+					{"name": "session_list", "description": "list", "inputSchema": map[string]any{"type": "object"}},
+					{"name": "session_create", "description": "create", "inputSchema": map[string]any{"type": "object"}},
+					{"name": "browser_navigate", "description": "nav", "inputSchema": map[string]any{"type": "object"}},
+				},
+			}
+		case "tools/call":
+			name, _ := req.Params["name"].(string)
+			if name == "session_create" {
+				sessionCreateCalls++
+			}
+			resp["result"] = map[string]any{"content": []map[string]any{{"type": "text", "text": "[]"}}}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := newSharedBrowser(ctx, sharedBrowserConfig{})
+	defer b.Stop()
+
+	row := &db.MCPServer{Name: "browser", Transport: "http", URL: srv.URL, Enabled: true}
+	if err := b.EnsureCamoufox(ctx, row); err != nil {
+		t.Fatalf("EnsureCamoufox failed: %v", err)
+	}
+	before := sessionCreateCalls
+
+	inner := actool.Build(actool.Spec{
+		Name:   "mcp__browser__browser_navigate",
+		Schema: map[string]any{"type": "object"},
+		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+			return actool.Text("ok"), nil
+		},
+	})
+	wrapped := &sharedBrowserTool{CoreTool: inner, b: b, holder: "t1/i1", label: "task 1", camoufox: true}
+
+	b.SetOperator(true)
+	res, err := wrapped.Call(ctx, json.RawMessage(`{"session_id":"new-tab","url":"https://example.com"}`), nil)
+	if err != nil || !res.IsError {
+		t.Fatalf("expected operator block, got res=%+v err=%v", res, err)
+	}
+	if sessionCreateCalls != before {
+		t.Fatalf("session_create should not be called when operator holds control (got %d calls)", sessionCreateCalls-before)
+	}
+}

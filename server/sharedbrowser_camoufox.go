@@ -18,6 +18,10 @@ import (
 
 const defaultCamoufoxSessionID = "shared-browser"
 
+func isDefaultCamoufoxSessionID(id string) bool {
+	return id == defaultCamoufoxSessionID || id == "default"
+}
+
 // isCamoufoxBrowserMCP reports whether an MCP row is the gomoufox/Camoufox HTTP
 // or SSE browser sidecar.
 func isCamoufoxBrowserMCP(m *db.MCPServer) bool {
