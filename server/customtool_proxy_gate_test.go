@@ -6,6 +6,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // Full-auto mode: the tool's own proxy is used as configured, with no approval
@@ -119,8 +120,15 @@ func TestSandboxHTTPToolOwnProxySchemeRefused(t *testing.T) {
 	}
 }
 
-// ARTEX_SANDBOX=required with the gate on: an in-scope proxy is used as
-// configured, and no approval is opened for it.
+// ARTEX_SANDBOX=required with the gate on: the tool's own proxy is a hop the
+// panel dials itself, so in a call with a target scope it goes through the
+// pinned dialer and the gate decides on that hop (server/customtool.go,
+// proxyDial). Without an approval the proxy is not reached and the call asks
+// for one; the task scope alone does not open it. Full-auto mode removed the
+// scope gate (f69ede45), so the in-scope CIDR here no longer lets the hop
+// through -- before that commit this was "an in-scope proxy is used as
+// configured, and no approval is opened for it". A call without a target scope
+// has no dial gate at all (TestCustomHTTPOwnProxyIsUsedWithoutApproval).
 func TestSandboxHTTPToolInScopeOwnProxyUsed(t *testing.T) {
 	g := newGateServer(t)
 	on := true
@@ -133,13 +141,14 @@ func TestSandboxHTTPToolInScopeOwnProxyUsed(t *testing.T) {
 	ctx := agent.WithSandboxRunInfo(gatedCtx(task, 0), agent.SandboxRunInfo{
 		TaskID: task.ID, ScopeCIDRs: []string{"127.0.0.1/32"},
 	})
-	if out, isErr := callTool(t, tool, ctx, `{}`, nil); isErr {
-		t.Fatalf("in-scope proxy: out=%q", out)
+	out, isErr := callTool(t, tool, ctx, `{}`, nil)
+	if !isErr || !strings.Contains(out, intercept.TargetApprovalPending) {
+		t.Fatalf("gated proxy hop: error=%v out=%q, want %s", isErr, out, intercept.TargetApprovalPending)
 	}
-	if proxyHits.Load() != 1 {
-		t.Fatalf("proxy hits=%d, want 1", proxyHits.Load())
+	if n := proxyHits.Load(); n != 0 {
+		t.Fatalf("proxy hits=%d, want 0: the hop was not approved", n)
 	}
-	if n := targetRowCount(t, g.m.pg, task.ID); n != 0 {
-		t.Fatalf("%d target rows, want none", n)
+	if n := targetRowCount(t, g.m.pg, task.ID); n == 0 {
+		t.Fatal("no target request row for the unapproved proxy hop")
 	}
 }

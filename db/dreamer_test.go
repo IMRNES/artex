@@ -27,7 +27,10 @@ func dreamerUpgradeTask(t *testing.T, dsn string, through int) (*DB, *Task) {
 
 func TestDreamerMigrationUpgradeReplayAndReopen(t *testing.T) {
 	dsn := scratchDSN(t, "dreamer_upgrade")
-	d, task := dreamerUpgradeTask(t, dsn, 31)
+	// Dreamer upgrade fixtures start before the migration being tested. The
+	// upstream sync renumbered upstream's 0030-0035 to 0033-0038 behind the
+	// fork's own 0030-0032, so candidates is 0035 and the fixture stops at 0034.
+	d, task := dreamerUpgradeTask(t, dsn, 34)
 	d.Close()
 	d, err := Open(dsn)
 	if err != nil {
@@ -53,7 +56,7 @@ func TestDreamerMigrationUpgradeReplayAndReopen(t *testing.T) {
 	if err := d.QueryRow(`SELECT pg_get_indexdef('task_dreamer_batches_page'::regclass)`).Scan(&index); err != nil || !strings.HasSuffix(index, "(task_id, id DESC)") {
 		t.Fatal("paging index definition changed", index, err)
 	}
-	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 32`); err != nil {
+	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 35`); err != nil {
 		t.Fatal(err)
 	}
 	d.Close()

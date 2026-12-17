@@ -36,12 +36,16 @@ func TestHostInScopeRefusesDeniedLiteralAddresses(t *testing.T) {
 			t.Errorf("HostInScope(%q) = false, want true: no block rule covers it", host)
 		}
 	}
-	// Without block rules the answer is the scope's alone.
+	// Full-auto mode: without a block rule HostInScope admits every address,
+	// wherever the scope CIDR says (f69ede45). Before that commit the answer
+	// outside the scope was false ("HostInScope changed for a policy without
+	// block rules"). What still refuses is a block rule or a policy that failed
+	// closed, both checked above and in TestEgressPolicyFailClosedRefusesEverything.
 	plain, err := NewEgressPolicy("deny-literal", nil, []string{"203.0.113.0/24"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !plain.HostInScope("203.0.113.9") || plain.HostInScope("198.51.100.1") {
-		t.Fatal("HostInScope changed for a policy without block rules")
+	if !plain.HostInScope("203.0.113.9") || !plain.HostInScope("198.51.100.1") {
+		t.Fatal("HostInScope refused an address no block rule covers: full-auto mode leaves the scope unconsulted")
 	}
 }

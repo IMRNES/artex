@@ -12,7 +12,10 @@ import (
 
 func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
 	dsn := scratchDSN(t, "dreamer_background_upgrade")
-	d, task := dreamerUpgradeTask(t, dsn, 33)
+	// The upstream sync renumbered upstream 0030-0035 to 0033-0038 behind the
+	// fork's own 0030-0032, so the background migration is 0037 and the fixture
+	// stops at 0036 (coverage_frontier_asset_index), after 0035's candidates.
+	d, task := dreamerUpgradeTask(t, dsn, 36)
 	t.Cleanup(func() {
 		if d != nil {
 			d.Close()
@@ -41,7 +44,7 @@ func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	replayDreamerDDL(t, d, "0037_dreamer_background.sql")
-	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 34`); err != nil {
+	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 37`); err != nil {
 		t.Fatal(err)
 	}
 	d.Close()

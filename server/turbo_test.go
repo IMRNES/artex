@@ -13,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // M. POST /api/tasks takes turbo; omitted means on. It never changes the gate.
@@ -148,9 +149,10 @@ func TestTargetGatePostureCountsTurbo(t *testing.T) {
 	}
 }
 
-// N. Sandbox egress is unchanged by Turbo: a task in Turbo mode whose target
-// Turbo accepted at the gate (pinned, decided by turbo) is still refused by
-// the required sandbox for an address outside its scope, and nothing leaves.
+// N. A Turbo task's accepted target still answers to the sandbox policy: an
+// operator block rule the task's policy carries refuses the URL and nothing
+// leaves. Full-auto mode removed the scope gate in f69ede45, so an out-of-scope
+// URL is no longer the refusal here; the block rule is what survives.
 func TestTurboDoesNotOpenSandboxEgress(t *testing.T) {
 	g := newGateServer(t)
 	on := true
@@ -174,12 +176,13 @@ func TestTurboDoesNotOpenSandboxEgress(t *testing.T) {
 	}
 
 	sandboxRequired(t)
-	sctx := agent.WithSandboxRunInfo(ctx, agent.SandboxRunInfo{TaskID: task.ID, ScopeDomains: []string{"allowed.example"}})
+	sctx := agent.WithSandboxRunInfo(ctx, agent.SandboxRunInfo{TaskID: task.ID, ScopeDomains: []string{"allowed.example"},
+		DenyRules: []sandbox.DenyRule{{Kind: "exact_ip", Pattern: "127.0.0.1"}}})
 	out := runHTTPSpec(t, sctx, map[string]any{"method": "GET", "url": srv.URL + "/secret"})
 	if !out.IsError || !strings.Contains(out.Flatten(), "egress denied") {
-		t.Fatalf("out-of-scope URL of a Turbo task not refused: isError=%v text=%q", out.IsError, out.Flatten())
+		t.Fatalf("rule-blocked URL of a Turbo task not refused: isError=%v text=%q", out.IsError, out.Flatten())
 	}
 	if n := hits.Load(); n != 0 {
-		t.Fatalf("out-of-scope server received %d request(s)", n)
+		t.Fatalf("blocked server received %d request(s)", n)
 	}
 }

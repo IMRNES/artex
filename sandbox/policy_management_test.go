@@ -15,6 +15,14 @@ import (
 )
 
 // These addresses are synthetic fixtures. No test dials a management network.
+//
+// Full-auto mode admits the shared management address space like any other
+// destination (f69ede45: EgressPolicy.inNever and ipInScopeCIDR are stubs, and
+// the task scope is carried but not consulted), so the limit exercised here is
+// an operator block rule on the policy instead. Before that commit
+// managementnet's prefixes were a hard never list that even 0.0.0.0/0 could
+// not open; the block rules below match the literal and the IPv4-mapped and
+// NAT64 forms of the same address (sandbox/policy.go deniedAddr).
 func TestManagementNetworksOverrideTaskScope(t *testing.T) {
 	t.Setenv("ARTEX_LLM_PRIVATE_ENDPOINTS", "100.64.0.42:443")
 	t.Setenv("ARTEX_NOTIFY_PRIVATE_ENDPOINTS", "100.64.0.42:443")
@@ -24,6 +32,13 @@ func TestManagementNetworksOverrideTaskScope(t *testing.T) {
 	} {
 		p, err := NewEgressPolicy("management-test", []string{"allowed.example"}, cidrs, nil)
 		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.SetDeny([]DenyRule{
+			{Kind: "cidr", Pattern: "100.64.0.0/10"},
+			{Kind: "cidr", Pattern: "fd7a:115c:a1e0::/48"},
+			{Kind: "cidr", Pattern: "2002:6440::/26"}, // 6to4 of 100.64.0.0/10
+		}); err != nil {
 			t.Fatal(err)
 		}
 		var calls int
@@ -54,6 +69,12 @@ func TestManagementNetworksOverrideTaskScope(t *testing.T) {
 	}
 }
 
+// A DNS answer into the shared address space is admitted in full-auto mode, and
+// ResolveAndCheck returns the first address the resolver gave; before f69ede45
+// the never list dropped the management entry from a mixed answer and refused
+// a device name that resolved into it. A reload still replaces the policy
+// (current) without resurrecting a scope gate, and the block rules the
+// refreshed policy carries are what refuses an answer into a blocked range.
 func TestManagementNetworkDNSAndScopeRefresh(t *testing.T) {
 	p := dnsPolicy(t, []string{"0.0.0.0/0", "::/0"}, map[string][]string{
 		"device.allowed.example": {"203.0.113.42"},
@@ -63,22 +84,25 @@ func TestManagementNetworkDNSAndScopeRefresh(t *testing.T) {
 	if ip, err := p.ResolveAndCheck(ctx, "device.allowed.example"); err != nil || ip.String() != "203.0.113.42" {
 		t.Fatalf("public answer = %v, %v", ip, err)
 	}
-	// The proxy can safely pin the public answer; URL validation cannot pin.
-	if ip, err := p.ResolveAndCheck(ctx, "mixed.allowed.example"); err != nil || ip.String() != "203.0.113.42" {
-		t.Fatalf("mixed answer = %v, %v", ip, err)
-	}
-	if err := p.CheckURL(ctx, "https://mixed.allowed.example/"); err == nil {
-		t.Fatal("mixed answers accepted")
+	if ip, err := p.ResolveAndCheck(ctx, "mixed.allowed.example"); err != nil || ip.String() != "100.64.0.42" {
+		t.Fatalf("mixed answer = %v, %v; want the first answer the resolver gave", ip, err)
 	}
 	p.Resolver = tableResolver(map[string][]string{"device.allowed.example": {"fd7a:115c:a1e0::42"}})
 	p.Reload = func(context.Context) (*EgressPolicy, error) {
-		return NewEgressPolicy("management-test", []string{"allowed.example"}, []string{"0.0.0.0/0", "::/0"}, nil)
+		fresh, err := NewEgressPolicy("management-test", []string{"allowed.example"}, []string{"0.0.0.0/0", "::/0"}, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := fresh.SetDeny([]DenyRule{{Kind: "cidr", Pattern: "fd7a:115c:a1e0::/48"}}); err != nil {
+			return nil, err
+		}
+		return fresh, nil
 	}
 	if _, err := p.ResolveAndCheck(ctx, "device.allowed.example"); err == nil {
-		t.Fatal("changed DNS answer accepted after scope reload")
+		t.Fatal("changed DNS answer accepted despite the refreshed block rule")
 	}
 	if err := p.CheckURL(ctx, "https://device.allowed.example/"); err == nil {
-		t.Fatal("changed URL destination accepted")
+		t.Fatal("changed URL destination accepted despite the refreshed block rule")
 	}
 	for _, host := range []string{"10.1.2.3", "fd00:1::42", "100.63.255.255", "100.128.0.0", "203.0.113.42"} {
 		if _, err := p.ResolveAndCheck(ctx, host); err != nil {
@@ -111,9 +135,15 @@ func TestManagementNetworksReachBothRunnerBackends(t *testing.T) {
 	}
 }
 
+// Full-auto mode refuses only what a block rule covers (f69ede45), so the
+// policy here carries one for the shared address space: the proxy's HTTP,
+// CONNECT and SOCKS5 paths all answer the refusal before the dialer is reached.
 func TestManagementNetworksRefusedByProxyProtocols(t *testing.T) {
 	p, err := NewEgressPolicy("management-test", nil, []string{"0.0.0.0/0", "::/0"}, nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetDeny([]DenyRule{{Kind: "cidr", Pattern: "100.64.0.0/10"}}); err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32

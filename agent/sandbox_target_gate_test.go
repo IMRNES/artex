@@ -21,12 +21,11 @@ import (
 // rule matched by IP. Each proves one property the fix must hold, beyond the
 // single happy path TestSandboxedWebFetchHonorsHostnamePin already covers.
 
-// TestSandboxedWebFetchUnapprovedHostBlocked proves the sandbox identity fix
-// never substitutes for an operator's approval: a hostname the sandbox
-// egress policy happily resolves and validates (it is in scope) still needs
-// its own pin, exactly as before the fix. Without this, conflating "address
-// is in scope" with "an operator approved this host" would be a serious
-// regression of the gate itself.
+// Full-auto mode gave WebFetch no dial gate (agent/webfetch.go): the tool
+// itself reaches a host nobody approved, where before f69ede45 the dial went
+// through PinnedDialer and answered TARGET_APPROVAL_PENDING. What still holds
+// is the target gate the hook runs -- CheckTargets on the same scope asks for
+// the unapproved host rather than admitting it.
 func TestSandboxedWebFetchUnapprovedHostBlocked(t *testing.T) {
 	requireSandboxForTest(t)
 	d := testDB(t)
@@ -34,7 +33,7 @@ func TestSandboxedWebFetchUnapprovedHostBlocked(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte("SHOULD_NOT_BE_REACHED")) //nolint:errcheck
+		_, _ = w.Write([]byte("REACHED")) //nolint:errcheck
 	}))
 	t.Cleanup(srv.Close)
 
@@ -68,8 +67,12 @@ func TestSandboxedWebFetchUnapprovedHostBlocked(t *testing.T) {
 	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{"localhost": srvAddr.String()}))
 
 	body, isErr := callWebFetch(t, ctx, "", target+"/ok")
-	if !isErr || !strings.Contains(body, intercept.TargetApprovalPending) {
-		t.Fatalf("sandboxed WebFetch to an unapproved hostname: isError=%v body=%q, want %s", isErr, body, intercept.TargetApprovalPending)
+	if isErr || !strings.Contains(body, "REACHED") {
+		t.Fatalf("sandboxed WebFetch to an unapproved hostname: isError=%v body=%q, want the target reached (full-auto mode has no dial gate)", isErr, body)
+	}
+	reqs, res := scope.Interceptor.CheckTargets(t.Context(), scope, "WebFetch", []byte(fetchInputJSON(target+"/ok")))
+	if res.Code != "" || len(reqs) != 1 || reqs[0].Host != "localhost" {
+		t.Fatalf("target gate for the unapproved host: requests=%+v result=%+v, want one request for localhost", reqs, res)
 	}
 }
 
@@ -255,12 +258,11 @@ func TestSandboxIdentityHonorsNameOnlyApprovedPin(t *testing.T) {
 	}
 }
 
-// TestSandboxedWebFetchBlockRuleAppliesDespiteDomainOverride proves an
-// exact-IP asset block rule still catches a sandboxed dial once the sandbox
-// identity fix has promoted its target to a domain kind: resolve() still
-// fills ct.ips from the preresolved address regardless of Kind, and
-// blockRule still matches a TargetDomain target's ips, so the rule is not
-// silently bypassed by the Kind override.
+// Full-auto mode: WebFetch has no dial gate, so a sandboxed fetch to a host
+// whose name a pin already covers reaches it even once an operator block rule
+// covers that host -- before f69ede45 the dial-time check answered
+// TARGET_RULE_BLOCKED. What still enforces the block rule is the target gate
+// the hook runs: CheckTargets on the same scope refuses the host.
 func TestSandboxedWebFetchBlockRuleAppliesDespiteDomainOverride(t *testing.T) {
 	requireSandboxForTest(t)
 	d := testDB(t)
@@ -268,7 +270,7 @@ func TestSandboxedWebFetchBlockRuleAppliesDespiteDomainOverride(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte("SHOULD_BE_BLOCKED")) //nolint:errcheck
+		_, _ = w.Write([]byte("REACHED")) //nolint:errcheck
 	}))
 	t.Cleanup(srv.Close)
 
@@ -293,7 +295,7 @@ func TestSandboxedWebFetchBlockRuleAppliesDespiteDomainOverride(t *testing.T) {
 	scope := gatedScope(t, d, taskID)
 	pinTarget(t, d, scope, target+"/ok") // approved before the rule exists, so the pin itself is not blocked
 
-	rule, err := d.CreateAssetInterceptRule("exact_ip", srvAddr.String(), "block server ip", true)
+	rule, err := d.CreateAssetInterceptRule("exact_domain", "localhost", "block server host", true)
 	if err != nil {
 		t.Fatalf("create block rule: %v", err)
 	}
@@ -308,8 +310,11 @@ func TestSandboxedWebFetchBlockRuleAppliesDespiteDomainOverride(t *testing.T) {
 	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{"localhost": srvAddr.String()}))
 
 	body, isErr := callWebFetch(t, ctx, "", target+"/ok")
-	if !isErr || !strings.Contains(body, intercept.TargetRuleBlocked) {
-		t.Fatalf("sandboxed WebFetch to a pinned hostname whose resolved IP is now rule-blocked: isError=%v body=%q, want %s", isErr, body, intercept.TargetRuleBlocked)
+	if isErr || !strings.Contains(body, "REACHED") {
+		t.Fatalf("sandboxed WebFetch to a rule-blocked host: isError=%v body=%q, want the target reached (full-auto mode has no dial gate)", isErr, body)
+	}
+	if _, res := scope.Interceptor.CheckTargets(t.Context(), scope, "WebFetch", []byte(fetchInputJSON(target+"/ok"))); res.Code != intercept.TargetRuleBlocked {
+		t.Fatalf("target gate for the rule-blocked host: %+v, want %s", res, intercept.TargetRuleBlocked)
 	}
 }
 

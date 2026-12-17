@@ -274,7 +274,11 @@ func TestCheckURLIgnoresEveryResolvedAnswer(t *testing.T) {
 	}
 }
 
-// A declared literal must not override main's Kubernetes/metadata deny prefixes.
+// A Never prefix is carried but no longer hides an address (full-auto mode): a
+// declared literal, or the name it resolves to, is admitted by HostInScope,
+// ResolveAndCheck and CheckURL, and an ordinary address is admitted too. Before
+// f69ede45 the Never prefix refused both forms. What still refuses is an
+// operator block rule the policy carries.
 func TestHostInScopePreservesNeverPrefixes(t *testing.T) {
 	p, err := NewEgressPolicy("task", []string{"owned.invalid"}, []string{"0.0.0.0/0"}, nil)
 	if err != nil {
@@ -284,18 +288,31 @@ func TestHostInScopePreservesNeverPrefixes(t *testing.T) {
 	p.Resolver = func(context.Context, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("10.1.2.3")}, nil
 	}
-	if p.HostInScope("10.1.2.3") {
-		t.Fatal("declaration allowed a Never prefix")
+	for _, host := range []string{"10.1.2.3", "198.51.100.1"} {
+		if !p.HostInScope(host) {
+			t.Errorf("HostInScope(%s) = false, want true: a Never prefix is not enforced", host)
+		}
 	}
-	if !p.HostInScope("198.51.100.1") {
-		t.Fatal("ordinary approved IP lost")
+	for _, host := range []string{"10.1.2.3", "owned.invalid"} {
+		if ip, err := p.ResolveAndCheck(t.Context(), host); err != nil || ip.String() != "10.1.2.3" {
+			t.Fatalf("ResolveAndCheck(%s) = %v, %v; want the resolved address admitted", host, ip, err)
+		}
+		if err := p.CheckURL(t.Context(), "http://"+host+"/"); err != nil {
+			t.Fatalf("CheckURL(%s) = %v, want admitted", host, err)
+		}
+	}
+	if err := p.SetDeny([]DenyRule{{Kind: "cidr", Pattern: "10.0.0.0/8"}}); err != nil {
+		t.Fatal(err)
+	}
+	if p.HostInScope("10.1.2.3") {
+		t.Fatal("HostInScope admitted an address a block rule covers")
 	}
 	for _, host := range []string{"10.1.2.3", "owned.invalid"} {
 		if _, err := p.ResolveAndCheck(t.Context(), host); err == nil {
-			t.Fatalf("dial allowed %s", host)
+			t.Fatalf("block rule admitted %s", host)
 		}
 		if err := p.CheckURL(t.Context(), "http://"+host+"/"); err == nil {
-			t.Fatalf("URL allowed %s", host)
+			t.Fatalf("block rule admitted URL %s", host)
 		}
 	}
 }

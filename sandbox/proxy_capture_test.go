@@ -265,13 +265,26 @@ func TestEgressProxyCaptureChainsAllowedTraffic(t *testing.T) {
 	}
 }
 
-// With capture on, a target the policy refuses is refused by the egress
-// proxy before the recording proxy is asked, exactly as without capture: an
-// out-of-scope name, metadata, loopback outside the scope, a private address,
-// and a scoped name that resolves to metadata. A redirect from an allowed
-// target to any of them is a new proxy request and is refused the same way.
+// With capture on, a target an operator block rule refuses is refused by the
+// egress proxy before the recording proxy is asked, exactly as without capture:
+// a blocked name, metadata, loopback, a private range, and a name that resolves
+// to metadata. A redirect from an allowed target to any of them is a new proxy
+// request and is refused the same way.
+//
+// Full-auto mode no longer refuses an out-of-scope name or address (f69ede45:
+// the policy admits every destination and the target gate decides), so the
+// refusals pinned here are the block rules the policy carries. Before that
+// commit the same list was refused by the scope alone.
 func TestEgressProxyCaptureStillDeniesOutOfScope(t *testing.T) {
 	pol, logFile := captureTestPolicy(t)
+	if err := pol.SetDeny([]DenyRule{
+		{Kind: "exact_domain", Pattern: "evil.example"},
+		{Kind: "exact_ip", Pattern: "169.254.169.254"},
+		{Kind: "exact_ip", Pattern: "127.0.0.2"},
+		{Kind: "cidr", Pattern: "10.0.0.0/8"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	client, rec, _ := captureChain(t, pol)
 
 	other := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -351,9 +364,18 @@ func TestEgressProxyCaptureStillDeniesOutOfScope(t *testing.T) {
 }
 
 // The recording proxy cannot widen the policy: whatever it asks the direct
-// leg for is checked, pinned and dialled under the same policy.
+// leg for is checked, pinned and dialled under the same policy. Full-auto mode
+// refuses only what a block rule covers (f69ede45), so the policy here carries
+// rules for each refused destination.
 func TestEgressProxyCaptureDirectLegEnforcesPolicy(t *testing.T) {
 	pol, logFile := captureTestPolicy(t)
+	if err := pol.SetDeny([]DenyRule{
+		{Kind: "exact_domain", Pattern: "evil.example"},
+		{Kind: "exact_ip", Pattern: "169.254.169.254"},
+		{Kind: "exact_ip", Pattern: "127.0.0.2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	direct := NewEgressProxy(pol)
 	direct.LogPrefix = "capture-"
 	srv := httptest.NewServer(direct)

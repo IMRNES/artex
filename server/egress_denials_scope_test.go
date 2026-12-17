@@ -131,7 +131,10 @@ func TestTaskEgressDenialsCountsAllowRules(t *testing.T) {
 
 	want := map[string]bool{
 		scopeDom: true, "www." + ruleDom: true, exactDom: true, "198.51.100.7": true, "203.0.113.9": true,
-		"127.0.0.1": false, offDom: false, blockDom: false, urlDom: false, otherDom: false, "203.0.113.10": false,
+		// Full-auto mode: IsNeverAllowedIP answers false for every address
+		// (f69ede45), so the allow rule's 127.0.0.0/8 grant covers loopback
+		// like any other CIDR. Before that commit the never-list refused it.
+		"127.0.0.1": true, offDom: false, blockDom: false, urlDom: false, otherDom: false, "203.0.113.10": false,
 	}
 	dir := filepath.Join(m.dir, "egress-audit", strconv.FormatInt(task.ID, 10))
 	if err := os.MkdirAll(dir, 0o755); err != nil {

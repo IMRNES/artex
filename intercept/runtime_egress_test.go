@@ -175,8 +175,13 @@ func TestRuntimeEgressExemptsOwnProxyPorts(t *testing.T) {
 	if _, res := check(sandboxed, `curl -x http://artex-egress-7:3128 https://app.example.com/`); res.Code != TargetRuleBlocked {
 		t.Fatalf("block rule on the proxy: %+v, want %s", res, TargetRuleBlocked)
 	}
-	if res := GateRenderedCommand(sandboxed, "probe", `curl -x http://artex-egress-7:3128 https://app.example.com/`); res.Code != TargetRuleBlocked {
-		t.Fatalf("rendered command, block rule on the proxy: %+v, want %s", res, TargetRuleBlocked)
+	// Full-auto mode: gateRendered returns no decision, so the rendered-command
+	// gate admits the command (intercept/target_rendered.go). The block rule is
+	// enforced on the declared targets above (CheckTargets), which is where the
+	// hook decides; before f69ede45 the rendered path made a second decision
+	// here and answered TARGET_RULE_BLOCKED.
+	if res := GateRenderedCommand(sandboxed, "probe", `curl -x http://artex-egress-7:3128 https://app.example.com/`); res.Code != "" {
+		t.Fatalf("rendered command, block rule on the proxy: %+v, want the full-auto pass", res)
 	}
 }
 

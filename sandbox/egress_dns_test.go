@@ -19,15 +19,21 @@ import (
 	"time"
 )
 
-// TestEgressProxyReportsDNSFailureApartFromScopeRefusal: an in-scope name with
-// no address is a 502 and a resolve_failed audit record, not a 403 deny, so an agent
-// does not read "no public record" as "waiting for approval"; an out-of-scope
-// name stays a 403 deny, and an unreachable upstream is a 502 error.
+// TestEgressProxyReportsDNSFailureApartFromScopeRefusal: a name with no
+// address is a 502 and a resolve_failed audit record, not a 403 deny, so an
+// agent does not read "no public record" as "waiting for approval"; an operator
+// block rule stays a 403 deny, and an unreachable upstream is a 502 error.
+// Full-auto mode no longer refuses an out-of-scope name (f69ede45): the scope
+// list is not consulted, so the 403/deny case here is a block rule the policy
+// carries (SetDeny) -- the refusal that survives.
 func TestEgressProxyReportsDNSFailureApartFromScopeRefusal(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "egress.jsonl")
 	logger := NewEgressLogger("task-41", logFile, io.Discard)
 	pol, err := NewEgressPolicy("task-41", []string{"target.test"}, []string{"127.0.0.1/32"}, logger)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pol.SetDeny([]DenyRule{{Kind: "exact_domain", Pattern: "outside.example"}}); err != nil {
 		t.Fatal(err)
 	}
 	pol.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
@@ -84,7 +90,7 @@ func TestEgressProxyReportsDNSFailureApartFromScopeRefusal(t *testing.T) {
 		t.Fatalf("in-scope host without addresses = %d, want 502", code)
 	}
 	if code, _ := status("http://outside.example/"); code != http.StatusForbidden {
-		t.Fatalf("out-of-scope host = %d, want 403", code)
+		t.Fatalf("blocked host = %d, want 403", code)
 	}
 	if code, _ := status("http://closed.target.test:" + itoa(closedPort) + "/"); code != http.StatusBadGateway {
 		t.Fatalf("unreachable upstream = %d, want 502", code)
@@ -154,11 +160,16 @@ func TestEgressErrorClassification(t *testing.T) {
 
 // TestEgressProxyCaptureReportsDNSFailureApartFromScopeRefusal verifies that
 // when traffic capture chaining is enabled (Capture != nil), an unresolvable
-// in-scope host still answers 502 with TARGET_RESOLVE_FAILED and logs
-// resolve_failed on both plain HTTP and HTTPS CONNECT paths, while an
-// out-of-scope host stays 403 deny and neither reaches the recording proxy.
+// host still answers 502 with TARGET_RESOLVE_FAILED and logs resolve_failed on
+// both plain HTTP and HTTPS CONNECT paths, while an operator block rule stays
+// 403 deny and neither reaches the recording proxy. Full-auto mode no longer
+// refuses an out-of-scope host (f69ede45), so the deny case is a block rule
+// added to the same policy.
 func TestEgressProxyCaptureReportsDNSFailureApartFromScopeRefusal(t *testing.T) {
 	pol, logFile := captureTestPolicy(t)
+	if err := pol.SetDeny([]DenyRule{{Kind: "exact_domain", Pattern: "evil.example"}}); err != nil {
+		t.Fatal(err)
+	}
 	client, rec, _ := captureChain(t, pol)
 
 	proxyURL, err := client.Transport.(*http.Transport).Proxy(&http.Request{
