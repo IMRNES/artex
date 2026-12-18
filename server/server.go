@@ -1501,7 +1501,6 @@ func (s *Server) apiRoutes() *apiMux {
 	// Route groups whose registration lives next to their handlers.
 	s.registerApiModelRoutes(mux)
 	s.registerC2ClassicRoutes(mux)
-	s.registerC2ClassicRoutes2(mux)
 	s.registerContainerRoutes(mux)
 	s.registerDoctrineRoutes(mux)
 	s.registerGateRoutes(mux)

@@ -127,8 +127,7 @@ func (s *Server) gateMiddleware(next http.Handler) http.Handler {
 		// layer covers static/API/gate responses alike):
 		// XCTO stops MIME sniffing / Referrer-Policy stops the token leaking via Referer.
 		// CSP frame-ancestors 'self' keeps the platform from being framed elsewhere;
-		// nothing internal needs to frame it any more (the C2 console is React now,
-		// not an iframe of /api/tools/c2/classic/page).
+		// nothing internal needs to frame it (the C2 console is a React page).
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")

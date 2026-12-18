@@ -1,10 +1,10 @@
 "use client";
 
-// classic-panels.tsx — native React panels for the FORANG surfaces that the
-// /function/c2 page used to reach through an iframe of
-// /api/tools/c2/classic/page: the file Library, the operation Report and the
-// goc2 connection Settings. They call /api/tools/c2/classic/* directly with the
-// session token, so nothing has to be embedded or re-authenticated.
+// classic-panels.tsx — native React panels for the FORANG surfaces that used to
+// live in the old embedded classic console: the file Library, the operation
+// Report and the goc2 connection Settings. They call /api/tools/c2/classic/*
+// directly with the session token, so nothing has to be embedded or
+// re-authenticated.
 
 import React from "react";
 

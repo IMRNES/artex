@@ -121,8 +121,10 @@ func TestNoRawRouteRegistration(t *testing.T) {
 	}
 }
 
-// rootRouteAllowed reports whether a root mux call registers one of the two
-// allowed patterns.
+// rootRouteAllowed reports whether a root mux call registers one of the
+// allowed patterns: the API prefix, the web UI fallback, and the one-click
+// approval page (opened from a chat app without a session; its HMAC token is
+// the credential, checked in the handler).
 func rootRouteAllowed(method string, call *ast.CallExpr) bool {
 	if len(call.Args) == 0 {
 		return false
@@ -135,7 +137,8 @@ func rootRouteAllowed(method string, call *ast.CallExpr) bool {
 	if err != nil {
 		return false
 	}
-	return (method == "Handle" && pattern == "/api/") || (method == "HandleFunc" && pattern == "/")
+	return (method == "Handle" && pattern == "/api/") ||
+		(method == "HandleFunc" && (pattern == "/" || pattern == "GET /approval-quick"))
 }
 
 // The real handler answers 401 without a session for every authenticated
