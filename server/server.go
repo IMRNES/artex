@@ -5371,9 +5371,47 @@ func (s *Server) getAudit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"entries": t.Guard.Audit(), "attributions": t.Guard.Attributions()})
 }
 
-// gc is a no-op stub (GC not yet implemented in the new asset store).
+// gc runs on-demand garbage collection: the evidence store reaps unreferenced
+// snapshot rows and orphaned body files older than ?ttl= seconds (default 24h),
+// and — when capture is running — recorded traffic older than that window is
+// pruned. Returns the total rows/files removed.
 func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"removed": 0})
+	if s.m == nil || s.m.pg == nil {
+		writeErr(w, 503, "database unavailable")
+		return
+	}
+	ttl := int64(86400)
+	if raw := strings.TrimSpace(r.URL.Query().Get("ttl")); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 {
+			writeErr(w, 400, "ttl must be a positive number of seconds")
+			return
+		}
+		ttl = n
+	}
+	// Cap the window so time.Duration arithmetic cannot overflow.
+	const maxGCSeconds = int64(100 * 365 * 24 * 60 * 60)
+	if ttl > maxGCSeconds {
+		ttl = maxGCSeconds
+	}
+	now := time.Now()
+	grace := time.Duration(ttl) * time.Second
+	removed, err := s.evidenceStore().CollectAfter(r.Context(), now, grace)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if tr := s.m.Traffic(); tr != nil {
+		if cutoff := now.Add(-grace).Unix(); cutoff > 0 {
+			n, err := tr.DeleteOlderThan(cutoff)
+			if err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			removed += n
+		}
+	}
+	writeJSON(w, 200, map[string]any{"removed": removed})
 }
 
 // --- utils ---

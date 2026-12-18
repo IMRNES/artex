@@ -391,15 +391,38 @@ func (s *Store) WithInstalledSnapshots(ctx context.Context, snapshots []db.Traff
 	})
 }
 
+// evidenceGrace is how long an unreferenced snapshot or orphaned body survives
+// before GC deletes it.
+const evidenceGrace = 24 * time.Hour
+
+// Collect removes unreferenced snapshots and orphaned bodies past the default
+// grace period.
 func (s *Store) Collect(ctx context.Context, now time.Time) error {
-	return s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+	_, err := s.CollectAfter(ctx, now, evidenceGrace)
+	return err
+}
+
+// CollectAfter removes unreferenced snapshots whose unreferenced_at is older
+// than grace, and blob/staging files no remaining snapshot references whose
+// mtime is older than grace. It returns the number of snapshot rows and files
+// removed.
+func (s *Store) CollectAfter(ctx context.Context, now time.Time, grace time.Duration) (removed int64, err error) {
+	if grace <= 0 {
+		return 0, errors.New("evidence GC grace must be positive")
+	}
+	cutoff := now.Add(-grace)
+	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`UPDATE traffic_evidence_snapshots s SET unreferenced_at=$1
 WHERE unreferenced_at IS NULL AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id)`, now); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM traffic_evidence_snapshots s WHERE unreferenced_at<$1
-AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id)`, now.Add(-24*time.Hour)); err != nil {
+		res, err := tx.Exec(`DELETE FROM traffic_evidence_snapshots s WHERE unreferenced_at<$1
+AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id)`, cutoff)
+		if err != nil {
 			return err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			removed += n
 		}
 		rows, err := tx.Query(`SELECT req_hash FROM traffic_evidence_snapshots UNION SELECT resp_hash FROM traffic_evidence_snapshots`)
 		if err != nil {
@@ -437,10 +460,14 @@ AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id
 				if err != nil {
 					return err
 				}
-				if now.Sub(info.ModTime()) < 24*time.Hour {
+				if now.Sub(info.ModTime()) < grace {
 					return nil
 				}
-				return os.Remove(path)
+				if err := os.Remove(path); err != nil {
+					return err
+				}
+				removed++
+				return nil
 			})
 			if err != nil {
 				return err
@@ -448,6 +475,7 @@ AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id
 		}
 		return nil
 	})
+	return removed, err
 }
 
 func (s *Store) RunGC(ctx context.Context) {
