@@ -80,6 +80,10 @@ var noTargetTools = strSet(
 	"droid_devices", "droid_connect", "droid_shell", "droid_list_packages", "droid_screencap",
 	"droid_uiautomator", "droid_file_pull", "droid_file_push", "droid_install", "droid_logcat",
 	"droid_proxy", "droid_frida_setup", "droid_frida_ps", "droid_frida", "droid_unpack",
+	"droid_annotate", "bind_finding_evidence",
+	// knowledge-base retrieval/accumulation and inline carrier parsing: query strings
+	// and local paths, never a connection.
+	"kb_search", "dict_add", "dict_query", "carrier_parse",
 )
 
 // ExtractTargets returns the network targets a tool call declares in its

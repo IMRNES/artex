@@ -146,6 +146,7 @@ func (t *ToolSet) droidTools() []actool.CoreTool {
 		t.droidInstallTool(),
 		t.droidLogcatTool(),
 		t.droidProxyTool(),
+		t.annotateTool(),
 	}
 }
 
