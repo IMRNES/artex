@@ -13,18 +13,26 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"io"
 	"log"
+
+	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 const (
 	settingProxySubscription = "global_proxy_subscription"
 	proxySubCheckTimeout     = 10 * time.Second
 	proxySubInterval         = 10 * time.Minute
+	// proxySubCheckMaxNodes caps how many subscription nodes one check probes
+	// concurrently, so a long subscription cannot flood the echo host or the
+	// egress governor.
+	proxySubCheckMaxNodes = 20
 )
 
 func (s *Server) proxySubGet(w http.ResponseWriter, r *http.Request) {
@@ -80,25 +88,49 @@ func (s *Server) proxySubCheck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"error": msg})
 		return
 	}
-	// Concurrent health checks (all nodes, at most 20 to avoid flooding)
+	// Concurrent health checks (the first proxySubCheckMaxNodes nodes, so a long
+	// subscription cannot flood the echo host or the egress governor)
+	echo, eerr := s.proxyCheckEcho()
+	if eerr != nil {
+		writeErr(w, 409, eerr.Error())
+		return
+	}
 	type checked struct {
-		Proxy string `json:"proxy"`
-		OK    bool   `json:"ok"`
-		MS    int64  `json:"ms"`
+		Proxy    string `json:"proxy"`
+		OK       bool   `json:"ok"`
+		MS       int64  `json:"ms"`
+		Mode     string `json:"mode"`
+		EgressIP string `json:"egress_ip,omitempty"`
+		Error    string `json:"error,omitempty"`
+	}
+	nodes := proxies
+	if len(nodes) > proxySubCheckMaxNodes {
+		nodes = nodes[:proxySubCheckMaxNodes]
 	}
 	var wg sync.WaitGroup
-	results := make([]checked, len(proxies))
-	for i, px := range proxies {
+	results := make([]checked, len(nodes))
+	for i, px := range nodes {
 		wg.Add(1)
 		go func(i int, px string) {
 			defer wg.Done()
-			ok, ms := proxyHealthCheck(px)
-			results[i] = checked{Proxy: px, OK: ok, MS: ms}
+			ctx, cancel := context.WithTimeout(r.Context(), proxyCheckTimeout)
+			defer cancel()
+			res := probeSubProxy(ctx, px, echo, i)
+			results[i] = checked{
+				Proxy: px, OK: res.OK, MS: res.LatencyMS, Mode: res.Mode,
+				EgressIP: res.EgressIP, Error: res.Error,
+			}
 		}(i, px)
 	}
 	wg.Wait()
-	sort.Slice(results, func(a, b int) bool { return results[a].MS < results[b].MS })
-	writeJSON(w, 200, map[string]any{"nodes": results})
+	// Healthy nodes first, then by latency; a failed check has no latency.
+	sort.Slice(results, func(a, b int) bool {
+		if results[a].OK != results[b].OK {
+			return results[a].OK
+		}
+		return results[a].MS < results[b].MS
+	})
+	writeJSON(w, 200, map[string]any{"nodes": results, "total": len(proxies)})
 }
 
 var (
@@ -120,36 +152,48 @@ func (s *Server) refreshProxySubscription() {
 	}
 	proxySubFetching = true
 	proxySubMu.Unlock()
+	done := func() {
+		proxySubMu.Lock()
+		proxySubFetching = false
+		proxySubMu.Unlock()
+	}
 
 	proxies, err := fetchProxySubscription(u)
 	if err != nil {
 		log.Printf("[proxy-sub] failed to fetch subscription: %v", err)
-		proxySubMu.Lock()
-		proxySubFetching = false
-		proxySubMu.Unlock()
+		done()
 		return
 	}
 	if len(proxies) == 0 {
 		log.Printf("[proxy-sub] subscription has no usable socks5/http nodes")
-		proxySubMu.Lock()
-		proxySubFetching = false
-		proxySubMu.Unlock()
+		done()
 		return
 	}
 	// Sequential health check (first 8), pick the first healthy node
+	echo, eerr := s.proxyCheckEcho()
+	if eerr != nil {
+		log.Printf("[proxy-sub] invalid proxy_check_url, keeping the current egress unchanged: %v", eerr)
+		done()
+		return
+	}
 	picked := ""
+	baseCtx := s.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
 	for i, px := range proxies {
 		if i >= 8 {
 			break
 		}
-		if ok, _ := proxyHealthCheck(px); ok {
+		ctx, cancel := context.WithTimeout(baseCtx, proxyCheckTimeout)
+		res := probeSubProxy(ctx, px, echo, i)
+		cancel()
+		if res.OK {
 			picked = px
 			break
 		}
 	}
-	proxySubMu.Lock()
-	proxySubFetching = false
-	proxySubMu.Unlock()
+	done()
 	if picked == "" {
 		log.Printf("[proxy-sub] no healthy subscription nodes, keeping the current egress unchanged")
 		return
@@ -250,27 +294,42 @@ func fetchProxySubscription(subURL string) ([]string, error) {
 	return out, nil
 }
 
-// proxyHealthCheck requests an HTTP endpoint through the proxy once to decide whether the proxy is usable.
-func proxyHealthCheck(proxyURL string) (bool, int64) {
-	start := time.Now()
-	pu, err := url.Parse(proxyURL)
+// proxyCheckEcho reads the operator's echo URL (proxy_check_url). Empty and
+// unset both mean reachability-only checks. A stored value that no longer
+// validates is reported so callers can refuse the check rather than silently
+// downgrade to reachability.
+func (s *Server) proxyCheckEcho() (*url.URL, error) {
+	raw, _, err := s.m.PG().GetSetting(settingProxyCheckURL)
 	if err != nil {
-		return false, 0
+		return nil, err
 	}
-	client := &http.Client{
-		Timeout: proxySubCheckTimeout,
-		Transport: &http.Transport{
-			Proxy: http.ProxyURL(pu),
-		},
-	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://www.baidu.com/", nil)
+	return validateProxyCheckURL(raw)
+}
+
+// probeSubProxy checks one subscription node with the same probe, pacing and
+// fixed error messages as the proxy pool check. idx only names the governor
+// bucket when there is no echo URL: the node's host and port stay out of logs.
+func probeSubProxy(ctx context.Context, proxyURL string, echo *url.URL, idx int) proxyCheckResult {
+	proxy, err := traffic.ValidateProxyURL(proxyURL)
 	if err != nil {
-		return false, 0
+		return proxyCheckResult{Mode: proxyCheckMode(echo), Error: msgProxyCheckInvalid}
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false, 0
+	pace := echo
+	if pace == nil {
+		pace = &url.URL{Scheme: "https", Host: "proxy-sub-node-" + strconv.Itoa(idx) + ".check.invalid"}
 	}
-	resp.Body.Close()
-	return true, time.Since(start).Milliseconds()
+	res, err := egress.Do(egress.Current(), ctx, pace, func() (proxyCheckResult, error) {
+		return probeProxy(ctx, proxy, echo), nil
+	})
+	if err != nil { // waited for a pacing slot until the check timed out
+		return proxyCheckResult{Mode: proxyCheckMode(echo), Error: msgProxyCheckTimeout}
+	}
+	return res
+}
+
+func proxyCheckMode(echo *url.URL) string {
+	if echo != nil {
+		return proxyCheckEcho
+	}
+	return proxyCheckReachability
 }
