@@ -14,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/survey"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -73,6 +74,7 @@ type Worker struct {
 	proxyCACert string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
 	gateTraffic GateTrafficLookup // optional traffic lookup for constant-gate detector
 	webSearch   WebSearchOpts     // web_search tool backend selection (off by default)
+	surveySvc   *survey.Service   // asset-survey service for the survey_* tools (nil = unavailable)
 	tx          *transcript.Store // raw LLM conversation persistence (nil = off)
 	window      int               // context window in tokens (for compaction)
 	windowFn    func() int        // optional dynamic task-chain minimum
@@ -202,6 +204,9 @@ const settleWrapUpPrompt = "You are about to be terminated because your budget i
 // SetPreset sets the task methodology preset id (empty = none), injected into
 // the system prompt each run.
 func (w *Worker) SetPreset(preset string) { w.preset = preset }
+
+// SetSurveyService wires the asset-survey service used by the survey_* tools.
+func (w *Worker) SetSurveyService(svc *survey.Service) { w.surveySvc = svc }
 
 func NewWorker(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int, extra ...actool.CoreTool) *Worker {
 	return &Worker{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, extraTools: extra}
@@ -688,6 +693,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetCoverageEnabled(coverageEnabled)
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
+		tsx.SetPocStore(as.Pocs())
+		tsx.SetApiModels(as.ApiModels())
+	}
+	if w.surveySvc != nil {
+		tsx.SetSurveyService(w.surveySvc)
 	}
 	tsx.SetWorkBase(w.workDir)  // ingest_bbot reads its file under the same base as the file tools below
 	tsx.SetOwnerNode(intent.ID) // assets this worker discovers anchor to its intent → visible to the task
@@ -735,6 +745,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if isAudit {
 		tools = FilterAuditTools(tools)
 	}
+	if !taskExploitationAllowed(taskID) {
+		tools = FilterExploitationTools(tools)
+	}
 
 	// The intent is the worker's [sole duty, an invariant across the whole run] → it
 	// goes into the system prompt together with the launch instruction and the raw
@@ -751,6 +764,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// This intent's dedicated work dir <workDir>/tasks/<taskID>/i<intentID> is created
 	// by the engine first.
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	tsx.SetDroidDir(runDir) // file-based tools (droid_*, web_screenshot, repeater_capture, webshell files) live in the intent workspace
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})

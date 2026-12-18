@@ -29,6 +29,9 @@ func (t *ToolSet) surveyTool(p survey.Platform) actool.CoreTool {
 			"size":  intp("results per page, default 20, maximum 100"),
 		}, "query"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("the asset-survey tools are disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run lookups inside the task sandbox via Bash"), nil
+			}
 			if t.surveySvc == nil {
 				return actool.Errorf("the asset-survey service is unavailable"), nil
 			}

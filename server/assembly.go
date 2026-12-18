@@ -411,6 +411,8 @@ func wireToolsWithContext(pg *db.DB, domainReg map[string]actool.CoreTool, as *d
 					pentestTS.SetTaskID(taskID)
 					if as != nil {
 						pentestTS.SetAssetStore(as, as.Companies())
+						pentestTS.SetPocStore(as.Pocs())
+						pentestTS.SetApiModels(as.ApiModels())
 					}
 					if recorder != nil {
 						pentestTS.SetFindingRecorder(recorder)
@@ -537,6 +539,8 @@ func buildDomainReg(as *db.AssetStore) map[string]actool.CoreTool {
 	}
 	serverTS := agent.NewToolSet(nil, "")
 	serverTS.SetAssetStore(as, as.Companies())
+	serverTS.SetPocStore(as.Pocs())
+	serverTS.SetApiModels(as.ApiModels())
 	reg := make(map[string]actool.CoreTool)
 	for _, t := range serverTS.AllDomainTools() {
 		reg[t.Name()] = t

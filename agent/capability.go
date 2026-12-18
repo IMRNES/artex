@@ -29,6 +29,24 @@ func ResetCapabilityStrictMode() {
 	capabilityStrictOverride.Store(0)
 }
 
+// capabilityStrictResolver is injected by the server: per-task strictness (the
+// engagement mode's exploitation_allowed makes exploitation tasks enforce the
+// ledger by default). nil = shadow (original default) unless env sets it.
+var capabilityStrictResolver func(taskID int64) bool
+
+// SetCapabilityStrictResolver wires the per-task strictness decision.
+func SetCapabilityStrictResolver(f func(taskID int64) bool) { capabilityStrictResolver = f }
+
+func (t *ToolSet) capabilityStrict() bool {
+	if capabilityStrictOverride.Load() != 0 || os.Getenv("ARTEX_CAPABILITY_STRICT") != "" {
+		return capabilityStrictEnabled()
+	}
+	if capabilityStrictResolver != nil && t != nil && t.taskID > 0 {
+		return capabilityStrictResolver(t.taskID)
+	}
+	return false
+}
+
 func capabilityStrictEnabled() bool {
 	switch capabilityStrictOverride.Load() {
 	case 1:
@@ -85,7 +103,7 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 			"traffic_refs": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional: proving traffic IDs"},
 			"close_reason": str("required when status=closed"),
 		}, "holder", "verb", "object", "evidence", "confidence"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Status       string            `json:"status"`
 				Holder       string            `json:"holder"`
@@ -128,7 +146,27 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 				}
 				validProving = append(validProving, pidv)
 			}
-			verified := len(validProving) > 0 || len(a.TrafficRefs) > 0
+			// traffic_refs are checked against the live capture store, the same
+			// fail-closed contract prove_goal applies to a finding's bound traffic.
+			trafficRefs := make([]string, 0, len(a.TrafficRefs))
+			for _, raw := range a.TrafficRefs {
+				tid := strings.TrimSpace(raw)
+				if tid == "" {
+					continue
+				}
+				if t.trafficProofChecker == nil {
+					return actool.Errorf(fmt.Sprintf("traffic_ref %q cannot be verified: the live capture store is unavailable", tid)), nil
+				}
+				ok, verr := t.trafficProofChecker(ctx, tid)
+				if verr != nil {
+					return actool.Errorf(fmt.Sprintf("traffic_ref %q verification failed (fail-closed): %v", tid, verr)), nil
+				}
+				if !ok {
+					return actool.Errorf(fmt.Sprintf("traffic_ref %q does not exist in the live capture store", tid)), nil
+				}
+				trafficRefs = append(trafficRefs, tid)
+			}
+			verified := len(validProving) > 0 || len(trafficRefs) > 0
 			if status != "held" {
 				verified = false
 			}
@@ -150,8 +188,8 @@ func (t *ToolSet) recordCapability() actool.CoreTool {
 			if len(validProving) > 0 {
 				p["proving_ids"] = validProving
 			}
-			if len(a.TrafficRefs) > 0 {
-				p["traffic_refs"] = a.TrafficRefs
+			if len(trafficRefs) > 0 {
+				p["traffic_refs"] = trafficRefs
 			}
 			anchors := pidList(a.AssetIDs)
 			id, err := t.ts.AddNode(db.KindFact, p, 0, "confirmed", "planner", anchors)
@@ -186,7 +224,7 @@ func (t *ToolSet) checkIntentCapabilities(it intentItem) (warning string, err er
 			if id := pid(raw); id > 0 {
 				if cp, closed := closedByID[id]; closed {
 					msg := fmt.Sprintf("intent consumes closed capability #%d (%s %s: %s)", id, cp.Verb, cp.Object, cp.CloseReason)
-					if capabilityStrictEnabled() {
+					if t.capabilityStrict() {
 						return "", fmt.Errorf("%s", msg)
 					}
 					warning = msg
@@ -196,7 +234,7 @@ func (t *ToolSet) checkIntentCapabilities(it intentItem) (warning string, err er
 	}
 	if len(it.Gains) == 0 {
 		msg := "intent declares no capability gains (shadow capability ledger #613)"
-		if capabilityStrictEnabled() {
+		if t.capabilityStrict() {
 			return "", fmt.Errorf("intent rejected: must declare at least one capability in gains")
 		}
 		slog.Warn("[capability] shadow flag on add_intent", "summary", it.Summary, "reason", msg)

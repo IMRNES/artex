@@ -15,9 +15,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -65,6 +67,26 @@ func (s *Server) wireAgentHooks() {
 		return on
 	})
 
+	// Engagement safety: tasks whose persisted safety_profile disables
+	// exploitation get the offensive tools hidden from the worker, the capability
+	// ledger enforced strictly for exploitation-allowed modes, and report_finding
+	// requires traffic/PoC proof on exploitation-allowed modes.
+	agent.SetExploitationAllowedResolver(func(taskID int64) bool {
+		sp, ok := s.taskSafetyProfile(taskID)
+		if !ok {
+			return true
+		}
+		return sp.ExploitationAllowed
+	})
+	agent.SetCapabilityStrictResolver(func(taskID int64) bool {
+		sp, ok := s.taskSafetyProfile(taskID)
+		return ok && sp.ExploitationAllowed
+	})
+	agent.SetFindingProofGateResolver(func(taskID int64) bool {
+		sp, ok := s.taskSafetyProfile(taskID)
+		return ok && sp.ExploitationAllowed
+	})
+
 	agent.SetEscalateHooks(
 		func(ctx context.Context, vulnType, targetURL string, params map[string]any) (string, error) {
 			return s.escalateDeploy(ctx, vulnType, targetURL, params)
@@ -89,6 +111,24 @@ func (s *Server) wireAgentHooks() {
 		},
 		s.queryDictEntries,
 	)
+}
+
+// taskSafetyProfile returns the task's persisted engagement safety profile
+// (tasks.safety_profile). ok is false when the task has no safety profile or the
+// row cannot be read; callers then keep their default (exploitation allowed).
+func (s *Server) taskSafetyProfile(taskID int64) (guard.SafetyPolicy, bool) {
+	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 {
+		return guard.SafetyPolicy{}, false
+	}
+	pol, err := s.m.pg.LoadTaskRuntimePolicy(taskID)
+	if err != nil || strings.TrimSpace(pol.SafetyProfileJSON) == "" {
+		return guard.SafetyPolicy{}, false
+	}
+	var sp guard.SafetyPolicy
+	if err := json.Unmarshal([]byte(pol.SafetyProfileJSON), &sp); err != nil {
+		return guard.SafetyPolicy{}, false
+	}
+	return sp, true
 }
 
 // queryDictEntries backs the agent dict_query tool: ranked, filtered browse of

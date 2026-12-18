@@ -2,7 +2,10 @@ package server
 
 import (
 	"net/http"
+	"os"
+	"strings"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/server/perm"
 )
 
@@ -28,6 +31,43 @@ func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.Handler
 	mux.HandleFunc(pattern, h)
 }
 
+// toolboxExploitPatterns are the operator toolbox routes that run exploitation
+// traffic from the panel host (webshell/C2/repeater/scan). They are refused when
+// the platform requires task sandboxes (the traffic belongs inside the task
+// sandbox) and when the operator sets ARTEX_TOOLBOX_EXPLOIT_DISABLED=1.
+var toolboxExploitPatterns = []string{
+	"POST /api/tools/webshell/",
+	"POST /api/tools/c2/",
+	"POST /api/tools/repeater/send",
+	"POST /api/tools/repeater/capture",
+	"POST /api/tools/portscan",
+	"POST /api/tools/dirscan",
+}
+
+func toolboxExploitBlocked(pattern string) bool {
+	if !strings.HasPrefix(pattern, "POST ") {
+		return false
+	}
+	matched := false
+	for _, p := range toolboxExploitPatterns {
+		if pattern == p || (strings.HasSuffix(p, "/") && strings.HasPrefix(pattern, p)) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return false
+	}
+	if agent.SandboxRequired() {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_TOOLBOX_EXPLOIT_DISABLED"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 // requirePerm runs after requireAuth and applies the permission recorded for
 // the pattern that would serve the request:
 //   - no recorded permission: 403, so a route added with a plain HandleFunc
@@ -43,6 +83,10 @@ func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.Handler
 func (s *Server) requirePerm(mux *apiMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, pattern := mux.Handler(r); pattern != "" {
+			if toolboxExploitBlocked(pattern) {
+				writeErr(w, 403, "exploitation toolbox endpoints are disabled unless the task sandbox is available (ARTEX_SANDBOX=required blocks them; ARTEX_TOOLBOX_EXPLOIT_DISABLED disables them)")
+				return
+			}
 			switch p := mux.perms[pattern]; p {
 			case perm.Public:
 			case perm.Authenticated:

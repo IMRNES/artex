@@ -50,9 +50,6 @@ func (t *ToolSet) matchPocTool() actool.CoreTool {
 			},
 		}, "assets"),
 		t.needPocs("match_poc", func(_ context.Context, in json.RawMessage) (actool.Result, error) {
-			if SandboxRequired() {
-				return actool.Errorf("run_poc_verify cannot run host nuclei in ARTEX_SANDBOX=required mode; execute nuclei inside the task sandbox via Bash"), nil
-			}
 			var a struct {
 				Assets []pgdb.PocTargetMatchInput `json:"assets"`
 			}
@@ -164,9 +161,6 @@ func (t *ToolSet) savePocTool() actool.CoreTool {
 			"template":  str("the full nuclei yaml template"),
 		}, "title", "component", "template"),
 		t.needPocs("save_poc", func(_ context.Context, in json.RawMessage) (actool.Result, error) {
-			if SandboxRequired() {
-				return actool.Errorf("run_poc_verify cannot run host nuclei in ARTEX_SANDBOX=required mode; execute nuclei inside the task sandbox via Bash"), nil
-			}
 			var a struct {
 				Title     string `json:"title"`
 				Component string `json:"component"`

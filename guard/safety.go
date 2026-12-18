@@ -35,8 +35,46 @@ var (
 	reSensitiveFile = regexp.MustCompile(`(?i)(/etc/shadow|/etc/passwd|\.ssh/id_|\baws_secret_access_key\b)`)
 )
 
+// exploitationTools is the set of agent tools that perform active exploitation or
+// an attack-chain action (payload deployment, webshell operation, PoC execution,
+// raw mutating HTTP, C2 dispatch, scanning, on-device shell/frida runs). They are
+// blocked by SafetyPolicy when exploitation_allowed=false and hidden from workers
+// whose task engagement profile disables exploitation (agent.FilterExploitationTools).
+var exploitationTools = map[string]bool{
+	"webshell_gen":      true,
+	"webshell_exec":     true,
+	"webshell_privesc":  true,
+	"webshell_plugin":   true,
+	"auto_escalate":     true,
+	"run_poc_verify":    true,
+	"save_poc":          true,
+	"repeater_send":     true,
+	"repeater_capture":  true,
+	"c2_exec":           true,
+	"port_scan":         true,
+	"dir_scan":          true,
+	"fingerprint":       true,
+	"droid_connect":     true,
+	"droid_shell":       true,
+	"droid_file_push":   true,
+	"droid_install":     true,
+	"droid_proxy":       true,
+	"droid_frida_setup": true,
+	"droid_frida":       true,
+	"droid_unpack":      true,
+}
+
+// IsExploitationTool reports whether name is an active exploitation/attack-chain
+// tool (see exploitationTools).
+func IsExploitationTool(name string) bool {
+	return exploitationTools[strings.ToLower(strings.TrimSpace(name))]
+}
+
 // Check evaluates whether toolName/cmd violates the SafetyPolicy.
 func (p SafetyPolicy) Check(toolName, cmd string, _ []byte) (bool, string) {
+	if !p.ExploitationAllowed && IsExploitationTool(toolName) {
+		return false, fmt.Sprintf("safety: exploitation_allowed=false blocks exploitation tool %s", toolName)
+	}
 	if toolName != "Bash" && toolName != "shell_open" && toolName != "shell_send" {
 		return true, ""
 	}

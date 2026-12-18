@@ -21,7 +21,15 @@ func TestDomainToolsDeclareNoTarget(t *testing.T) {
 	if targets := intercept.ExtractTargets("a_tool_the_gate_does_not_know", input); len(targets) == 0 {
 		t.Fatal("control: the input names targets, and an unknown tool is scanned")
 	}
-	networkDomainTools := map[string]bool{"dns_lookup": true, "tls_inspect": true, "waf_detect": true}
+	networkDomainTools := map[string]bool{
+		"dns_lookup": true, "tls_inspect": true, "waf_detect": true,
+		// FORANG network-facing tools (they connect to a declared target)
+		"port_scan": true, "dir_scan": true,
+		"repeater_send": true, "repeater_capture": true, "web_screenshot": true,
+		"webshell_exec": true, "webshell_privesc": true, "webshell_plugin": true,
+		"auto_escalate": true, "fingerprint": true, "run_poc_verify": true,
+		"c2_exec": true, "c2_tasks": true,
+	}
 	for _, seed := range seeds {
 		if networkDomainTools[seed.Key] {
 			continue

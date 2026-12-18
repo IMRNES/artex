@@ -17,10 +17,16 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// wsWorkDir is the directory where webshell files are written (the task droidDir when set, otherwise the system temp directory).
+// wsWorkDir is where generated webshell files are written. It follows the
+// run's workspace (droidDir = the intent's run dir, set by worker.execute) and
+// falls back to workBase, then the system temp directory when neither is wired
+// (tests / standalone).
 func (t *ToolSet) wsWorkDir() string {
 	if t.droidDir != "" {
 		return filepath.Join(t.droidDir, "webshells")
+	}
+	if t.workBase != "" {
+		return filepath.Join(t.workBase, "webshells")
 	}
 	return filepath.Join(os.TempDir(), "forang-webshells")
 }
@@ -37,7 +43,7 @@ func (t *ToolSet) webshellGen() actool.CoreTool {
 		}, "script_type", "encoder", "password"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if SandboxRequired() {
-				return actool.Errorf("webshell_exec is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run requests inside the task sandbox via Bash"), nil
+				return actool.Errorf("webshell_gen is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); generate and deliver the payload inside the task sandbox via Bash"), nil
 			}
 			var a struct {
 				ScriptType string `json:"script_type"`
@@ -276,6 +282,9 @@ func (t *ToolSet) webshellPrivesc() actool.CoreTool {
 			"timeout":     intp("Optional: per-command timeout in seconds, default 30"),
 		}, "url", "password"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("webshell_privesc is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run the checks inside the task sandbox via Bash"), nil
+			}
 			var a wsConn
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf("failed to parse parameters: " + err.Error()), nil
@@ -341,7 +350,7 @@ func (t *ToolSet) webshellPlugin() actool.CoreTool {
 		}, "url", "password", "op"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if SandboxRequired() {
-				return actool.Errorf("webshell_exec is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run requests inside the task sandbox via Bash"), nil
+				return actool.Errorf("webshell_plugin is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run requests inside the task sandbox via Bash"), nil
 			}
 			var a struct {
 				wsConn

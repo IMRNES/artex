@@ -62,9 +62,10 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		// and seedAutoGoalConstraintBindings.
 		"auto": {ts.insertAssets(), ts.addCompanyScope(), ts.listAssets(), ts.listCompanies(), ts.setGoals(), ts.setConstraints()},
 		// pentest (solo pentest agent) binds by default: list assets / insert assets /
-		// report finding / list findings / list companies.
-		// New databases are seeded from here; old databases are migrated by seedPentestDefaultBindings.
-		"pentest": {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(), ts.saveTaskCredential(), ts.listTaskCredentials()},
+		// report finding / list findings / list companies plus the exploitation toolset.
+		// New databases are seeded from here; old databases are migrated by
+		// seedPentestDefaultBindings.
+		"pentest": append([]actool.CoreTool{ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(), ts.saveTaskCredential(), ts.listTaskCredentials()}, ts.exploitationTools()...),
 	}
 }
 

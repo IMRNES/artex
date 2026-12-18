@@ -826,6 +826,11 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// worker only executes and writes back its single intent):
 		// list_facts / list_companies / list_worker_traces.
 	}
+	// FORANG offensive toolset: webshell / escalation / POC / scan / C2 / repeater /
+	// mobile dynamic testing / survey / API modelling. FilterExploitationTools drops
+	// the exploitation-class tools per task when the engagement safety profile
+	// disables exploitation.
+	tools = append(tools, t.exploitationTools()...)
 	// recall_memory: cross-task memory, same bank and scope as the planner's.
 	// Only when the reader stage is on, for the same reason as the planner.
 	if MemoryRecallAvailable() {

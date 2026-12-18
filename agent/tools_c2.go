@@ -36,6 +36,9 @@ func (t *ToolSet) c2ExecTool() actool.CoreTool {
 			"timeout":    intp("optional: seconds to wait for a result, default 30"),
 		}, "session_id", "cmd"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if SandboxRequired() {
+				return actool.Errorf("c2_exec is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); drive C2 from inside the task sandbox via Bash"), nil
+			}
 			var a struct {
 				SessionID string `json:"session_id"`
 				Cmd       string `json:"cmd"`
@@ -109,6 +112,9 @@ func (t *ToolSet) c2Tools() []actool.CoreTool {
 			"List every beacon session currently on the C2 server (goc2 teamserver): raw fields such as session_id, host, user, IP, OS and last check-in. Errors when C2 is not running or unreachable. Then use c2_exec to dispatch a command to a session.",
 			obj(map[string]any{}),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+				if SandboxRequired() {
+					return actool.Errorf("c2_beacons is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); drive C2 from inside the task sandbox via Bash"), nil
+				}
 				cli := c2client.New(c2client.FromEnv())
 				clients, err := cli.ListClients(ctx, url.Values{})
 				if err != nil {
@@ -128,6 +134,9 @@ func (t *ToolSet) c2Tools() []actool.CoreTool {
 				"task_id":    str("optional: only this task"),
 			}, "session_id"),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+				if SandboxRequired() {
+					return actool.Errorf("c2_tasks is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); drive C2 from inside the task sandbox via Bash"), nil
+				}
 				var a struct {
 					SessionID string `json:"session_id"`
 					TaskID    string `json:"task_id"`
@@ -154,6 +163,9 @@ func (t *ToolSet) c2Tools() []actool.CoreTool {
 			"List every listener on the C2 server (protocol/port/state).",
 			obj(map[string]any{}),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+				if SandboxRequired() {
+					return actool.Errorf("c2_listeners is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); drive C2 from inside the task sandbox via Bash"), nil
+				}
 				cli := c2client.New(c2client.FromEnv())
 				listeners, err := cli.ListListeners(ctx)
 				if err != nil {

@@ -106,14 +106,20 @@ func (s *Server) escalateDeployUpload(ctx context.Context, targetURL string, par
 	if len(name) > 40 {
 		name = name[:40]
 	}
-	// task_id ownership: taken from the task context (the worker's RunInfo) — reclaimed along
-	// with the task when it is deleted; manual/chat paths have no task and get NULL (real data
-	// is not reclaimed).
-	ri := agent.RunInfoFrom(ctx)
-	_, _ = s.m.PG().Exec(`INSERT INTO webshell_targets (group_name, name, url, password, encoder, script_type, note, task_id)
-		VALUES ('auto', $1, $2, $3, $4, $5, 'auto_escalate auto deploy', NULLIF($6,0))
-		ON CONFLICT DO NOTHING`,
-		name, shellURL, password, encoder, scriptType, ri.TaskID)
+	// Persisting the deployed shell into the Webshell manager is opt-in: the
+	// caller must pass save_target=true in the auto_escalate params. Without it
+	// the URL is still returned (and the action recorded by the tool) but no
+	// webshell_targets row is created.
+	if saveTarget, _ := params["save_target"].(bool); saveTarget {
+		// task_id ownership: taken from the task context (the worker's RunInfo) — reclaimed along
+		// with the task when it is deleted; manual/chat paths have no task and get NULL (real data
+		// is not reclaimed).
+		ri := agent.RunInfoFrom(ctx)
+		_, _ = s.m.PG().Exec(`INSERT INTO webshell_targets (group_name, name, url, password, encoder, script_type, note, task_id)
+			VALUES ('auto', $1, $2, $3, $4, $5, 'auto_escalate auto deploy', NULLIF($6,0))
+			ON CONFLICT DO NOTHING`,
+			name, shellURL, password, encoder, scriptType, ri.TaskID)
+	}
 
 	return shellURL, nil
 }

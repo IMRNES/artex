@@ -2064,6 +2064,12 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if poe >= 3 && (strings.TrimSpace(a.PocDescription) == "" || strings.TrimSpace(a.PocScriptCode) == "") {
 			return actool.Errorf(fmt.Sprintf("poe_level %d requires poc_description and poc_script_code", poe)), nil
 		}
+		// Code-enforced proof gate: on exploitation-allowed engagement modes every
+		// reported finding carries either bound traffic_refs or a PoC.
+		if taskFindingProofGate(t.taskID) && len(refs) == 0 &&
+			(strings.TrimSpace(a.PocDescription) == "" || strings.TrimSpace(a.PocScriptCode) == "") {
+			return actool.Errorf("report_finding rejected: this engagement mode requires proof on every finding — attach at least one verified traffic_ref (traffic_refs) or fill both poc_description and poc_script_code"), nil
+		}
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, PoELevel: poe, CVE: a.CVE, CWE: a.CWE, CVSS: a.CVSS, PocDescription: a.PocDescription, PocScriptCode: a.PocScriptCode, RemediationSteps: a.RemediationSteps, Assumptions: a.Assumptions, Confidence: a.Confidence, FixEffort: a.FixEffort, TechnicalAnalysis: a.TechnicalAnalysis, HTTPExchangeIDs: a.HTTPExchangeIDs, CodeLocations: a.CodeLocations}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a

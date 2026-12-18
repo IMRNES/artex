@@ -70,6 +70,16 @@ var noTargetTools = strSet(
 	"Compress",
 	// recorded traffic
 	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface",
+	// local-only FORANG exploit-support tools: generation / POC library / API modelling /
+	// public asset survey queries / device (adb-frida) management — none declares the
+	// network target of a task.
+	"webshell_gen", "match_poc", "save_poc",
+	"api_model_submit", "api_model_done", "api_model_read",
+	"fofa_search", "quake_search", "hunter_search",
+	"c2_beacons", "c2_listeners",
+	"droid_devices", "droid_connect", "droid_shell", "droid_list_packages", "droid_screencap",
+	"droid_uiautomator", "droid_file_pull", "droid_file_push", "droid_install", "droid_logcat",
+	"droid_proxy", "droid_frida_setup", "droid_frida_ps", "droid_frida", "droid_unpack",
 )
 
 // ExtractTargets returns the network targets a tool call declares in its
