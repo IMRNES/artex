@@ -387,6 +387,12 @@ type AutoAskResolver func(ctx context.Context, dec Decision, toolName string, in
 // instead of waiting for a human click.
 type AutoTargetResolver func(ctx context.Context, scope TargetScope, toolName string, input []byte, targets []TargetRequest, ask *Decision) (handled bool, allowed bool, reason string)
 
+// PendingCreatedHook is called after a pending approval row has been created
+// (HandleAsk) so the server layer can notify operators (push notifications,
+// chat bridges, one-click links). It must not block: the hook runs on the
+// waiting worker goroutine.
+type PendingCreatedHook func(pendingID int64, convID int64, taskID, agentName, toolName, reason string)
+
 // Interceptor loads intercept rules from the database and evaluates them on
 // tool calls. It is safe for concurrent use.
 type Interceptor struct {
@@ -400,6 +406,7 @@ type Interceptor struct {
 	completer    Completer          // nil = closed-question judge not wired
 	autoAsk      AutoAskResolver    // nil = standard human-in-the-loop ask wait
 	autoTarget   AutoTargetResolver // nil = standard human-in-the-loop target wait
+	onPending    PendingCreatedHook // nil = no push notification on new pending approvals
 	// upstreamProxy reports whether target traffic leaves through an upstream
 	// egress proxy (nil = no). Injected by the server layer.
 	upstreamProxy func() bool
@@ -465,6 +472,14 @@ func (i *Interceptor) SetAutoAskResolver(fn AutoAskResolver) {
 func (i *Interceptor) SetAutoTargetResolver(fn AutoTargetResolver) {
 	i.mu.Lock()
 	i.autoTarget = fn
+	i.mu.Unlock()
+}
+
+// SetPendingCreatedHook installs a callback invoked after HandleAsk creates a
+// pending approval row. Passing nil disables it.
+func (i *Interceptor) SetPendingCreatedHook(fn PendingCreatedHook) {
+	i.mu.Lock()
+	i.onPending = fn
 	i.mu.Unlock()
 }
 
@@ -1295,6 +1310,12 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	}
 
 	i.bindResult(ctx, pendingID, audit)
+	i.mu.RLock()
+	onPending := i.onPending
+	i.mu.RUnlock()
+	if onPending != nil {
+		go onPending(pendingID, convID, taskID, agentName, toolName, dec.Message)
+	}
 	ch := i.pending.add(pendingID)
 	defer i.pending.remove(pendingID, ch)
 	// Polling clients can decide after INSERT commits but before the channel is

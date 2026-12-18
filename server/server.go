@@ -401,6 +401,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		go s.chatBridges.Run(s.ctx)
 		if m.interceptor != nil {
 			go s.runChatBridgeApprovals(s.ctx) // approval requests pushed with Allow/Block buttons
+			m.interceptor.SetPendingCreatedHook(func(pendingID, _ int64, taskID, agentName, toolName, reason string) {
+				s.enqueueApprovalEvent(pendingID, taskID, agentName, toolName, reason)
+			})
 		}
 		logSink.SetDB(ctx, m.pg) // restore last 100 log rows and enable async persistence
 	}
@@ -1539,6 +1542,10 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 	})
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
+	// One-click approval links pushed to chat apps (approval_notify.go) are
+	// opened directly from a phone without an ARTEX session: their HMAC token
+	// is the credential, single-use and expiring in minutes (approval_quick.go).
+	root.HandleFunc("GET /approval-quick", s.serveApprovalQuick)
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Document-only headers; the shared ones come from securityHeaders.

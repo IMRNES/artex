@@ -509,10 +509,12 @@ func (n *Notifier) itemFor(ctx context.Context, snap notify.Snapshot, baseURL st
 		Assets:     assets,
 		FromStatus: snap.FromStatus,
 		ToStatus:   snap.ToStatus,
+		Kind:       snap.Kind,
 	}
-	if baseURL != "" {
+	if baseURL != "" && snap.FindingID > 0 && snap.Kind != notify.EventApprovalPending {
 		// The detail page route is in web/src/app/(main)/function/findings/detail/page.tsx;
-		// it reads the finding id from the `id` query parameter.
+		// it reads the finding id from the `id` query parameter. Approval events
+		// have no finding row: their quick links live in Summary (approval_notify.go).
 		item.DetailURL = fmt.Sprintf("%s/function/findings/detail?id=%d", baseURL, snap.FindingID)
 	}
 	return item, nil

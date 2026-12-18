@@ -26,16 +26,9 @@ func (s *Server) enqueueApprovalEvent(pendingID int64, taskID, agentName, toolNa
 	if n, err := strconv.ParseInt(taskID, 10, 64); err == nil {
 		tid = n
 	}
-	summary := fmt.Sprintf("Task %s / %s call to %s blocked: %.200s", taskID, agentName, toolName, reason)
-	// Quick links: append login-free approve/deny links to the end of Summary (10-minute one-shot token).
-	// When baseURL is not configured, fall back to plain text (open the platform approval page instead).
 	exp := time.Now().Add(approvalQuickTTL).Unix()
 	tok := s.approvalQuickToken(pendingID, exp)
-	if base := s.notifyPublicBaseURL(); base != "" {
-		q := fmt.Sprintf("?pid=%d&exp=%d&t=%s", pendingID, exp, tok)
-		summary += fmt.Sprintf("\n[✅ Approve](%s/approval-quick%sd=allow) · [❌ Deny](%s/approval-quick%sd=deny)",
-			base, q, base, q)
-	}
+	summary := approvalEventSummary(pendingID, taskID, agentName, toolName, reason, s.notifyPublicBaseURL(), exp, tok)
 	_, err := s.m.pg.AddNotificationEvent(ctx, notify.EventApprovalPending, 0, notify.Snapshot{
 		Kind:      notify.EventApprovalPending,
 		TaskID:    tid,
@@ -46,4 +39,18 @@ func (s *Server) enqueueApprovalEvent(pendingID int64, taskID, agentName, toolNa
 	if err != nil {
 		log.Printf("[notify] failed to enqueue approval event pending=%d: %v", pendingID, err)
 	}
+}
+
+// approvalEventSummary builds the approval event summary. When baseURL is
+// configured it appends login-free one-click approve/deny links carrying a
+// 10-minute single-use token; without baseURL it falls back to plain text
+// (open the platform approvals page instead).
+func approvalEventSummary(pendingID int64, taskID, agentName, toolName, reason, base string, exp int64, tok string) string {
+	summary := fmt.Sprintf("Task %s / %s call to %s blocked: %.200s", taskID, agentName, toolName, reason)
+	if base = trimTrailingSlash(base); base != "" {
+		q := fmt.Sprintf("?pid=%d&exp=%d&t=%s&", pendingID, exp, tok)
+		summary += fmt.Sprintf("\n[✅ Approve](%s/approval-quick%sd=allow) · [❌ Deny](%s/approval-quick%sd=deny)",
+			base, q, base, q)
+	}
+	return summary
 }

@@ -25,6 +25,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"strconv"
 	"sync"
@@ -73,6 +74,10 @@ func (s *Server) approvalQuickVerify(pendingID int64, expiresUnix int64, token s
 // serveApprovalQuick GET /approval-quick?pid=..&exp=..&d=allow|deny&t=..
 // Returns a minimal HTML result page (opened directly in a mobile browser).
 func (s *Server) serveApprovalQuick(w http.ResponseWriter, r *http.Request) {
+	if s.m == nil || s.m.interceptor == nil {
+		s.approvalQuickPage(w, 503, "Unavailable", "Approvals are not available on this server")
+		return
+	}
 	q := r.URL.Query()
 	pid, err1 := strconv.ParseInt(q.Get("pid"), 10, 64)
 	exp, err2 := strconv.ParseInt(q.Get("exp"), 10, 64)
@@ -99,7 +104,6 @@ func (s *Server) serveApprovalQuick(w http.ResponseWriter, r *http.Request) {
 	if decision == "deny" {
 		label = "Denied"
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	s.approvalQuickPage(w, 200, label, fmt.Sprintf("Approval #%d processed; the task will continue.", pid))
 }
 
@@ -110,8 +114,13 @@ func (s *Server) approvalQuickPage(w http.ResponseWriter, code int, title, detai
 	if !ok {
 		bg, fg = "#431216", "#ff7a90"
 	}
+	// A one-shot approval link must never be replayed or cached by a proxy or browser.
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(code)
+	esc := html.EscapeString
 	fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Approval - %s</title></head>
@@ -120,7 +129,7 @@ func (s *Server) approvalQuickPage(w http.ResponseWriter, code int, title, detai
 <div style="font-size:56px;margin-bottom:12px">%s</div>
 <div style="font-size:24px;font-weight:700">%s</div>
 <div style="opacity:.75;margin-top:8px;font-size:14px">%s</div>
-</div></body></html>`, title, bg, fg, map[bool]string{true: "✅", false: "⚠️"}[ok], title, detail)
+</div></body></html>`, esc(title), bg, fg, map[bool]string{true: "✅", false: "⚠️"}[ok], esc(title), esc(detail))
 }
 
 // notifyPublicBaseURL reads the push callback base URL (settings notify_public_base_url).
