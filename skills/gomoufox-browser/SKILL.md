@@ -17,7 +17,7 @@ defenses. Reserve `curl`/`WebFetch`/Bash HTTP tools for stateless API replay,
 parameter fuzzing, or endpoints with no browser/JS/WAF security layer after the
 surface is mapped.
 
-Tools are named `mcp__browser__*` and are **already unlocked and ready to use directly** on the always-active shared browser session (`session_id` is auto-filled if omitted).
+Tools are named `mcp__browser__*` and are **already unlocked and ready to use directly** (`session_id` is auto-filled with an isolated per-run session if omitted, so multiple tasks and workers can browse concurrently without interfering with each other).
 
 ## Order of operations
 

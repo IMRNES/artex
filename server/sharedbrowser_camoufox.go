@@ -422,7 +422,7 @@ func (b *sharedBrowser) ObserveCamoufoxTool(_ context.Context, holder, fullToolN
 	cb := b.camoufox
 	sid := strings.TrimSpace(args.SessionID)
 	if sid == "" {
-		sid = b.viewed
+		sid = b.CamoufoxSessionIDForHolder(holder)
 	}
 	now := b.now()
 	// Touch the tab this call used so the idle reaper keeps it alive while it
@@ -660,6 +660,33 @@ func clamp01(v float64) float64 {
 	return v
 }
 
+func camoufoxSessionIDForHolder(holder string) string {
+	holder = strings.TrimSpace(strings.ToLower(holder))
+	if holder == "" {
+		return ""
+	}
+	var b strings.Builder
+	prevDash := false
+	for i := 0; i < len(holder) && b.Len() < 48; i++ {
+		c := holder[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+			prevDash = false
+		} else if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	return strings.Trim(b.String(), "-_")
+}
+
+func (b *sharedBrowser) CamoufoxSessionIDForHolder(holder string) string {
+	if sid := camoufoxSessionIDForHolder(holder); sid != "" {
+		return sid
+	}
+	return b.DefaultCamoufoxSessionID()
+}
+
 func (b *sharedBrowser) DefaultCamoufoxSessionID() string {
 	if b == nil {
 		return defaultCamoufoxSessionID
@@ -683,6 +710,10 @@ func (b *sharedBrowser) HasCamoufoxSession(sessionID string) bool {
 }
 
 func (b *sharedBrowser) EnsureCamoufoxSession(ctx context.Context, sessionID string) error {
+	return b.EnsureCamoufoxSessionForHolder(ctx, sessionID, "")
+}
+
+func (b *sharedBrowser) EnsureCamoufoxSessionForHolder(ctx context.Context, sessionID, holder string) error {
 	if b == nil {
 		return errors.New("shared browser is nil")
 	}
@@ -718,9 +749,11 @@ func (b *sharedBrowser) EnsureCamoufoxSession(ctx context.Context, sessionID str
 	if b.pages == nil {
 		b.pages = map[string]*sbPage{}
 	}
-	if _, ok := b.pages[sid]; !ok {
+	if p, ok := b.pages[sid]; !ok {
 		now := b.now()
-		b.pages[sid] = &sbPage{ID: sid, URL: "about:blank", Title: sid, created: now, changed: now, lastUsed: now}
+		b.pages[sid] = &sbPage{ID: sid, URL: "about:blank", Title: sid, created: now, changed: now, lastUsed: now, owner: holder}
+	} else if p.owner == "" && holder != "" {
+		p.owner = holder
 	}
 	if !b.pinned || b.viewed == "" {
 		b.viewed = sid

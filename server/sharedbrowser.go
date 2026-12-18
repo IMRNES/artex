@@ -168,6 +168,8 @@ type sharedBrowser struct {
 	operator      bool
 	operatorSince time.Time
 	lease         sbLease
+	sessionLeases map[string]sbLease   // Camoufox session_id → active lease
+	holderHolds   map[string]time.Time // holder → ask_operator hold deadline
 	acks          map[string]time.Time // holder → time of its last ask_operator call
 	captcha       map[string]sbCaptcha // target id → detected human check
 	idleLoopOnce  sync.Once            // starts idleTabLoop once per browser
@@ -175,13 +177,15 @@ type sharedBrowser struct {
 
 func newSharedBrowser(parent context.Context, cfg sharedBrowserConfig) *sharedBrowser {
 	return &sharedBrowser{
-		parent:   parent,
-		cfg:      cfg,
-		pages:    map[string]*sbPage{},
-		sessions: map[string]string{},
-		subs:     map[chan []byte]struct{}{},
-		acks:     map[string]time.Time{},
-		captcha:  map[string]sbCaptcha{},
+		parent:        parent,
+		cfg:           cfg,
+		pages:         map[string]*sbPage{},
+		sessions:      map[string]string{},
+		subs:          map[chan []byte]struct{}{},
+		sessionLeases: map[string]sbLease{},
+		holderHolds:   map[string]time.Time{},
+		acks:          map[string]time.Time{},
+		captcha:       map[string]sbCaptcha{},
 	}
 }
 
@@ -972,7 +976,29 @@ func (b *sharedBrowser) Status() SharedBrowserStatus {
 		st.Tabs = append(st.Tabs, *p)
 	}
 	sort.Slice(st.Tabs, func(i, j int) bool { return st.Tabs[i].created.Before(st.Tabs[j].created) })
-	if b.lease.activeLocked(now) {
+	if camoufoxOn && b.conn == nil {
+		var primary string
+		activeHolders := map[string]bool{}
+		for sid, l := range b.sessionLeases {
+			if !l.activeLocked(now) {
+				delete(b.sessionLeases, sid)
+				continue
+			}
+			activeHolders[l.holder] = true
+			if sid == b.viewed && l.label != "" {
+				primary = l.label
+			} else if primary == "" && l.label != "" {
+				primary = l.label
+			}
+		}
+		if primary != "" {
+			if len(activeHolders) > 1 {
+				st.Agent = fmt.Sprintf("%s (+%d)", primary, len(activeHolders)-1)
+			} else {
+				st.Agent = primary
+			}
+		}
+	} else if b.lease.activeLocked(now) {
 		st.Agent = b.lease.label
 	}
 	if c, ok := b.captcha[b.viewed]; ok {
@@ -1240,13 +1266,55 @@ func normalizeBrowserURL(in string) string {
 // AgentGate decides whether an agent run (holder) may call a browser tool now.
 // It returns "" to allow, or the refusal text the model sees.
 func (b *sharedBrowser) AgentGate(ctx context.Context, holder, label, tool string) string {
+	return b.AgentGateSession(ctx, holder, label, tool, "")
+}
+
+// AgentGateSession decides whether an agent run (holder) may call a browser
+// tool on sessionID now. For Chromium (CDP), all runs share one global lease;
+// for Camoufox, each session_id has its own independent lease and operator
+// take-over only blocks the viewed tab.
+func (b *sharedBrowser) AgentGateSession(ctx context.Context, holder, label, tool, sessionID string) string {
 	b.mu.Lock()
-	running := b.conn != nil || (b.camoufox != nil && b.camoufox.Active())
+	camoufoxOnly := b.conn == nil && b.camoufox != nil && b.camoufox.Active()
+	running := b.conn != nil || camoufoxOnly
 	if !running {
 		b.mu.Unlock()
 		return ""
 	}
 	now := b.now()
+	if camoufoxOnly {
+		if b.operatorActiveLocked(now) && (sessionID == "" || b.viewed == "" || sessionID == b.viewed) {
+			b.mu.Unlock()
+			return "The human operator has taken over the shared browser and is using it now (for example to solve a CAPTCHA or sign in). " +
+				"Do not retry browser tools in a loop: continue with work that does not need the browser, or call ask_operator to ask them to hand the browser back when they are done."
+		}
+		for sid, l := range b.sessionLeases {
+			if !l.activeLocked(now) {
+				delete(b.sessionLeases, sid)
+			}
+		}
+		if sessionID != "" {
+			if b.sessionLeases == nil {
+				b.sessionLeases = map[string]sbLease{}
+			}
+			cur := b.sessionLeases[sessionID]
+			if cur.holder != holder && cur.activeLocked(now) {
+				other := cur.label
+				b.mu.Unlock()
+				return fmt.Sprintf("The shared browser session %q is in use by another agent run (%s). Continue with work that does not need the browser and try again in a minute or two; do not loop on this call.", sessionID, other)
+			}
+			hold := cur.hold
+			if cur.holder != holder {
+				hold = time.Time{}
+			}
+			b.sessionLeases[sessionID] = sbLease{holder: holder, label: label, last: now, hold: hold}
+			if p, ok := b.pages[sessionID]; ok && p != nil {
+				p.lastUsed = now
+			}
+		}
+		b.mu.Unlock()
+		return ""
+	}
 	if b.operatorActiveLocked(now) {
 		b.mu.Unlock()
 		return "The human operator has taken over the shared browser and is using it now (for example to solve a CAPTCHA or sign in). " +
@@ -1285,9 +1353,16 @@ func (b *sharedBrowser) AgentGate(ctx context.Context, holder, label, tool strin
 // AgentDone releases the lease of a finished agent run.
 func (b *sharedBrowser) AgentDone(holder string) {
 	b.mu.Lock()
-	changed := b.lease.holder == holder && !b.now().Before(b.lease.hold)
+	now := b.now()
+	changed := b.lease.holder == holder && !now.Before(b.lease.hold)
 	if changed {
 		b.lease = sbLease{}
+	}
+	for sid, l := range b.sessionLeases {
+		if l.holder == holder && !now.Before(l.hold) {
+			delete(b.sessionLeases, sid)
+			changed = true
+		}
 	}
 	// acks survive the run: ask_operator pauses the intent, which ends this run,
 	// and the resumed run (same holder) must still see that the operator was asked.
@@ -1306,15 +1381,23 @@ func (b *sharedBrowser) CloseTabsForHolder(holder string) []string {
 	}
 	b.mu.Lock()
 	now := b.now()
-	if b.operatorActiveLocked(now) || (b.lease.holder == holder && now.Before(b.lease.hold)) {
-		// The operator is working in the browser, or this run asked the
-		// operator and is paused on a page: keep the tabs.
+	if now.Before(b.holderHolds[holder]) || (b.lease.holder == holder && now.Before(b.lease.hold)) {
+		// This run asked the operator and is paused on a page: keep its tabs.
 		b.mu.Unlock()
 		return nil
 	}
+	camoufoxOnly := b.conn == nil && b.camoufox != nil && b.camoufox.Active()
+	if !camoufoxOnly && b.operatorActiveLocked(now) {
+		b.mu.Unlock()
+		return nil
+	}
+	watchingOrControlling := len(b.subs) > 0 || b.operatorActiveLocked(now)
 	var victims []string
 	for id, p := range b.pages {
-		if isDefaultCamoufoxSessionID(id) || id == b.viewed {
+		if isDefaultCamoufoxSessionID(id) {
+			continue
+		}
+		if id == b.viewed && (!camoufoxOnly || watchingOrControlling) {
 			continue
 		}
 		if p.owner == holder {
@@ -1329,6 +1412,7 @@ func (b *sharedBrowser) CloseTabsForHolder(holder string) []string {
 // CAPTCHA block for that run.
 func (b *sharedBrowser) NoteAsk(holder string) {
 	now := b.now()
+	holdUntil := now.Add(b.operatorLockTimeout())
 	b.mu.Lock()
 	for h, t := range b.acks {
 		if now.Sub(t) > 6*time.Hour {
@@ -1336,9 +1420,24 @@ func (b *sharedBrowser) NoteAsk(holder string) {
 		}
 	}
 	b.acks[holder] = now
+	if b.holderHolds == nil {
+		b.holderHolds = map[string]time.Time{}
+	}
+	for h, until := range b.holderHolds {
+		if !now.Before(until) {
+			delete(b.holderHolds, h)
+		}
+	}
+	b.holderHolds[holder] = holdUntil
+	for sid, l := range b.sessionLeases {
+		if l.holder == holder {
+			l.hold = holdUntil
+			b.sessionLeases[sid] = l
+		}
+	}
 	if (b.conn != nil || (b.camoufox != nil && b.camoufox.Active())) && (b.lease.holder == holder || !b.lease.activeLocked(now)) {
 		b.lease.holder = holder
-		b.lease.hold = now.Add(b.operatorLockTimeout())
+		b.lease.hold = holdUntil
 	}
 	b.mu.Unlock()
 }
@@ -1347,7 +1446,18 @@ func (b *sharedBrowser) NoteAsk(holder string) {
 func (b *sharedBrowser) UsedRecentlyBy(holder string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.conn != nil && b.lease.holder == holder && b.lease.activeLocked(b.now())
+	now := b.now()
+	if b.conn != nil && b.lease.holder == holder && b.lease.activeLocked(now) {
+		return true
+	}
+	if b.camoufox != nil && b.camoufox.Active() {
+		for _, l := range b.sessionLeases {
+			if l.holder == holder && l.activeLocked(now) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // browserToolIsReadOnly lists the Playwright MCP tools that only observe. Anything

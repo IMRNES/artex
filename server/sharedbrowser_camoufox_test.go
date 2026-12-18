@@ -119,7 +119,9 @@ func TestSharedBrowserCamoufoxBridge(t *testing.T) {
 		t.Fatalf("expected currentURL https://example.com, got %q", currentURL)
 	}
 
-	// Operator take-over blocks agent browser tool, hand-back allows it.
+	// Operator take-over on viewed ("shared-browser") blocks calls targeting
+	// "shared-browser", while a concurrent run on its own session ("t2-i2") is
+	// not blocked.
 	inner := actool.Build(actool.Spec{
 		Name:   "mcp__browser__browser_click",
 		Schema: map[string]any{"type": "object"},
@@ -128,16 +130,20 @@ func TestSharedBrowserCamoufoxBridge(t *testing.T) {
 		},
 	})
 	wrapped := &sharedBrowserTool{CoreTool: inner, b: b, holder: "t1/i1", label: "task 1", camoufox: true}
+	wrapped2 := &sharedBrowserTool{CoreTool: inner, b: b, holder: "t2/i2", label: "task 2", camoufox: true}
 	b.SetOperator(true)
-	if res, err := wrapped.Call(ctx, json.RawMessage(`{}`), nil); err != nil || !res.IsError {
-		t.Fatalf("expected agent call blocked while operator holds control, got res=%+v err=%v", res, err)
+	if res, err := wrapped.Call(ctx, json.RawMessage(`{"session_id":"shared-browser"}`), nil); err != nil || !res.IsError {
+		t.Fatalf("expected agent call on viewed tab blocked while operator holds control, got res=%+v err=%v", res, err)
+	}
+	if res, err := wrapped2.Call(ctx, json.RawMessage(`{}`), nil); err != nil || res.IsError {
+		t.Fatalf("expected concurrent run on its own session to proceed, got res=%+v err=%v", res, err)
 	}
 	b.SetOperator(false)
 	if res, err := wrapped.Call(ctx, json.RawMessage(`{}`), nil); err != nil || res.IsError {
 		t.Fatalf("expected agent call allowed after hand-back, got res=%+v err=%v", res, err)
 	}
 
-	// Zero-setup Turn-1 navigation without session_id: auto-injects session_id and auto-recovers.
+	// Zero-setup Turn-1 navigation without session_id: auto-injects per-run session_id and auto-recovers.
 	var navInput json.RawMessage
 	navAttempts := 0
 	navInner := actool.Build(actool.Spec{
@@ -157,8 +163,8 @@ func TestSharedBrowserCamoufoxBridge(t *testing.T) {
 	if err != nil || res.IsError || navAttempts != 2 {
 		t.Fatalf("expected auto-recovery on Turn-1 navigate, got attempts=%d res=%+v err=%v", navAttempts, res, err)
 	}
-	if !strings.Contains(string(navInput), `"session_id":"shared-browser"`) || !strings.Contains(string(navInput), `"require_existing":false`) {
-		t.Fatalf("expected auto-injected session_id and require_existing=false, got %s", navInput)
+	if !strings.Contains(string(navInput), `"session_id":"t1-i1"`) || !strings.Contains(string(navInput), `"require_existing":false`) {
+		t.Fatalf("expected auto-injected session_id t1-i1 and require_existing=false, got %s", navInput)
 	}
 }
 
@@ -562,11 +568,194 @@ func TestSharedBrowserToolSkipsSessionCreateWhenGateBlocks(t *testing.T) {
 	wrapped := &sharedBrowserTool{CoreTool: inner, b: b, holder: "t1/i1", label: "task 1", camoufox: true}
 
 	b.SetOperator(true)
-	res, err := wrapped.Call(ctx, json.RawMessage(`{"session_id":"new-tab","url":"https://example.com"}`), nil)
+	res, err := wrapped.Call(ctx, json.RawMessage(`{"session_id":"shared-browser","url":"https://example.com"}`), nil)
 	if err != nil || !res.IsError {
 		t.Fatalf("expected operator block, got res=%+v err=%v", res, err)
 	}
 	if sessionCreateCalls != before {
 		t.Fatalf("session_create should not be called when operator holds control (got %d calls)", sessionCreateCalls-before)
+	}
+}
+
+func TestCamoufoxConcurrentRunsUseIsolatedSessionsWithoutContention(t *testing.T) {
+	t.Setenv("ARTEX_MCP_ALLOW_LOCAL", "1")
+	var destroyed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string         `json:"jsonrpc"`
+			ID      int            `json:"id"`
+			Method  string         `json:"method"`
+			Params  map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			resp["result"] = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			resp["result"] = map[string]any{
+				"tools": []map[string]any{
+					{"name": "session_list", "description": "list", "inputSchema": map[string]any{"type": "object"}},
+					{"name": "session_create", "description": "create", "inputSchema": map[string]any{"type": "object"}},
+					{"name": "session_destroy", "description": "destroy", "inputSchema": map[string]any{"type": "object"}},
+					{"name": "browser_navigate", "description": "nav", "inputSchema": map[string]any{"type": "object"}},
+				},
+			}
+		case "tools/call":
+			name, _ := req.Params["name"].(string)
+			args, _ := req.Params["arguments"].(map[string]any)
+			if name == "session_destroy" {
+				if sid, _ := args["session_id"].(string); sid != "" {
+					destroyed = append(destroyed, sid)
+				}
+			}
+			resp["result"] = map[string]any{"content": []map[string]any{{"type": "text", "text": "[]"}}}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := newSharedBrowser(ctx, sharedBrowserConfig{})
+	defer b.Stop()
+	row := &db.MCPServer{Name: "browser", Transport: "http", URL: srv.URL, Enabled: true}
+	if err := b.EnsureCamoufox(ctx, row); err != nil {
+		t.Fatalf("EnsureCamoufox failed: %v", err)
+	}
+
+	var sids []string
+	inner := actool.Build(actool.Spec{
+		Name:   "mcp__browser__browser_navigate",
+		Schema: map[string]any{"type": "object"},
+		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var args struct {
+				SessionID string `json:"session_id"`
+			}
+			_ = json.Unmarshal(in, &args)
+			sids = append(sids, args.SessionID)
+			return actool.Text("ok"), nil
+		},
+	})
+	w1 := &sharedBrowserTool{CoreTool: inner, b: b, holder: "t37/i1", label: "task 37 · intent 1", camoufox: true}
+	w2 := &sharedBrowserTool{CoreTool: inner, b: b, holder: "t63/i2", label: "task 63 · intent 2", camoufox: true}
+
+	if res, err := w1.Call(ctx, json.RawMessage(`{"url":"https://a.example"}`), nil); err != nil || res.IsError {
+		t.Fatalf("run1 navigate failed: res=%+v err=%v", res, err)
+	}
+	if res, err := w2.Call(ctx, json.RawMessage(`{"url":"https://b.example"}`), nil); err != nil || res.IsError {
+		t.Fatalf("run2 navigate failed (should not contend): res=%+v err=%v", res, err)
+	}
+	if len(sids) != 2 || sids[0] != "t37-i1" || sids[1] != "t63-i2" {
+		t.Fatalf("session_ids = %v, want [t37-i1 t63-i2]", sids)
+	}
+	if !b.UsedRecentlyBy("t37/i1") || !b.UsedRecentlyBy("t63/i2") {
+		t.Fatal("expected UsedRecentlyBy true for both concurrent runs")
+	}
+
+	if got := b.CloseTabsForHolder("t37/i1"); len(got) != 1 || got[0] != "t37-i1" {
+		t.Fatalf("CloseTabsForHolder(t37/i1) = %v, want [t37-i1]", got)
+	}
+	if len(destroyed) != 1 || destroyed[0] != "t37-i1" {
+		t.Fatalf("destroyed = %v, want [t37-i1]", destroyed)
+	}
+	if !b.HasCamoufoxSession("t63-i2") || !b.HasCamoufoxSession("shared-browser") {
+		t.Fatal("expected t63-i2 and shared-browser to remain open")
+	}
+}
+
+func TestCamoufoxSameSessionContentionStillSerializes(t *testing.T) {
+	t.Setenv("ARTEX_MCP_ALLOW_LOCAL", "1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string `json:"jsonrpc"`
+			ID      int    `json:"id"`
+			Method  string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			resp["result"] = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			resp["result"] = map[string]any{"tools": []map[string]any{{"name": "session_list", "description": "list", "inputSchema": map[string]any{"type": "object"}}}}
+		case "tools/call":
+			resp["result"] = map[string]any{"content": []map[string]any{{"type": "text", "text": "[]"}}}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := newSharedBrowser(ctx, sharedBrowserConfig{})
+	defer b.Stop()
+	if err := b.EnsureCamoufox(ctx, &db.MCPServer{Name: "browser", Transport: "http", URL: srv.URL, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	if r := b.AgentGateSession(ctx, "t1/i1", "task 1", "browser_navigate", "shared-browser"); r != "" {
+		t.Fatalf("first run should acquire shared-browser: %s", r)
+	}
+	if r := b.AgentGateSession(ctx, "t2/i2", "task 2", "browser_navigate", "shared-browser"); !strings.Contains(r, "in use by another agent run") {
+		t.Fatalf("second run on same session_id must be refused, got %q", r)
+	}
+}
+
+func TestCamoufoxMultipleAskOperatorHolds(t *testing.T) {
+	t.Setenv("ARTEX_MCP_ALLOW_LOCAL", "1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string `json:"jsonrpc"`
+			ID      int    `json:"id"`
+			Method  string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			resp["result"] = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			resp["result"] = map[string]any{"tools": []map[string]any{
+				{"name": "session_list", "description": "list", "inputSchema": map[string]any{"type": "object"}},
+				{"name": "session_destroy", "description": "destroy", "inputSchema": map[string]any{"type": "object"}},
+			}}
+		case "tools/call":
+			resp["result"] = map[string]any{"content": []map[string]any{{"type": "text", "text": "[]"}}}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := newSharedBrowser(ctx, sharedBrowserConfig{})
+	defer b.Stop()
+	if err := b.EnsureCamoufox(ctx, &db.MCPServer{Name: "browser", Transport: "http", URL: srv.URL, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	b.ObserveCamoufoxTool(ctx, "t1/i1", "mcp__browser__browser_navigate", json.RawMessage(`{"session_id":"t1-i1","url":"https://a.example"}`), actool.Result{})
+	b.ObserveCamoufoxTool(ctx, "t2/i2", "mcp__browser__browser_navigate", json.RawMessage(`{"session_id":"t2-i2","url":"https://b.example"}`), actool.Result{})
+	b.NoteAsk("t1/i1")
+	b.NoteAsk("t2/i2")
+
+	if got := b.CloseTabsForHolder("t1/i1"); len(got) != 0 {
+		t.Fatalf("expected t1/i1 tab kept on ask_operator hold, closed %v", got)
+	}
+	if got := b.CloseTabsForHolder("t2/i2"); len(got) != 0 {
+		t.Fatalf("expected t2/i2 tab kept on ask_operator hold, closed %v", got)
 	}
 }

@@ -19,7 +19,7 @@ import (
 // while the shared browser is on, so the model knows the operator can see and
 // take over the page, and what to do at a CAPTCHA.
 const sharedBrowserToolNote = "\nThis browser is shared with the human operator, who watches it live and can take over. " +
-	"The shared browser session is already active and ready — call browser_navigate directly with a URL (session_id is auto-filled if omitted; no need to call session_create or browser_capabilities first). " +
+	"Your run automatically gets its own isolated browser session (session_id is auto-filled if omitted; no need to call session_create or browser_capabilities first), so multiple runs can browse concurrently. " +
 	"At a CAPTCHA, a \"verify you are human\" page, an email/SMS code or a 2FA prompt: do not try to solve or bypass it; " +
 	"call ask_operator (attach a screenshot) and the operator completes it in this same browser, then continue after their reply."
 
@@ -192,25 +192,26 @@ type sharedBrowserTool struct {
 
 func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if t.camoufox && t.b != nil {
-		preparedIn, sid, needsSession := prepareCamoufoxCallInput(t.b.DefaultCamoufoxSessionID(), t.Name(), in)
+		defaultSID := t.b.CamoufoxSessionIDForHolder(t.holder)
+		preparedIn, sid, needsSession := prepareCamoufoxCallInput(defaultSID, t.Name(), in)
 		in = preparedIn
 		if agent.SandboxRequired() {
 			if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
 				return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
 			}
 		}
-		if refusal := t.b.AgentGate(ctx, t.holder, t.label, t.Name()); refusal != "" {
+		if refusal := t.b.AgentGateSession(ctx, t.holder, t.label, t.Name(), sid); refusal != "" {
 			return actool.Errorf(refusal), nil
 		}
 		if needsSession && sid != "" && !t.b.HasCamoufoxSession(sid) {
 			sctx, scancel := context.WithTimeout(ctx, 20*time.Second)
-			_ = t.b.EnsureCamoufoxSession(sctx, sid)
+			_ = t.b.EnsureCamoufoxSessionForHolder(sctx, sid, t.holder)
 			scancel()
 		}
 		res, err := t.CoreTool.Call(ctx, in, tc)
 		if err == nil && needsSession && sid != "" && isCamoufoxSessionMissingError(res) {
 			sctx, scancel := context.WithTimeout(ctx, 20*time.Second)
-			serr := t.b.EnsureCamoufoxSession(sctx, sid)
+			serr := t.b.EnsureCamoufoxSessionForHolder(sctx, sid, t.holder)
 			scancel()
 			if serr == nil {
 				res, err = t.CoreTool.Call(ctx, in, tc)
