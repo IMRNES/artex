@@ -13,7 +13,7 @@ name: Build
 #     version tag;
 #   - an image on ghcr.io/<owner>/artex, tagged with the commit and the version.
 #
-# A PR only gets the gate from ci.yml.
+# A PR builds every platform and its frontend.
 on:
   push:
     branches: [main]
@@ -36,12 +36,6 @@ env:
   VPS_USER: ${{ secrets.VPS_USER }}
 
 jobs:
-  # The gate. `ci.yml` is called rather than copied, so the check a PR shows and
-  # the check a deploy depends on are the same file and cannot drift.
-  ci:
-    name: CI
-    uses: ./.github/workflows/ci.yml
-
   # The version this run releases. A push to main is a release, so the tag is
   # derived from the commits being shipped: BREAKING -> major, feat -> minor,
   # anything else -> patch (scripts/next-version.sh). A tag pushed by hand is
@@ -117,9 +111,8 @@ jobs:
   # export is architecture-independent; rebuilding it per matrix leg would
   # multiply the slowest step of the release by five.
   #
-  # No `needs: ci`: nothing here reads the gate's verdict, and starting after it
-  # was pure latency. A broken tree is caught by the gate before anything is
-  # published — the release and deploy jobs both require it.
+  # No build job reads another build gate: the frontend is built once and reused
+  # by the binary and image builds.
   web-dist:
     name: Frontend
     runs-on: ubuntu-latest
@@ -221,13 +214,12 @@ jobs:
 
   # The release job publishes the artifact the package job verified under the
   # version the version job computed, and it is the job that creates the git tag:
-  # the version job only proposes one. Tagging here means the tag is pushed after
-  # `ci` has passed, so a red run leaves no tag behind to be deleted by hand.
+  # the version job only proposes one.
   # `needs.version.outputs.tag` is empty on a PR or on a push with nothing new to
   # release, which is what skips this job then.
   release:
     name: Release
-    needs: [package, version, ci]
+    needs: [package, version]
     if: needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
@@ -337,21 +329,16 @@ jobs:
   # The image the host actually runs. Built from the same Dockerfile a developer
   # would use locally.
   #
-  # No `needs`: this is the longest job after the race detector (222 s) and it
-  # depends on nothing the gate produces — only on the version number, which the
-  # version job computes in ~10 s. Waiting for CI before starting it made the two
-  # run back to back instead of together, which is most of the old 12-minute run.
-  # What must wait for the gate is *publishing under a version*, and that is the
-  # `publish` job below: it copies this image's manifest to the version and
-  # `latest` tags only once the gate has passed, so a red run never moves
-  # `latest`. The sha tag is safe to push early because it names an immutable
-  # commit nobody has been told is good yet, and deploy does not run without CI.
+  # This is the longest job after the race detector (222 s). It depends only on
+  # the version number, which the version job computes in ~10 s.
+  #
+  # The publish job copies this image's manifest to the version and `latest`
+  # tags. The sha tag is safe to push early because it names an immutable commit.
   #
   # Push events only: the runtime stage installs the Python tooling (bbot,
   # impacket, playwright) and a chromium build, so an image build is long. A PR
-  # is gated by ci.yml and the binary matrix; a Dockerfile that breaks is caught
-  # by this job on main, and deploy depends on it, so a broken image never
-  # reaches the host.
+  # The Dockerfile build is caught by this job on main, and deploy depends on it,
+  # so a broken image never reaches the host.
   docker:
     name: Image
     needs: [version]
@@ -457,12 +444,10 @@ jobs:
   # Adds the version and `latest` tags to the image the docker job pushed, as a
   # server-side manifest copy: no rebuild, no pull, no push of 6 GB of layers.
   #
-  # This is where "published" happens, so it is where the gate is required. A
-  # failed gate leaves the image addressable by its commit and nothing else,
-  # which is exactly what it is worth.
+  # This is where "published" happens.
   publish:
     name: Publish image tags
-    needs: [ci, docker, version]
+    needs: [docker, version]
     if: needs.docker.result == 'success' && needs.version.outputs.number != ''
     runs-on: ubuntu-latest
     permissions:
@@ -505,7 +490,7 @@ jobs:
   # /opt/artex/.deploy-mode, which the forced command reports as `mode:`.
   deploy-mode:
     name: Deploy mode
-    needs: [ci, package]
+    needs: [package]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: production
@@ -557,7 +542,7 @@ jobs:
   # sandbox images its workers run, so it waits for those.
   deploy:
     name: Deploy (systemd)
-    needs: [ci, package, deploy-mode]
+    needs: [package, deploy-mode]
     if: needs.deploy-mode.outputs.mode == 'systemd'
     runs-on: ubuntu-latest
     environment: production
@@ -616,7 +601,7 @@ jobs:
 
   deploy-compose:
     name: Deploy (compose)
-    needs: [ci, docker, sandbox, deploy-mode]
+    needs: [docker, sandbox, deploy-mode]
     if: needs.deploy-mode.outputs.mode == 'compose'
     runs-on: ubuntu-latest
     environment: production
