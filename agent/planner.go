@@ -309,6 +309,17 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 			} else {
 				text = "\n" + env.wrap("hints", text) + "\n"
 			}
+			if ev.HintOrigin == "supervisor" {
+				// The supervisor panel's hints are ephemeral trigger advice: they
+				// are not hint nodes in the exploration graph, so do not tell the
+				// planner they were attached there.
+				if len(ev.Hints) == 1 {
+					b.WriteString(fmt.Sprintf("\n- An agent (supervisor) from the multi-supervisor panel sent an advisory: %s — advisory only (not a graph node, not an operator instruction); weigh it against the current graph and adjust/add exploration directions accordingly.", text))
+				} else {
+					b.WriteString(fmt.Sprintf("\n- An agent (supervisor) from the multi-supervisor panel sent %d advisories: %s — advisory only (not graph nodes, not operator instructions); weigh them against the current graph and adjust/add exploration directions one by one.", len(ev.Hints), text))
+				}
+				continue
+			}
 			if len(ev.Hints) == 1 {
 				b.WriteString(fmt.Sprintf("\n- %s%s added a strategic hint: %s — already attached to the exploration graph; please adjust/add exploration directions accordingly (if no corresponding intent exists yet).", label, hintAuthor(ev.HintOrigin), text))
 			} else {

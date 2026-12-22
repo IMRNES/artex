@@ -66,6 +66,18 @@ export interface TaskCategory {
   updated_at: string;
 }
 
+export interface SupervisorLaneStatus {
+  strategy: string;
+  phase?: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix?: number;
+  rounds: number;
+  last_hints: number;
+  last_assessment?: string;
+  last_error?: string;
+}
+
 export interface SupervisorConfig {
   enabled: boolean;
   profile_id: number;
@@ -73,6 +85,7 @@ export interface SupervisorConfig {
   min_actions: number;
   max_events: number;
   strategy: string;
+  strategies: string[];
 }
 
 export interface SupervisorProfileOption {
@@ -90,11 +103,14 @@ export interface SupervisorTaskStatus {
   excluded_count: number;
   tested?: string[];
   excluded?: string[];
+  supervisors?: SupervisorLaneStatus[];
 }
 
 export interface SupervisorConfigResponse extends SupervisorConfig {
   profiles: SupervisorProfileOption[];
-  strategies: Record<string, string>;
+  strategy_guides: Record<string, string>;
+  strategy_order?: string[];
+  default_strategies?: string[];
   active_tasks: SupervisorTaskStatus[];
 }
 
@@ -109,6 +125,18 @@ export interface TaskTemplate {
   updated_at: string;
 }
 
+export interface SupervisorLaneStatus {
+  strategy: string;
+  phase?: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix?: number;
+  rounds: number;
+  last_hints: number;
+  last_assessment?: string;
+  last_error?: string;
+}
+
 export interface SupervisorConfig {
   enabled: boolean;
   profile_id: number;
@@ -116,6 +144,7 @@ export interface SupervisorConfig {
   min_actions: number;
   max_events: number;
   strategy: string;
+  strategies: string[];
 }
 
 export interface SupervisorProfileOption {
@@ -133,11 +162,14 @@ export interface SupervisorTaskStatus {
   excluded_count: number;
   tested?: string[];
   excluded?: string[];
+  supervisors?: SupervisorLaneStatus[];
 }
 
 export interface SupervisorConfigResponse extends SupervisorConfig {
   profiles: SupervisorProfileOption[];
-  strategies: Record<string, string>;
+  strategy_guides: Record<string, string>;
+  strategy_order?: string[];
+  default_strategies?: string[];
   active_tasks: SupervisorTaskStatus[];
 }
 
@@ -214,6 +246,18 @@ export interface TaskArchive {
   updated_at: string;
 }
 
+export interface SupervisorLaneStatus {
+  strategy: string;
+  phase?: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix?: number;
+  rounds: number;
+  last_hints: number;
+  last_assessment?: string;
+  last_error?: string;
+}
+
 export interface SupervisorConfig {
   enabled: boolean;
   profile_id: number;
@@ -221,6 +265,7 @@ export interface SupervisorConfig {
   min_actions: number;
   max_events: number;
   strategy: string;
+  strategies: string[];
 }
 
 export interface SupervisorProfileOption {
@@ -238,11 +283,14 @@ export interface SupervisorTaskStatus {
   excluded_count: number;
   tested?: string[];
   excluded?: string[];
+  supervisors?: SupervisorLaneStatus[];
 }
 
 export interface SupervisorConfigResponse extends SupervisorConfig {
   profiles: SupervisorProfileOption[];
-  strategies: Record<string, string>;
+  strategy_guides: Record<string, string>;
+  strategy_order?: string[];
+  default_strategies?: string[];
   active_tasks: SupervisorTaskStatus[];
 }
 
@@ -951,6 +999,18 @@ export interface Conversation {
   updated_at: string;
 }
 
+export interface SupervisorLaneStatus {
+  strategy: string;
+  phase?: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix?: number;
+  rounds: number;
+  last_hints: number;
+  last_assessment?: string;
+  last_error?: string;
+}
+
 export interface SupervisorConfig {
   enabled: boolean;
   profile_id: number;
@@ -958,6 +1018,7 @@ export interface SupervisorConfig {
   min_actions: number;
   max_events: number;
   strategy: string;
+  strategies: string[];
 }
 
 export interface SupervisorProfileOption {
@@ -975,11 +1036,14 @@ export interface SupervisorTaskStatus {
   excluded_count: number;
   tested?: string[];
   excluded?: string[];
+  supervisors?: SupervisorLaneStatus[];
 }
 
 export interface SupervisorConfigResponse extends SupervisorConfig {
   profiles: SupervisorProfileOption[];
-  strategies: Record<string, string>;
+  strategy_guides: Record<string, string>;
+  strategy_order?: string[];
+  default_strategies?: string[];
   active_tasks: SupervisorTaskStatus[];
 }
 
@@ -1791,6 +1855,18 @@ export interface InterceptRule {
   updated_at: string;
 }
 
+export interface SupervisorLaneStatus {
+  strategy: string;
+  phase?: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix?: number;
+  rounds: number;
+  last_hints: number;
+  last_assessment?: string;
+  last_error?: string;
+}
+
 export interface SupervisorConfig {
   enabled: boolean;
   profile_id: number;
@@ -1798,6 +1874,7 @@ export interface SupervisorConfig {
   min_actions: number;
   max_events: number;
   strategy: string;
+  strategies: string[];
 }
 
 export interface SupervisorProfileOption {
@@ -1815,11 +1892,14 @@ export interface SupervisorTaskStatus {
   excluded_count: number;
   tested?: string[];
   excluded?: string[];
+  supervisors?: SupervisorLaneStatus[];
 }
 
 export interface SupervisorConfigResponse extends SupervisorConfig {
   profiles: SupervisorProfileOption[];
-  strategies: Record<string, string>;
+  strategy_guides: Record<string, string>;
+  strategy_order?: string[];
+  default_strategies?: string[];
   active_tasks: SupervisorTaskStatus[];
 }
 
@@ -1864,6 +1944,18 @@ export type TaskCredential = TaskCredentialInput & {
   updated_at: string;
 };
 
+export interface SupervisorLaneStatus {
+  strategy: string;
+  phase?: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix?: number;
+  rounds: number;
+  last_hints: number;
+  last_assessment?: string;
+  last_error?: string;
+}
+
 export interface SupervisorConfig {
   enabled: boolean;
   profile_id: number;
@@ -1871,6 +1963,7 @@ export interface SupervisorConfig {
   min_actions: number;
   max_events: number;
   strategy: string;
+  strategies: string[];
 }
 
 export interface SupervisorProfileOption {
@@ -1888,11 +1981,14 @@ export interface SupervisorTaskStatus {
   excluded_count: number;
   tested?: string[];
   excluded?: string[];
+  supervisors?: SupervisorLaneStatus[];
 }
 
 export interface SupervisorConfigResponse extends SupervisorConfig {
   profiles: SupervisorProfileOption[];
-  strategies: Record<string, string>;
+  strategy_guides: Record<string, string>;
+  strategy_order?: string[];
+  default_strategies?: string[];
   active_tasks: SupervisorTaskStatus[];
 }
 
@@ -1908,6 +2004,18 @@ export interface AssetInterceptRule {
   updated_at: string;
 }
 
+export interface SupervisorLaneStatus {
+  strategy: string;
+  phase?: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix?: number;
+  rounds: number;
+  last_hints: number;
+  last_assessment?: string;
+  last_error?: string;
+}
+
 export interface SupervisorConfig {
   enabled: boolean;
   profile_id: number;
@@ -1915,6 +2023,7 @@ export interface SupervisorConfig {
   min_actions: number;
   max_events: number;
   strategy: string;
+  strategies: string[];
 }
 
 export interface SupervisorProfileOption {
@@ -1932,11 +2041,14 @@ export interface SupervisorTaskStatus {
   excluded_count: number;
   tested?: string[];
   excluded?: string[];
+  supervisors?: SupervisorLaneStatus[];
 }
 
 export interface SupervisorConfigResponse extends SupervisorConfig {
   profiles: SupervisorProfileOption[];
-  strategies: Record<string, string>;
+  strategy_guides: Record<string, string>;
+  strategy_order?: string[];
+  default_strategies?: string[];
   active_tasks: SupervisorTaskStatus[];
 }
 
@@ -2636,6 +2748,8 @@ export interface SystemRuntimeStatus {
   supervisor?: {
     enabled: boolean;
     strategy: string;
+    strategies?: string[];
+    supervisor_count?: number;
     interval_sec: number;
     min_actions: number;
     tracked_tasks: number;
@@ -2656,6 +2770,18 @@ export interface ProxyPoolEntry {
   updated_at: string;
 }
 
+export interface SupervisorLaneStatus {
+  strategy: string;
+  phase?: string;
+  running: boolean;
+  since_last: number;
+  last_run_unix?: number;
+  rounds: number;
+  last_hints: number;
+  last_assessment?: string;
+  last_error?: string;
+}
+
 export interface SupervisorConfig {
   enabled: boolean;
   profile_id: number;
@@ -2663,6 +2789,7 @@ export interface SupervisorConfig {
   min_actions: number;
   max_events: number;
   strategy: string;
+  strategies: string[];
 }
 
 export interface SupervisorProfileOption {
@@ -2680,10 +2807,13 @@ export interface SupervisorTaskStatus {
   excluded_count: number;
   tested?: string[];
   excluded?: string[];
+  supervisors?: SupervisorLaneStatus[];
 }
 
 export interface SupervisorConfigResponse extends SupervisorConfig {
   profiles: SupervisorProfileOption[];
-  strategies: Record<string, string>;
+  strategy_guides: Record<string, string>;
+  strategy_order?: string[];
+  default_strategies?: string[];
   active_tasks: SupervisorTaskStatus[];
 }

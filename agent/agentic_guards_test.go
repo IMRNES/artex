@@ -282,6 +282,27 @@ func TestRenderTriggersHintOrigin(t *testing.T) {
 	}
 }
 
+// The supervisor panel's advisories are ephemeral (no hint node in the graph),
+// so the planner must not be told they were attached to the exploration graph.
+func TestRenderTriggersSupervisorAdvisoryIsNotAGraphNode(t *testing.T) {
+	env := newDataEnvelope()
+	framed := "\n" + env.wrap("hints", "h1; h2") + "\n"
+	got := renderTriggers([]TriggerEvent{{Kind: "hint", Hints: []string{"h1", "h2"}, HintOrigin: "supervisor"}}, env, triggerLookup{})
+	if !strings.Contains(got, "- An agent (supervisor) from the multi-supervisor panel sent 2 advisories: "+framed) {
+		t.Fatalf("supervisor advisory not rendered: %q", got)
+	}
+	if strings.Contains(got, "attached to the exploration graph") {
+		t.Fatalf("supervisor advisory wrongly claimed to be a graph node: %q", got)
+	}
+	if !strings.Contains(got, "advisory only") {
+		t.Fatalf("supervisor advisory lacks the advisory-only label: %q", got)
+	}
+	single := renderTriggers([]TriggerEvent{{Kind: "hint", Hints: []string{"h1"}, HintOrigin: "supervisor"}}, env, triggerLookup{})
+	if !strings.Contains(single, "sent an advisory") || strings.Contains(single, "attached to the exploration graph") {
+		t.Fatalf("single supervisor advisory: %q", single)
+	}
+}
+
 // A waived (abandoned) goal is settled: goal_met must succeed when the only
 // non-met goal was settled by an operator waiver.
 func TestGoalMetSucceedsWithWaivedGoal(t *testing.T) {

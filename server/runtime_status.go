@@ -86,7 +86,8 @@ func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
 
 	supervisorInfo := map[string]any{
 		"enabled":       false,
-		"strategy":      "steady",
+		"strategy":      "all",
+		"strategies":    allSupervisorStrategies(),
 		"interval_sec":  120,
 		"min_actions":   8,
 		"tracked_tasks": 0,
@@ -95,6 +96,8 @@ func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
 		scfg := s.supervisor.GetConfig()
 		supervisorInfo["enabled"] = scfg.Enabled
 		supervisorInfo["strategy"] = scfg.Strategy
+		supervisorInfo["strategies"] = scfg.Strategies
+		supervisorInfo["supervisor_count"] = len(scfg.Strategies)
 		supervisorInfo["interval_sec"] = scfg.IntervalSec
 		supervisorInfo["min_actions"] = scfg.MinActions
 		supervisorInfo["tracked_tasks"] = len(s.supervisor.TaskStatuses())

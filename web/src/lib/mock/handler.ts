@@ -2527,7 +2527,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       },
       supervisor: {
         enabled: true,
-        strategy: "steady",
+        strategy: "all",
+        strategies: ["steady", "validation", "offensive", "stealth", "guarded"],
+        supervisor_count: 5,
         interval_sec: 120,
         min_actions: 8,
         tracked_tasks: 1,
@@ -2541,14 +2543,18 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       interval_sec: 120,
       min_actions: 8,
       max_events: 40,
-      strategy: "steady",
+      strategy: "all",
+      strategies: ["steady", "validation", "offensive", "stealth", "guarded"],
+      strategy_order: ["steady", "validation", "offensive", "stealth", "guarded"],
+      default_strategies: ["steady", "validation", "offensive", "stealth", "guarded"],
       profiles: [{ id: 1, name: "Default LLM" }],
-      strategies: {
+      strategy_guides: {
         steady: "Steady delivery: confirm the authorisation boundary and environmental impact first.",
         validation: "Vulnerability validation: run reproducible checks around vulnerabilities already found.",
         offensive: "Red-team advance: focus on next hop, privilege escalation, and exploitable paths.",
         stealth: "Low noise: avoid high-frequency brute force and obvious scanning.",
         guarded: "Avoid dangerous endpoints and irreversible actions.",
+        cleanup: "Cleanup mode: delete only data this platform's own testing left behind.",
       },
       active_tasks: [
         {
@@ -2561,6 +2567,28 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
           excluded_count: 1,
           tested: ["dns_lookup", "tls_inspect"],
           excluded: ["axfr"],
+          supervisors: [
+            {
+              strategy: "steady",
+              phase: "recon",
+              running: false,
+              since_last: 3,
+              last_run_unix: Math.floor(Date.now() / 1000) - 60,
+              rounds: 2,
+              last_hints: 1,
+              last_assessment: "recon scope confirmed; low-impact probes only",
+            },
+            {
+              strategy: "validation",
+              phase: "recon",
+              running: false,
+              since_last: 3,
+              last_run_unix: Math.floor(Date.now() / 1000) - 60,
+              rounds: 2,
+              last_hints: 0,
+              last_assessment: "no unconfirmed findings yet",
+            },
+          ],
         },
       ],
     };
@@ -2572,7 +2600,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       interval_sec: 120,
       min_actions: 8,
       max_events: 40,
-      strategy: "steady",
+      strategy: "all",
+      strategies: ["steady", "validation", "offensive", "stealth", "guarded"],
     };
   }
   if (path === "/system/vpn/rotate") {

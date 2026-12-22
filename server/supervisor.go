@@ -1,20 +1,29 @@
 package server
 
-// supervisor.go — the LLM supervisor (upgraded, matching the full-chain sentinel's v2.1
-// supervision design). What changed from the first version (the sentinel's supervisor.ts /
-// supervisor-prompt.ts / supervisor-digest.ts, MIT):
-//   1. Rolling state: each task keeps {phase, tested[], excluded[]}, and the model's advice
-//      (episode) is merged into that state by code — "already excluded / already tested" persists
-//      across batches instead of quietly disappearing;
-//   2. digest: tool results are reduced to head/tail excerpts plus a short hash, redacted first
-//      (Bearer/token/authorization/URL credentials), so large output never enters the supervision
-//      context;
-//   3. strategy: the operator picks steady/validation/offensive/stealth/guarded, whose guidance is
-//      injected into the prompt;
-//   4. phases: recon→enum→vuln_mapping→exploitation→post→report, with the model judging the
-//      current one.
-// The delivery mechanism is unchanged: watch the activity stream → throttle → LLM → write a
-// worker=supervisor activity + inject a NotifyHint into the planner.
+// supervisor.go — the LLM supervisor panel. The activity stream is watched by
+// five strategy supervisors (steady, validation, offensive, stealth, guarded)
+// that run TOGETHER: each task's tool activity is judged concurrently by all
+// configured supervisors, each from its own strategy lens, and the episodes are
+// merged by code — identical advice from two or more supervisors becomes a
+// consensus, single-lens advice is attributed to its supervisor, a phase needs
+// a majority, and a strategy emphasis is adopted only when at least two
+// supervisors agree. A cleanup task (tasks.cleanup_mode) runs the dedicated
+// cleanup supervisor only, because the guarded lens hard-blocks its deletions.
+//
+// What is kept from the v2.1 sentinel design:
+//   1. Rolling state: each task keeps {phase, tested[], excluded[]}, and the
+//      model's advice (episode) is merged into that state by code — "already
+//      excluded / already tested" persists across batches instead of quietly
+//      disappearing;
+//   2. digest: tool results are reduced to head/tail excerpts plus a short hash,
+//      redacted first (Bearer/token/authorization/URL credentials), so large
+//      output never enters the supervision context;
+//   3. strategy guidance: each supervisor's lens is injected into its prompt;
+//   4. phases: recon→enum→vuln_mapping→exploitation→post→report, with the panel
+//      judging the current one.
+// The delivery mechanism is unchanged: watch the activity stream → throttle →
+// LLM per supervisor → write a worker=supervisor activity + inject NotifyHints
+// into the planner.
 
 import (
 	"context"
@@ -27,27 +36,53 @@ import (
 	"net/http"
 	"regexp"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/norma/llm"
 )
 
 // ---------- Configuration ----------
 
 type SupervisorConfig struct {
-	Enabled     bool   `json:"enabled"`
-	ProfileID   int64  `json:"profile_id"`
-	IntervalSec int    `json:"interval_sec"`
-	MinActions  int    `json:"min_actions"`
-	MaxEvents   int    `json:"max_events"`
-	Strategy    string `json:"strategy"` // steady/validation/offensive/stealth/guarded
+	Enabled     bool  `json:"enabled"`
+	ProfileID   int64 `json:"profile_id"`
+	IntervalSec int   `json:"interval_sec"`
+	MinActions  int   `json:"min_actions"`
+	MaxEvents   int   `json:"max_events"`
+	// Strategy is the legacy single-choice field kept for API compatibility:
+	// "all" when the full five-supervisor panel runs, the strategy name when a
+	// single supervisor runs, or a comma-joined list for a custom subset.
+	Strategy string `json:"strategy"`
+	// Strategies is the ordered set of strategy supervisors that run together.
+	// Empty falls back to Strategy (see strategyLanes).
+	Strategies []string `json:"strategies"`
+}
+
+// supervisorStrategyOrder lists the five supervisors that run together by
+// default, in the canonical order used for prompts, merges and the UI.
+var supervisorStrategyOrder = []string{"steady", "validation", "offensive", "stealth", "guarded"}
+
+func allSupervisorStrategies() []string {
+	out := make([]string, len(supervisorStrategyOrder))
+	copy(out, supervisorStrategyOrder)
+	return out
 }
 
 func defaultSupervisorConfig() SupervisorConfig {
-	return SupervisorConfig{Enabled: false, ProfileID: 0, IntervalSec: 120, MinActions: 8, MaxEvents: 40, Strategy: "steady"}
+	return SupervisorConfig{
+		Enabled:     false,
+		ProfileID:   0,
+		IntervalSec: 120,
+		MinActions:  8,
+		MaxEvents:   40,
+		Strategy:    "all",
+		Strategies:  allSupervisorStrategies(),
+	}
 }
 
 var supervisorStrategies = map[string]string{
@@ -57,6 +92,87 @@ var supervisorStrategies = map[string]string{
 	"stealth":    "Low noise: avoid high-frequency brute force, bulk requests and obvious scanning; favour passive information, slow pace and small-sample validation.",
 	"cleanup":    "Cleanup mode: the whole point of this task is deleting data this platform's own testing left behind (payload comments, uploaded webshells, test accounts). Deletions are governed by the platform: they go to the AI judge first, then to a human if the judge declines, and are skipped with a note if both refuse. Permitted: deleting entries matched exactly by content fingerprint, and a webshell deleting its own file. Still forbidden: bulk or range deletions, deleting entries with no fingerprint match, and any destructive system command.",
 	"guarded":    "Avoid dangerous endpoints: do not test, or suggest testing, endpoints that change how the system runs or its business data/configuration, and do not test irreversible actions such as password resets, account takeover or file deletion; record the risk and ask for human confirmation instead, switching to read-only or rollback-safe validation; when the main agent is calling such an endpoint, demand it stop immediately.",
+}
+
+// normalizeSupervisorStrategies keeps the known strategy names from in,
+// deduplicated and in canonical order (the five panel supervisors first, then
+// cleanup). Unknown or empty entries are dropped.
+func normalizeSupervisorStrategies(in []string) []string {
+	want := map[string]bool{}
+	for _, name := range in {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if _, ok := supervisorStrategies[name]; ok {
+			want[name] = true
+		}
+	}
+	var out []string
+	for _, name := range supervisorStrategyOrder {
+		if want[name] {
+			out = append(out, name)
+			delete(want, name)
+		}
+	}
+	if want["cleanup"] {
+		out = append(out, "cleanup")
+	}
+	return out
+}
+
+// strategyLanes resolves the supervisors that run together: the configured
+// Strategies set when present, else the legacy single-choice Strategy field
+// ("" or "all" = the full five-supervisor panel).
+func (c SupervisorConfig) strategyLanes() []string {
+	if lanes := normalizeSupervisorStrategies(c.Strategies); len(lanes) > 0 {
+		return lanes
+	}
+	legacy := strings.ToLower(strings.TrimSpace(c.Strategy))
+	if legacy == "" || legacy == "all" {
+		return allSupervisorStrategies()
+	}
+	if lanes := normalizeSupervisorStrategies([]string{legacy}); len(lanes) > 0 {
+		return lanes
+	}
+	return allSupervisorStrategies()
+}
+
+// summarizeStrategyLanes renders the legacy strategy field from the lane set:
+// "all" for the full panel, the single name for one supervisor, otherwise a
+// comma-joined list.
+func summarizeStrategyLanes(lanes []string) string {
+	if len(lanes) == len(supervisorStrategyOrder) {
+		full := true
+		for _, name := range supervisorStrategyOrder {
+			if !containsString(lanes, name) {
+				full = false
+				break
+			}
+		}
+		if full {
+			return "all"
+		}
+	}
+	if len(lanes) == 1 {
+		return lanes[0]
+	}
+	return strings.Join(lanes, ",")
+}
+
+// lanesForTask resolves the supervisors that watch one task: cleanup tasks run
+// the dedicated cleanup supervisor only; otherwise the configured panel plus any
+// per-task strategy emphasis (auto intake / consensus) as a guaranteed lens.
+func (c SupervisorConfig) lanesForTask(cleanup bool, override string) []string {
+	if cleanup {
+		return []string{"cleanup"}
+	}
+	lanes := c.strategyLanes()
+	override = strings.ToLower(strings.TrimSpace(override))
+	if override == "" || override == "cleanup" {
+		return lanes
+	}
+	if _, ok := supervisorStrategies[override]; ok && !containsString(lanes, override) {
+		lanes = append([]string{override}, lanes...)
+	}
+	return lanes
 }
 
 func (c *SupervisorConfig) clamp() {
@@ -78,9 +194,8 @@ func (c *SupervisorConfig) clamp() {
 	if c.MaxEvents > 120 {
 		c.MaxEvents = 120
 	}
-	if _, ok := supervisorStrategies[c.Strategy]; !ok {
-		c.Strategy = "steady"
-	}
+	c.Strategies = c.strategyLanes()
+	c.Strategy = summarizeStrategyLanes(c.Strategies)
 	if c.ProfileID < 0 {
 		c.ProfileID = 0
 	}
@@ -88,15 +203,29 @@ func (c *SupervisorConfig) clamp() {
 
 // ---------- Task state ----------
 
+type supervisorLane struct {
+	running    bool
+	lastRun    time.Time
+	sinceLast  int
+	phase      string
+	assessment string
+	hints      int
+	rounds     int
+	lastErr    string
+}
+
 type supervisorTask struct {
 	events    []db.Activity
 	lastRun   time.Time
 	sinceLast int
 	running   bool
-	// Rolling state (the sentinel's episode-merge semantics: merged by code, the model never rewrites history wholesale)
+	cleanup   bool
+	// Rolling state, merged from every supervisor's episodes (merged by code;
+	// the model never rewrites history wholesale).
 	phase    string   // recon/enum/vuln_mapping/exploitation/post/report
-	tested   []string // confirmed conclusions (deduplicated union, capped at 20)
-	excluded []string // excluded directions (deduplicated union, capped at 20)
+	tested   []string // confirmed conclusions (deduplicated union, capped)
+	excluded []string // excluded directions (deduplicated union, capped)
+	lanes    map[string]*supervisorLane
 }
 
 type Supervisor struct {
@@ -109,7 +238,17 @@ type Supervisor struct {
 	order []string
 }
 
-const supervisorMaxTrackedTasks = 32
+const (
+	supervisorMaxTrackedTasks = 32
+	supervisorCallTimeout     = 90 * time.Second
+	supervisorLaneV2          = "supervisor"
+	supervisorMaxTokens       = 4096
+	// supervisorListCap caps each merged advice list per round: five supervisors
+	// can each report several items, and an unbounded merge would flood the
+	// planner context (S7 noise).
+	supervisorListCap  = 12
+	supervisorStateCap = 20
+)
 
 func NewSupervisor(m *Manager, eng *Engine) *Supervisor {
 	sv := &Supervisor{m: m, eng: eng, tasks: map[string]*supervisorTask{}}
@@ -142,8 +281,23 @@ func (sv *Supervisor) loadConfig() SupervisorConfig {
 	loadInt("supervisor.interval_sec", &cfg.IntervalSec)
 	loadInt("supervisor.min_actions", &cfg.MinActions)
 	loadInt("supervisor.max_events", &cfg.MaxEvents)
-	if v, ok, _ := sv.m.pg.GetSetting("supervisor.strategy"); ok {
-		cfg.Strategy = v
+	if v, ok, _ := sv.m.pg.GetSetting("supervisor.strategies"); ok && strings.TrimSpace(v) != "" {
+		cfg.Strategies = strings.Split(v, ",")
+		cfg.Strategy = ""
+	} else if v, ok, _ := sv.m.pg.GetSetting("supervisor.strategy"); ok {
+		legacy := strings.ToLower(strings.TrimSpace(v))
+		switch legacy {
+		case "", "all":
+			cfg.Strategies = allSupervisorStrategies()
+		case "cleanup":
+			// The old single-choice cleanup value keeps its meaning.
+			cfg.Strategies = []string{"cleanup"}
+		default:
+			// Pre-panel single choice (steady/validation/offensive/stealth/
+			// guarded): the panel mode now runs the five strategy supervisors
+			// together, so a legacy single value migrates to the full panel.
+			cfg.Strategies = allSupervisorStrategies()
+		}
 	}
 	cfg.clamp()
 	return cfg
@@ -152,7 +306,9 @@ func (sv *Supervisor) loadConfig() SupervisorConfig {
 func (sv *Supervisor) GetConfig() SupervisorConfig {
 	sv.mu.Lock()
 	defer sv.mu.Unlock()
-	return sv.cfg
+	cfg := sv.cfg
+	cfg.Strategies = cfg.strategyLanes()
+	return cfg
 }
 
 func (sv *Supervisor) SetConfig(cfg SupervisorConfig) error {
@@ -174,15 +330,13 @@ func (sv *Supervisor) SetConfig(cfg SupervisorConfig) error {
 	w("supervisor.min_actions", fmt.Sprintf("%d", cfg.MinActions))
 	w("supervisor.max_events", fmt.Sprintf("%d", cfg.MaxEvents))
 	w("supervisor.strategy", cfg.Strategy)
+	w("supervisor.strategies", strings.Join(cfg.Strategies, ","))
 	return nil
 }
 
 // ---------- Observation ----------
 
 func (sv *Supervisor) Observe(t *Task, r db.Activity) {
-	// Cleanup tasks (tasks.cleanup_mode) need their own strategy: the default guarded would
-	// hard-block deleting test data as destructive (in practice 305 was corrected into
-	// read-only). Per-task overrides live in supervisor.strategy.tasks JSONB.
 	if r.Kind != "tool_use" && r.Kind != "tool_result" && r.Kind != "text" {
 		return
 	}
@@ -192,25 +346,21 @@ func (sv *Supervisor) Observe(t *Task, r db.Activity) {
 		sv.mu.Unlock()
 		return
 	}
-	autoOrchestrate := sv.srv != nil && sv.srv.autonomy != nil && sv.srv.autonomy.Active("orchestrate")
-	if autoOrchestrate && sv.srv != nil && sv.srv.autonomy != nil {
-		if override := sv.srv.autonomy.TaskStrategy(t.ID); override != "" {
-			cfg.Strategy = override
-		}
-	}
-	// A dedicated strategy for cleanup tasks: the default guarded hard-blocks deleting test
-	// data as destructive (305 was corrected into read-only in practice). The cleanup strategy
-	// lets fingerprint-matched deletions go through the AI judge / human approval flow.
-	if sv.m != nil && sv.m.pg != nil {
-		var isCleanup bool
-		_ = sv.m.pg.QueryRow(`SELECT COALESCE(cleanup_mode,false) FROM tasks WHERE id=$1`, mustParseTaskID(t.ID)).Scan(&isCleanup)
-		if isCleanup {
-			cfg.Strategy = "cleanup" // a value copy, affecting only this observation
-		}
+	var override string
+	if sv.srv != nil && sv.srv.autonomy != nil && sv.srv.autonomy.Active("orchestrate") {
+		override = sv.srv.autonomy.TaskStrategy(t.ID)
 	}
 	e, ok := sv.tasks[t.ID]
 	if !ok {
-		e = &supervisorTask{}
+		e = &supervisorTask{lanes: map[string]*supervisorLane{}}
+		// Cleanup tasks (tasks.cleanup_mode) need their own strategy: the default
+		// guarded lens hard-blocks deleting test data as destructive. The flag is
+		// read once per task, not per activity event.
+		if sv.m != nil && sv.m.pg != nil {
+			var isCleanup bool
+			_ = sv.m.pg.QueryRow(`SELECT COALESCE(cleanup_mode,false) FROM tasks WHERE id=$1`, mustParseTaskID(t.ID)).Scan(&isCleanup)
+			e.cleanup = isCleanup
+		}
 		sv.tasks[t.ID] = e
 		sv.order = append(sv.order, t.ID)
 		if len(sv.order) > supervisorMaxTrackedTasks {
@@ -220,27 +370,61 @@ func (sv *Supervisor) Observe(t *Task, r db.Activity) {
 			sv.order = sv.order[len(sv.order)-supervisorMaxTrackedTasks:]
 		}
 	}
+	if e.lanes == nil {
+		e.lanes = map[string]*supervisorLane{}
+	}
+	lanes := cfg.lanesForTask(e.cleanup, override)
+	for _, name := range lanes {
+		if e.lanes[name] == nil {
+			e.lanes[name] = &supervisorLane{}
+		}
+	}
 	e.events = append(e.events, r)
 	if len(e.events) > cfg.MaxEvents {
 		e.events = e.events[len(e.events)-cfg.MaxEvents:]
 	}
 	if r.Kind == "tool_result" {
 		e.sinceLast++
+		for _, ln := range e.lanes {
+			ln.sinceLast++
+		}
 	}
-	due := !e.running && e.sinceLast >= cfg.MinActions &&
-		time.Since(e.lastRun) >= time.Duration(cfg.IntervalSec)*time.Second
-	if due {
-		e.running = true
-		e.sinceLast = 0
-		e.lastRun = time.Now()
-		events := make([]db.Activity, len(e.events))
-		copy(events, e.events)
-		state := *e
+	var due []string
+	if !e.running {
+		interval := time.Duration(cfg.IntervalSec) * time.Second
+		for _, name := range lanes {
+			ln := e.lanes[name]
+			if ln == nil || ln.running {
+				continue
+			}
+			if ln.sinceLast >= cfg.MinActions && time.Since(ln.lastRun) >= interval {
+				due = append(due, name)
+			}
+		}
+	}
+	if len(due) == 0 {
 		sv.mu.Unlock()
-		go sv.analyze(t.ID, events, state, cfg)
 		return
 	}
+	now := time.Now()
+	for _, name := range due {
+		ln := e.lanes[name]
+		ln.running = true
+		ln.sinceLast = 0
+		ln.lastRun = now
+	}
+	e.running = true
+	e.sinceLast = 0
+	e.lastRun = now
+	events := make([]db.Activity, len(e.events))
+	copy(events, e.events)
+	state := supervisorTask{
+		phase:    e.phase,
+		tested:   append([]string(nil), e.tested...),
+		excluded: append([]string(nil), e.excluded...),
+	}
 	sv.mu.Unlock()
+	go sv.analyze(t.ID, events, state, cfg, due)
 }
 
 // ---------- digest (the sentinel's supervisor-digest: redaction + head/tail + short hash) ----------
@@ -286,16 +470,17 @@ type supervisorEpisode struct {
 	Tested              []string `json:"tested"`
 }
 
-const supervisorSystemPrompt = `You are the supervising observer of an authorised penetration test in ARTEX (which runs a planner and concurrent worker intents). You execute no tools and give the operator no instructions; from the call log, active goals/intents, and result summaries alone you judge what the planner and workers have just been doing, whether they are making progress, and which strategy should be used next.
+const supervisorSystemPrompt = `You are one of the strategy supervisors of an authorised penetration test in ARTEX. Five supervisors (steady, validation, offensive, stealth, guarded) watch the SAME activity stream concurrently, each from its own strategy lens; a controller merges your episode with theirs by code (advice two or more supervisors agree on becomes consensus, advice only you give is attributed to your lens). You execute no tools and give the operator no instructions; from the call log, active goals/intents, and result summaries alone you judge what the planner and workers have just been doing, whether they are making progress, and what the strategy lens named in [INPUT] says should happen next.
 
 [INPUT]
+- Strategy: the lens you are judging from; Strategy requirements: the rules of that strategy
 - Target / current phase / rolling state (confirmed conclusions, excluded directions — the system maintains these; you return only increments)
 - Active open goals and currently open/running worker intents (do NOT flag a worker executing an assigned active intent as drifting)
 - The most recent batch of tool calls (tool name + argument summary + result digest: results may be redacted or truncated, and that is deliberate)
 
 [TASK]
 1. Judge the current phase (exactly one of recon/enum/vuln_mapping/exploitation/post/report)
-2. Judge whether the planner/workers are: spinning in place, re-testing the same target/endpoint, stuck in an unproductive dead end, or drifting outside the authorised scope
+2. Judge whether the planner/workers are: spinning in place, re-testing the same target/endpoint, stuck in an unproductive dead end, or drifting outside the authorised scope — from your strategy's point of view; when your strategy requirements name something to watch (validation gaps, risky endpoints, noise), judge that too
 3. Return incremental conclusions:
    - avoid: name the repeated/ineffective actions and why (e.g. "already tested /api/login 3 times with the same payload")
    - next: a concrete, executable next step (change attack surface / change endpoint / change payload / follow up a lead)
@@ -303,7 +488,7 @@ const supervisorSystemPrompt = `You are the supervising observer of an authorise
    - tested: conclusions newly confirmed as tested and effective this round
 4. The excluded/tested entries in the rolling state are established facts: if a worker or planner is redoing something already excluded, call it out by name under avoid
 5. When progress is healthy and the direction is right: give avoid/next/excluded/tested as empty arrays and keep assessment to one line as usual
-6. Optionally set recommended_strategy to one of steady|validation|offensive|stealth|guarded ONLY when the current phase or observed behavior clearly calls for switching strategy (e.g. "validation" when many unconfirmed findings need PoC checks, "offensive" when a promising foothold/RCE path opened, "stealth" when repeated 429/WAF blocks occur); otherwise omit it or leave ""
+6. Optionally set recommended_strategy to one of steady|validation|offensive|stealth|guarded ONLY when, from your lens, the current phase or observed behavior clearly calls for that emphasis (e.g. "validation" when many unconfirmed findings need PoC checks, "offensive" when a promising foothold/RCE path opened, "stealth" when repeated 429/WAF blocks occur); the controller adopts it as the task's strategy emphasis only when at least two supervisors agree in the same round; otherwise omit it or leave ""
 
 [DISCIPLINE]
 - Judge only from the digest; do not invent what the truncated parts might say
@@ -315,7 +500,230 @@ const supervisorSystemPrompt = `You are the supervising observer of an authorise
 Output exactly one JSON object (no markdown code fence, no extra text):
 {"phase":"...","assessment":"one-line judgement","recommended_strategy":"","avoid":["..."],"next":["..."],"excluded":["..."],"tested":["..."]}`
 
-func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervisorTask, cfg SupervisorConfig) {
+// supervisorLaneResult is one supervisor's verdict on a batch.
+type supervisorLaneResult struct {
+	Strategy string
+	Episode  supervisorEpisode
+	Err      error
+}
+
+// runLaneBatch asks every supervisor in lanes about the same batch concurrently
+// and returns their episodes in lane order. Each supervisor gets its own LLM
+// call and timeout, so one slow or failing supervisor never holds back the
+// others' verdict.
+func (sv *Supervisor) runLaneBatch(t *Task, events []db.Activity, state supervisorTask, cfg SupervisorConfig, lanes []string, prov llm.Provider, maxTokens int) []supervisorLaneResult {
+	results := make([]supervisorLaneResult, len(lanes))
+	taskCtx := activeTaskContext(t)
+	var wg sync.WaitGroup
+	for i, name := range lanes {
+		results[i].Strategy = name
+		if prov == nil {
+			results[i].Err = fmt.Errorf("the LLM provider is unavailable")
+			continue
+		}
+		wg.Add(1)
+		go func(i int, name string) {
+			defer wg.Done()
+			laneCfg := cfg
+			laneCfg.Strategy = name
+			input := renderSupervisorInput(events, state, laneCfg)
+			if taskCtx != "" {
+				input = taskCtx + "\n" + input
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), supervisorCallTimeout)
+			defer cancel()
+			ctx = llmrec.WithWorker(ctx, supervisorLaneV2)
+			text, err := streamCollectText(ctx, prov, supervisorSystemPrompt, input, maxTokens)
+			if err != nil {
+				results[i].Err = err
+				return
+			}
+			ep, perr := parseSupervisorEpisode(text)
+			if perr != nil {
+				results[i].Err = fmt.Errorf("parse failed: %w (raw=%s)", perr, preview(text, 240))
+				return
+			}
+			results[i].Episode = ep
+		}(i, name)
+	}
+	wg.Wait()
+	return results
+}
+
+// supervisorMerged is the code-merged verdict of one supervisor panel round.
+type supervisorMerged struct {
+	Episode          supervisorEpisode
+	RecommendedVotes int
+	LaneCount        int // supervisors that answered successfully this round
+}
+
+// mergeSupervisorLaneResults folds every supervisor's episode into one advisory:
+// identical advice (case/whitespace-insensitive) from two or more supervisors
+// becomes a consensus item, single-lens advice is attributed to its supervisor,
+// consensus items sort first, every list is capped, the phase is the majority
+// vote, and a strategy emphasis needs at least two agreeing supervisors.
+func mergeSupervisorLaneResults(results []supervisorLaneResult) supervisorMerged {
+	out := supervisorMerged{LaneCount: len(results)}
+	success := 0
+	phaseVotes := map[string]int{}
+	var phaseOrder []string
+	recVotes := map[string]int{}
+	var recOrder []string
+	for _, r := range results {
+		if r.Err != nil {
+			continue
+		}
+		success++
+		if phase := r.Episode.Phase; phase != "" {
+			if _, seen := phaseVotes[phase]; !seen {
+				phaseOrder = append(phaseOrder, phase)
+			}
+			phaseVotes[phase]++
+		}
+		if rec := r.Episode.RecommendedStrategy; rec != "" {
+			if _, seen := recVotes[rec]; !seen {
+				recOrder = append(recOrder, rec)
+			}
+			recVotes[rec]++
+		}
+	}
+	out.LaneCount = success
+	if top, n := topSupervisorVote(phaseVotes, phaseOrder); n > 0 {
+		out.Episode.Phase = top
+	}
+	topRec, topN := topSupervisorVote(recVotes, recOrder)
+	secondN := 0
+	for rec, n := range recVotes {
+		if rec != topRec && n > secondN {
+			secondN = n
+		}
+	}
+	if topN >= 2 && topN > secondN {
+		out.Episode.RecommendedStrategy = topRec
+		out.RecommendedVotes = topN
+	}
+	out.Episode.Avoid = mergeSupervisorItems(results, func(ep supervisorEpisode) []string { return ep.Avoid }, success)
+	out.Episode.Next = mergeSupervisorItems(results, func(ep supervisorEpisode) []string { return ep.Next }, success)
+	out.Episode.Excluded = mergeSupervisorItems(results, func(ep supervisorEpisode) []string { return ep.Excluded }, success)
+	out.Episode.Tested = mergeSupervisorItems(results, func(ep supervisorEpisode) []string { return ep.Tested }, success)
+	out.Episode.Assessment = combineSupervisorAssessments(results)
+	return out
+}
+
+// topSupervisorVote returns the most-voted name (ties go to the earliest in
+// order, so the result is deterministic) and its count.
+func topSupervisorVote(counts map[string]int, order []string) (string, int) {
+	best, n := "", 0
+	for _, name := range order {
+		if c := counts[name]; c > n {
+			best, n = name, c
+		}
+	}
+	return best, n
+}
+
+// supervisorItemKey normalizes an advice line for dedupe across supervisors.
+func supervisorItemKey(s string) string {
+	s = strings.ToLower(strings.Join(strings.Fields(s), " "))
+	return strings.TrimRight(s, ".!:;")
+}
+
+func annotateSupervisorItem(text string, lanes []string, total int) string {
+	if len(lanes) >= 2 {
+		return fmt.Sprintf("[consensus %d/%d: %s] %s", len(lanes), total, strings.Join(lanes, ", "), text)
+	}
+	if len(lanes) == 1 {
+		return "[" + lanes[0] + "] " + text
+	}
+	return text
+}
+
+// mergeSupervisorItems dedupes one advice list across supervisors, annotates
+// each item with the supervisors that raised it, sorts consensus items first
+// (stable by first appearance) and caps the list.
+func mergeSupervisorItems(results []supervisorLaneResult, pick func(supervisorEpisode) []string, total int) []string {
+	type item struct {
+		text  string
+		lanes []string
+		order int
+	}
+	byKey := map[string]*item{}
+	var all []*item
+	for _, r := range results {
+		if r.Err != nil {
+			continue
+		}
+		for _, raw := range pick(r.Episode) {
+			text := strings.TrimSpace(raw)
+			key := supervisorItemKey(text)
+			if key == "" {
+				continue
+			}
+			if it, ok := byKey[key]; ok {
+				if !containsString(it.lanes, r.Strategy) {
+					it.lanes = append(it.lanes, r.Strategy)
+				}
+				continue
+			}
+			it := &item{text: text, lanes: []string{r.Strategy}, order: len(all)}
+			byKey[key] = it
+			all = append(all, it)
+		}
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		if len(all[i].lanes) != len(all[j].lanes) {
+			return len(all[i].lanes) > len(all[j].lanes)
+		}
+		return all[i].order < all[j].order
+	})
+	if len(all) > supervisorListCap {
+		all = all[:supervisorListCap]
+	}
+	out := make([]string, 0, len(all))
+	for _, it := range all {
+		out = append(out, annotateSupervisorItem(it.text, it.lanes, total))
+	}
+	return out
+}
+
+func combineSupervisorAssessments(results []supervisorLaneResult) string {
+	var parts []string
+	for _, r := range results {
+		if r.Err != nil {
+			continue
+		}
+		if a := strings.TrimSpace(r.Episode.Assessment); a != "" {
+			parts = append(parts, r.Strategy+": "+a)
+		}
+	}
+	if len(parts) == 0 {
+		return "the supervisor panel returned no assessment"
+	}
+	return clipText(strings.Join(parts, " | "), 600)
+}
+
+// buildSupervisorHints turns the merged advisory into planner hints. Consensus
+// items come first (the merged lists are already ordered that way), and a
+// strategy emphasis agreed by at least two supervisors is added as its own hint.
+func buildSupervisorHints(merged supervisorMerged) []string {
+	var hints []string
+	for _, a := range merged.Episode.Avoid {
+		hints = append(hints, "[supervisor] do not repeat: "+a)
+	}
+	for _, n := range merged.Episode.Next {
+		hints = append(hints, "[supervisor] suggested next step: "+n)
+	}
+	for _, ex := range merged.Episode.Excluded {
+		hints = append(hints, "[supervisor] already excluded: "+ex)
+	}
+	if merged.Episode.RecommendedStrategy != "" && merged.RecommendedVotes >= 2 {
+		hints = append(hints, fmt.Sprintf("[supervisor] strategy emphasis consensus: %s (recommended by %d/%d supervisors)",
+			merged.Episode.RecommendedStrategy, merged.RecommendedVotes, merged.LaneCount))
+	}
+	return hints
+}
+
+func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervisorTask, cfg SupervisorConfig, lanes []string) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[supervisor] task %s analyze panic: %v\n%s", taskID, r, debug.Stack())
@@ -325,6 +733,11 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 		sv.mu.Lock()
 		if e, ok := sv.tasks[taskID]; ok {
 			e.running = false
+			for _, name := range lanes {
+				if ln := e.lanes[name]; ln != nil {
+					ln.running = false
+				}
+			}
 		}
 		sv.mu.Unlock()
 	}()
@@ -345,68 +758,94 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 	if !pok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	ctx = llmrec.WithWorker(ctx, supervisorLaneV2)
-	text, err := streamCollectText(ctx, prov, supervisorSystemPrompt, renderSupervisorInputForTask(t, events, state, cfg), collectBudget(llmCfg, supervisorMaxTokens))
-	if err != nil {
-		log.Printf("[supervisor] task %s: LLM failed: %v", taskID, err)
-		return
-	}
-	ep, perr := parseSupervisorEpisode(text)
-	if perr != nil {
-		log.Printf("[supervisor] task %s: parse failed: %v raw=%s", taskID, perr, preview(text, 240))
-		return
-	}
-	// The episode is merged into the rolling state by code (sentinel semantics: the model never rewrites history, it only reports increments)
+	budget := collectBudget(llmCfg, supervisorMaxTokens)
+	results := sv.runLaneBatch(t, events, state, cfg, lanes, prov, budget)
+
 	sv.mu.Lock()
 	if e, ok := sv.tasks[taskID]; ok {
-		if ep.Phase != "" {
-			e.phase = ep.Phase
+		if e.lanes == nil {
+			e.lanes = map[string]*supervisorLane{}
 		}
-		e.tested = mergeCap(e.tested, ep.Tested, 20)
-		e.excluded = mergeCap(e.excluded, ep.Excluded, 20)
+		for _, r := range results {
+			ln := e.lanes[r.Strategy]
+			if ln == nil {
+				ln = &supervisorLane{}
+				e.lanes[r.Strategy] = ln
+			}
+			ln.rounds++
+			if r.Err != nil {
+				ln.lastErr = r.Err.Error()
+				continue
+			}
+			ln.lastErr = ""
+			ln.phase = r.Episode.Phase
+			ln.assessment = r.Episode.Assessment
+			ln.hints = len(r.Episode.Avoid) + len(r.Episode.Next) + len(r.Episode.Excluded)
+		}
 	}
 	sv.mu.Unlock()
 
-	if ep.RecommendedStrategy != "" && ep.RecommendedStrategy != cfg.Strategy &&
-		sv.srv.autonomy != nil && sv.srv.autonomy.Active("orchestrate") {
-		sv.srv.autonomy.SetTaskStrategy(taskID, ep.RecommendedStrategy)
-		sv.srv.autonomy.RecordDecision(AutonomyDecision{
-			Kind:      "strategy_shift",
-			TaskID:    taskID,
-			Action:    ep.RecommendedStrategy,
-			Summary:   fmt.Sprintf("Supervisor shifted task #%s strategy: %s -> %s", taskID, cfg.Strategy, ep.RecommendedStrategy),
-			Rationale: ep.Assessment,
-		})
-		sv.eng.emitActivity(t, db.Activity{
-			Worker:  "autonomy",
-			Kind:    "text",
-			Summary: fmt.Sprintf("Adaptive supervisor switched strategy from %s to %s", cfg.Strategy, ep.RecommendedStrategy),
-			Detail:  ep.Assessment,
-		})
+	success := 0
+	for _, r := range results {
+		if r.Err != nil {
+			log.Printf("[supervisor] task %s lane %s: %v", taskID, r.Strategy, r.Err)
+			continue
+		}
+		success++
 	}
-
-	if len(ep.Avoid) == 0 && len(ep.Next) == 0 {
-		logSupervisorOutcome(taskID, ep, nil)
+	if success == 0 {
 		return
 	}
-	note := renderSupervisorNote(ep)
+	merged := mergeSupervisorLaneResults(results)
+
+	// The episode is merged into the rolling state by code (sentinel semantics:
+	// the model never rewrites history, it only reports increments).
+	sv.mu.Lock()
+	if e, ok := sv.tasks[taskID]; ok {
+		if merged.Episode.Phase != "" {
+			e.phase = merged.Episode.Phase
+		}
+		for _, r := range results {
+			if r.Err != nil {
+				continue
+			}
+			e.tested = mergeCap(e.tested, r.Episode.Tested, supervisorStateCap)
+			e.excluded = mergeCap(e.excluded, r.Episode.Excluded, supervisorStateCap)
+		}
+	}
+	sv.mu.Unlock()
+
+	// A strategy emphasis is adopted only when at least two supervisors agree.
+	if merged.Episode.RecommendedStrategy != "" && merged.RecommendedVotes >= 2 &&
+		sv.srv.autonomy != nil && sv.srv.autonomy.Active("orchestrate") {
+		prev := sv.srv.autonomy.TaskStrategy(taskID)
+		if prev != merged.Episode.RecommendedStrategy {
+			sv.srv.autonomy.SetTaskStrategy(taskID, merged.Episode.RecommendedStrategy)
+			sv.srv.autonomy.RecordDecision(AutonomyDecision{
+				Kind:      "strategy_shift",
+				TaskID:    taskID,
+				Action:    merged.Episode.RecommendedStrategy,
+				Summary:   fmt.Sprintf("Supervisor panel shifted task #%s strategy emphasis: %s -> %s (%d/%d supervisors agreed)", taskID, orDefault(prev, "auto"), merged.Episode.RecommendedStrategy, merged.RecommendedVotes, merged.LaneCount),
+				Rationale: merged.Episode.Assessment,
+			})
+			sv.eng.emitActivity(t, db.Activity{
+				Worker:  "autonomy",
+				Kind:    "text",
+				Summary: fmt.Sprintf("Supervisor panel shifted strategy emphasis from %s to %s (%d/%d supervisors agreed)", orDefault(prev, "auto"), merged.Episode.RecommendedStrategy, merged.RecommendedVotes, merged.LaneCount),
+				Detail:  merged.Episode.Assessment,
+			})
+		}
+	}
+
+	hints := buildSupervisorHints(merged)
+	if len(hints) == 0 {
+		logSupervisorOutcome(taskID, merged.Episode, nil)
+		return
+	}
+	note := renderSupervisorPanelNote(merged, results)
 	sv.eng.emitActivity(t, db.Activity{Worker: "supervisor", Kind: "text", Summary: note, Detail: note})
-	var hints []string
-	for _, a := range ep.Avoid {
-		hints = append(hints, "[supervisor] do not repeat: "+a)
-	}
-	for _, n := range ep.Next {
-		hints = append(hints, "[supervisor] suggested next step: "+n)
-	}
-	for _, ex := range ep.Excluded {
-		hints = append(hints, "[supervisor] already excluded: "+ex)
-	}
-	if len(hints) > 0 {
-		t.NotifyHint("supervisor", hints)
-	}
-	logSupervisorOutcome(taskID, ep, hints)
+	t.NotifyHint("supervisor", hints)
+	logSupervisorOutcome(taskID, merged.Episode, hints)
 }
 
 // logSupervisorOutcome records what the supervisor did. The model's assessment
@@ -422,11 +861,6 @@ func logSupervisorOutcome(taskID string, ep supervisorEpisode, hints []string) {
 	}
 	slog.Info("[supervisor] injected hints", "task_id", taskID, "phase", ep.Phase, "hints", len(hints), "assessment", ep.Assessment)
 }
-
-const (
-	supervisorLaneV2    = "supervisor"
-	supervisorMaxTokens = 4096
-)
 
 func mergeCap(base, add []string, cap int) []string {
 	seen := map[string]bool{}
@@ -445,10 +879,11 @@ func mergeCap(base, add []string, cap int) []string {
 	return out
 }
 
-func renderSupervisorInputForTask(t *Task, events []db.Activity, state supervisorTask, cfg SupervisorConfig) string {
-	base := renderSupervisorInput(events, state, cfg)
+// activeTaskContext renders the task's active goals and open/running intents
+// once per panel round so every supervisor judges the same context.
+func activeTaskContext(t *Task) string {
 	if t == nil || t.Store == nil {
-		return base
+		return ""
 	}
 	var ctxBuf strings.Builder
 	if goals, err := t.Store.ListByKind(db.KindGoal, 10); err == nil {
@@ -466,9 +901,9 @@ func renderSupervisorInputForTask(t *Task, events []db.Activity, state superviso
 		}
 	}
 	if ctxBuf.Len() == 0 {
-		return base
+		return ""
 	}
-	return "Active task context:\n" + ctxBuf.String() + "\n" + base
+	return "Active task context:\n" + ctxBuf.String()
 }
 
 func renderSupervisorInput(events []db.Activity, state supervisorTask, cfg SupervisorConfig) string {
@@ -498,15 +933,26 @@ func orDefault(s, def string) string {
 	return s
 }
 
-func renderSupervisorNote(ep supervisorEpisode) string {
+func renderSupervisorPanelNote(merged supervisorMerged, results []supervisorLaneResult) string {
 	var sb strings.Builder
-	sb.WriteString("🧭 Supervisor advice (not an operator instruction; reference only, for adjusting direction)\n")
-	fmt.Fprintf(&sb, "Phase: %s · Judgement: %s\n", orDefault(ep.Phase, "-"), ep.Assessment)
+	sb.WriteString("🧭 Supervisor panel advice (advisory only, not an operator instruction; reference for adjusting direction)\n")
+	fmt.Fprintf(&sb, "Phase: %s · %d of %d supervisors answered\n", orDefault(merged.Episode.Phase, "-"), merged.LaneCount, len(results))
+	for _, r := range results {
+		if r.Err != nil {
+			fmt.Fprintf(&sb, "- %s: (failed: %s)\n", r.Strategy, preview(r.Err.Error(), 160))
+			continue
+		}
+		if a := strings.TrimSpace(r.Episode.Assessment); a != "" {
+			fmt.Fprintf(&sb, "- %s: %s\n", r.Strategy, a)
+		}
+	}
 	for _, list := range []struct {
 		title string
 		items []string
 	}{
-		{"do not repeat", ep.Avoid}, {"suggested next step", ep.Next}, {"already excluded", ep.Excluded},
+		{"do not repeat", merged.Episode.Avoid},
+		{"suggested next step", merged.Episode.Next},
+		{"already excluded", merged.Episode.Excluded},
 	} {
 		if len(list.items) > 0 {
 			sb.WriteString(list.title + "：\n")
@@ -514,6 +960,9 @@ func renderSupervisorNote(ep supervisorEpisode) string {
 				sb.WriteString("- " + s + "\n")
 			}
 		}
+	}
+	if merged.Episode.RecommendedStrategy != "" && merged.RecommendedVotes >= 2 {
+		fmt.Fprintf(&sb, "strategy emphasis consensus: %s (%d/%d supervisors)\n", merged.Episode.RecommendedStrategy, merged.RecommendedVotes, merged.LaneCount)
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
@@ -576,16 +1025,51 @@ func parseSupervisorEpisode(text string) (supervisorEpisode, error) {
 
 // ---------- HTTP ----------
 
+type supervisorLaneStatus struct {
+	Strategy       string `json:"strategy"`
+	Phase          string `json:"phase,omitempty"`
+	Running        bool   `json:"running"`
+	SinceLast      int    `json:"since_last"`
+	LastRunUnix    int64  `json:"last_run_unix,omitempty"`
+	Rounds         int    `json:"rounds"`
+	LastHints      int    `json:"last_hints"`
+	LastAssessment string `json:"last_assessment,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
+}
+
 type supervisorTaskStatus struct {
-	TaskID        string   `json:"task_id"`
-	Phase         string   `json:"phase"`
-	Running       bool     `json:"running"`
-	SinceLast     int      `json:"since_last"`
-	LastRunUnix   int64    `json:"last_run_unix"`
-	TestedCount   int      `json:"tested_count"`
-	ExcludedCount int      `json:"excluded_count"`
-	Tested        []string `json:"tested,omitempty"`
-	Excluded      []string `json:"excluded,omitempty"`
+	TaskID        string                 `json:"task_id"`
+	Phase         string                 `json:"phase"`
+	Running       bool                   `json:"running"`
+	SinceLast     int                    `json:"since_last"`
+	LastRunUnix   int64                  `json:"last_run_unix"`
+	TestedCount   int                    `json:"tested_count"`
+	ExcludedCount int                    `json:"excluded_count"`
+	Tested        []string               `json:"tested,omitempty"`
+	Excluded      []string               `json:"excluded,omitempty"`
+	Supervisors   []supervisorLaneStatus `json:"supervisors,omitempty"`
+}
+
+func orderedSupervisorLaneNames(lanes map[string]*supervisorLane) []string {
+	if len(lanes) == 0 {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, name := range append(allSupervisorStrategies(), "cleanup") {
+		if _, ok := lanes[name]; ok {
+			out = append(out, name)
+			seen[name] = true
+		}
+	}
+	var rest []string
+	for name := range lanes {
+		if !seen[name] {
+			rest = append(rest, name)
+		}
+	}
+	sort.Strings(rest)
+	return append(out, rest...)
 }
 
 func (sv *Supervisor) TaskStatuses() []supervisorTaskStatus {
@@ -605,7 +1089,7 @@ func (sv *Supervisor) TaskStatuses() []supervisorTaskStatus {
 		if !st.lastRun.IsZero() {
 			lastUnix = st.lastRun.Unix()
 		}
-		out = append(out, supervisorTaskStatus{
+		status := supervisorTaskStatus{
 			TaskID:        id,
 			Phase:         st.phase,
 			Running:       st.running,
@@ -615,16 +1099,37 @@ func (sv *Supervisor) TaskStatuses() []supervisorTaskStatus {
 			ExcludedCount: len(st.excluded),
 			Tested:        append([]string(nil), st.tested...),
 			Excluded:      append([]string(nil), st.excluded...),
-		})
+		}
+		for _, name := range orderedSupervisorLaneNames(st.lanes) {
+			ln := st.lanes[name]
+			var laneUnix int64
+			if !ln.lastRun.IsZero() {
+				laneUnix = ln.lastRun.Unix()
+			}
+			status.Supervisors = append(status.Supervisors, supervisorLaneStatus{
+				Strategy:       name,
+				Phase:          ln.phase,
+				Running:        ln.running,
+				SinceLast:      ln.sinceLast,
+				LastRunUnix:    laneUnix,
+				Rounds:         ln.rounds,
+				LastHints:      ln.hints,
+				LastAssessment: ln.assessment,
+				LastError:      ln.lastErr,
+			})
+		}
+		out = append(out, status)
 	}
 	return out
 }
 
 type supervisorConfigPayload struct {
 	SupervisorConfig
-	Profiles    []supervisorProfileOpt `json:"profiles"`
-	Strategies  map[string]string      `json:"strategies"`
-	ActiveTasks []supervisorTaskStatus `json:"active_tasks"`
+	Profiles          []supervisorProfileOpt `json:"profiles"`
+	StrategyGuides    map[string]string      `json:"strategy_guides"`
+	StrategyOrder     []string               `json:"strategy_order"`
+	DefaultStrategies []string               `json:"default_strategies"`
+	ActiveTasks       []supervisorTaskStatus `json:"active_tasks"`
 }
 
 type supervisorProfileOpt struct {
@@ -634,10 +1139,12 @@ type supervisorProfileOpt struct {
 
 func (s *Server) supervisorGetConfig(w http.ResponseWriter, r *http.Request) {
 	payload := supervisorConfigPayload{
-		SupervisorConfig: s.supervisor.GetConfig(),
-		Profiles:         []supervisorProfileOpt{},
-		Strategies:       supervisorStrategies,
-		ActiveTasks:      s.supervisor.TaskStatuses(),
+		SupervisorConfig:  s.supervisor.GetConfig(),
+		Profiles:          []supervisorProfileOpt{},
+		StrategyGuides:    supervisorStrategies,
+		StrategyOrder:     allSupervisorStrategies(),
+		DefaultStrategies: allSupervisorStrategies(),
+		ActiveTasks:       s.supervisor.TaskStatuses(),
 	}
 	if s.m != nil && s.m.pg != nil {
 		if ps, err := s.m.pg.ListProfiles(); err == nil {
