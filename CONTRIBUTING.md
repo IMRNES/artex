@@ -30,9 +30,9 @@ endings for Biome and a POSIX shell for the static build. To reproduce a
 clean CI install, run `(cd web && npm ci)` first. The verifier reuses an
 existing `web/node_modules` unless the lockfile is newer.
 
-For each new `test:*` script, add a matching `npm run test:…` step to the
-`web` job in `.github/workflows/ci.yml`. Run `bash scripts/test-verify.sh`
-to check that the local and CI commands agree without installing dependencies.
+CI runs no test suites; the `web` job in `.github/workflows/ci.yml` only runs
+Biome, `tsc --noEmit` and `build:static`. Suites run locally through
+`scripts/verify.sh`.
 
 ## Checking Go dependencies
 
