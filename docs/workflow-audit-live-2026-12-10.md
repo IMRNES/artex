@@ -231,7 +231,47 @@ mencatat apa yang sudah dikerjakan setelahnya.
 | S3 — skill tidak ikut ter-deploy | Selesai. `scripts/sync-skills.sh` mempublikasikan `skills/` dari arsip rilis ke direktori skill panel; `deploy.sh` mode systemd memanggilnya pada setiap deploy, `build.sh` menyertakannya dalam arsip. Arsip tanpa `skills/`, `skills/` kosong, atau direktori tanpa `SKILL.md` ditolak, dan skill yang tidak lagi dibawa rilis dihapus. | `scripts/test-sync-skills.sh`, [production-systemd-migration.md](production-systemd-migration.md) langkah 4 |
 | S5 — task-archive worker mati saat startup | Selesai. `shareDirWithParentGroup` masuk commit (`sandbox/dirgroup_unix.go`), dan `discardInertStageDir` tidak lagi menggagalkan recovery karena satu direktori sisa. | `TestPullDirSharesNewDirectoryWithParentGroup`, `TestRecoverTaskArchiveStagesKeepsInertDirItCannotRemove` |
 
-Yang masih terbuka: S4 (`tasks.status` selama task berjalan), S6 (planner
-menyalahkan prasyarat yang tidak ada), dan S7 (supervisor menyarankan arah yang
-tidak bisa dijalankan). Ketiganya menurunkan kualitas sinyal, bukan menghalangi
-eksekusi.
+Yang masih terbuka (per 10 Desember): S4 (`tasks.status` selama task berjalan),
+S6 (planner menyalahkan prasyarat yang tidak ada), dan S7 (supervisor
+menyarankan arah yang tidak bisa dijalankan). Ketiganya menurunkan kualitas
+sinyal, bukan menghalangi eksekusi.
+
+## Audit ulang dan tindak lanjut — 22 Desember 2026
+
+Audit ulang pada checkout `c5c7e81d` memeriksa kembali alur pentes end-to-end
+(wiring subsystem, supervisor → planner, quiet mode, waiting prerequisites) dan
+menutup tiga temuan yang masih terbuka.
+
+| Temuan | Keadaan sekarang | Bukti |
+| --- | --- | --- |
+| S4 — `tasks.status` tetap `created` | Selesai di kode. Admission menulis `status=running` lewat `ApplyTaskAdmission` (CAS dari `created`), dan `resolvedTaskStatus` melaporkan `running` selama engine `Started` + `ReadyFor`; `created` hanya berlaku sebelum admission. Observasi task 42–49 terjadi sebelum jalur admission ini. | `server/goals.go:admitTask`/`startAdmittedTask`, `server/manager.go:ApplyTaskAdmission` (`SET status=$2 ... WHERE status=$6`), `server/server.go:resolvedTaskStatus`. |
+| S6 — planner menyalahkan prasyarat | Ditolak dengan alasan yang menyebut `kind`/`state` node yang dikutip serta bentuk prasyarat yang diterima (intent paused/blocked, intent `open` dengan `not_before` di masa depan, atau fact `confirmed` dengan `outcome=blocked` + `evidence` + `revisit_condition`), sehingga planner dapat menyesuaikan alih-alih mencoba ID lain secara buta. | `db/planner_progress.go:ValidatePlanningWait`. |
+| S7 — supervisor noise | Panel lima supervisor berjalan bersama; episode digabung kode (dedupe lintas supervisor, item konsensus didahulukan, atribusi per-lens, setiap daftar dibatasi 12 item, fase = suara mayoritas, pergeseran strategi hanya bila ≥2 supervisor sepakat). Hint supervisor kini dilabeli "advisory only (not a graph node)" untuk planner, dan tidak lagi hilang saat quiet mode: `quietSkipEdge` selalu merencanakan bila ada hint trigger yang menunggu. Query `tasks.cleanup_mode` per aktivitas dihapus (dibaca sekali per task). | `server/supervisor.go`, `server/supervisor_panel_test.go`, `server/engine.go:quietSkipEdge`, `server/manager.go:hasPendingHintTrigger`, `agent/planner.go:renderTriggers`, `agent/agentic_guards_test.go`. |
+
+### Temuan baru dari audit ulang
+
+- **N1 (P1, diperbaiki) — hint supervisor dibuang oleh quiet mode.** Hint panel
+  supervisor adalah trigger efemeral (bukan node graph), sedangkan `quietSkipEdge`
+  (default aktif) membuang trigger pada edge round ketika fingerprint goal tetap
+  dan ada pekerjaan berjalan — persis saat supervisor biasanya menyala. Setelah
+  perbaikan, adanya hint trigger memaksa putaran perencanaan nyata, sehingga
+  saran supervisor benar-benar sampai ke planner.
+- **N2 (P2, diperbaiki) — planner diberi tahu hint supervisor "sudah menempel di
+  graph".** `renderTriggers` kini membedakan origin `supervisor` dan menyebutnya
+  advisory (bukan node graph, bukan instruksi operator).
+- **N3 (P3, diperbaiki) — query DB per event aktivitas.** `Observe` menjalankan
+  `SELECT cleanup_mode` untuk setiap `tool_use`/`tool_result`/`text`; kini
+  di-cache per task saat pertama kali dilacak.
+
+### Verifikasi audit ulang
+
+- `go build ./...` dan `go vet ./...` bersih.
+- `go test -short -count=1 ./server ./agent ./db` hijau (termasuk
+  `server/supervisor_panel_test.go` baru: lima lane berjalan konkuren lewat
+  provider barrier, merge konsensus/atribusi/cap, normalisasi config,
+  `Observe` meluncurkan semua lane, payload config).
+- `go test -race -count=1 ./server -run 'TestSupervisor|TestPendingHint'` hijau.
+- Web: `npx tsc --noEmit -p tsconfig.json` bersih, `npm test` 449 lulus,
+  `biome check` bersih pada file yang diubah.
+- Belum dijalankan di sini: engagement live via LLM dan scan target eksternal;
+  bukti runtime tetap mengacu pada bagian 10 Desember di atas.
