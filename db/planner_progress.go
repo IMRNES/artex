@@ -216,7 +216,7 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 			}
 		case kind == KindFact && state == "confirmed" && p.Outcome == "blocked" && strings.TrimSpace(p.Revisit) != "" && strings.TrimSpace(p.Evidence) != "":
 		default:
-			return time.Time{}, fmt.Errorf("node %d is not a scheduled, paused, or evidenced blocked prerequisite", id)
+			return time.Time{}, fmt.Errorf("node %d (%s, state=%s) is not a scheduled, paused, or evidenced blocked prerequisite: cite a paused/blocked intent, a scheduled (future not_before) intent, or a confirmed fact with outcome=blocked plus evidence and revisit_condition", id, kind, state)
 		}
 	}
 	return next, nil

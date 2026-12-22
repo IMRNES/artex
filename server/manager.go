@@ -2647,6 +2647,21 @@ func (t *Task) NotifyCancelled(intentID int64, summary, reason string) {
 	t.Notify()
 }
 
+// hasPendingHintTrigger reports whether a strategic hint trigger (from the
+// supervisor panel, the operator, or cross-task orchestration) is waiting for
+// the next planning round. Hint triggers are not part of the graph fingerprint,
+// so the quiet-mode edge skip must consider them before draining.
+func (t *Task) hasPendingHintTrigger() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "hint" && len(ev.Hints) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // drainTriggers returns and clears the trigger events accumulated since the last round.
 func (t *Task) drainTriggers() []agent.TriggerEvent {
 	t.trigMu.Lock()

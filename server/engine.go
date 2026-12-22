@@ -1108,9 +1108,15 @@ func resetPlannerTimer(timer *time.Timer, d time.Duration) {
 
 // quietSkipEdge reports whether an edge-triggered planning round should be
 // dropped (#79): the open-goal set is unchanged since the last completed round
-// AND active work exists (open or running intents). Fails open (false) on any
-// store error: when in doubt, plan, preserving the pre-quiet-mode behavior.
+// AND active work exists (open or running intents) AND no strategic hint is
+// waiting. Supervisor-panel hints are ephemeral (no graph node), so skipping
+// and draining the queue would silently discard the advice; a pending hint
+// therefore always plans. Fails open (false) on any store error: when in doubt,
+// plan, preserving the pre-quiet-mode behavior.
 func (e *Engine) quietSkipEdge(t *Task) bool {
+	if t.hasPendingHintTrigger() {
+		return false
+	}
 	fp, err := t.Store.OpenGoalFingerprint()
 	if err != nil {
 		return false

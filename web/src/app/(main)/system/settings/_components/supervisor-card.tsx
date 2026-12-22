@@ -13,16 +13,23 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
-import type { SupervisorConfig, SupervisorProfileOption, SupervisorTaskStatus } from "@/lib/types";
+import type {
+  SupervisorConfig,
+  SupervisorLaneStatus,
+  SupervisorProfileOption,
+  SupervisorTaskStatus,
+} from "@/lib/types";
 
-const STRATEGIES = [
-  { value: "steady", label: "Steady" },
-  { value: "validation", label: "Validation" },
-  { value: "offensive", label: "Offensive" },
-  { value: "stealth", label: "Stealth" },
-  { value: "guarded", label: "Guarded" },
-  { value: "cleanup", label: "Cleanup" },
-];
+const PANEL_ORDER = ["steady", "validation", "offensive", "stealth", "guarded"];
+
+const STRATEGY_LABELS: Record<string, string> = {
+  steady: "Steady",
+  validation: "Validation",
+  offensive: "Offensive",
+  stealth: "Stealth",
+  guarded: "Guarded",
+  cleanup: "Cleanup",
+};
 
 const DEFAULT_CFG: SupervisorConfig = {
   enabled: false,
@@ -30,13 +37,31 @@ const DEFAULT_CFG: SupervisorConfig = {
   interval_sec: 120,
   min_actions: 8,
   max_events: 40,
-  strategy: "steady",
+  strategy: "all",
+  strategies: [...PANEL_ORDER],
 };
+
+function initialStrategies(
+  configured: string[] | undefined,
+  defaults: string[] | undefined,
+  order: string[],
+): string[] {
+  if (configured && configured.length > 0) return configured;
+  if (defaults && defaults.length > 0) return defaults;
+  return order;
+}
+
+function laneSuffix(lane: SupervisorLaneStatus): string {
+  if (lane.running) return " · analyzing";
+  if (lane.phase) return ` · ${lane.phase}`;
+  return "";
+}
 
 export function SupervisorCard() {
   const [cfg, setCfg] = React.useState<SupervisorConfig>(DEFAULT_CFG);
+  const [order, setOrder] = React.useState<string[]>([...PANEL_ORDER]);
   const [profiles, setProfiles] = React.useState<SupervisorProfileOption[]>([]);
-  const [strategies, setStrategies] = React.useState<Record<string, string>>({});
+  const [guides, setGuides] = React.useState<Record<string, string>>({});
   const [activeTasks, setActiveTasks] = React.useState<SupervisorTaskStatus[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
@@ -45,16 +70,19 @@ export function SupervisorCard() {
     setLoading(true);
     try {
       const res = await api.supervisorConfig();
+      const nextOrder = res.strategy_order?.length ? res.strategy_order : [...PANEL_ORDER];
+      setOrder(nextOrder);
       setCfg({
         enabled: res.enabled,
         profile_id: res.profile_id,
         interval_sec: res.interval_sec,
         min_actions: res.min_actions,
         max_events: res.max_events,
-        strategy: res.strategy || "steady",
+        strategy: res.strategy || "all",
+        strategies: initialStrategies(res.strategies, res.default_strategies, nextOrder),
       });
       setProfiles(res.profiles ?? []);
-      setStrategies(res.strategies ?? {});
+      setGuides(res.strategy_guides ?? {});
       setActiveTasks(res.active_tasks ?? []);
     } catch {
       // ignore transient errors
@@ -71,7 +99,10 @@ export function SupervisorCard() {
     setSaving(true);
     try {
       const saved = await api.setSupervisorConfig(next);
-      setCfg(saved);
+      setCfg({
+        ...saved,
+        strategies: saved.strategies?.length ? saved.strategies : next.strategies,
+      });
       toast.success(okMsg ?? "Supervisor settings saved");
       await load();
     } catch (e) {
@@ -87,11 +118,39 @@ export function SupervisorCard() {
     void persist(next, enabled ? "Supervisor mode enabled" : "Supervisor mode disabled");
   };
 
-  const selectStrategy = (strategy: string) => {
-    const next = { ...cfg, strategy };
-    setCfg(next);
-    void persist(next, `Supervisor strategy switched: ${strategy}`);
+  const sortByOrder = (names: string[]) => {
+    const rank = (name: string) => {
+      const i = order.indexOf(name);
+      return i < 0 ? order.length : i;
+    };
+    return [...new Set(names)].sort((a, b) => rank(a) - rank(b));
   };
+
+  const toggleStrategy = (name: string) => {
+    const selected = cfg.strategies ?? [];
+    let nextStrategies: string[];
+    if (selected.includes(name)) {
+      if (selected.length <= 1) {
+        toast.message("At least one supervisor must stay enabled");
+        return;
+      }
+      nextStrategies = selected.filter((s) => s !== name);
+    } else {
+      nextStrategies = sortByOrder([...selected, name]);
+    }
+    const next = { ...cfg, strategies: nextStrategies };
+    setCfg(next);
+    void persist(next, `Supervisors running together: ${nextStrategies.join(", ")}`);
+  };
+
+  const runWholePanel = () => {
+    const nextStrategies = sortByOrder(order.filter((s) => s !== "cleanup"));
+    const next = { ...cfg, strategies: nextStrategies };
+    setCfg(next);
+    void persist(next, `All ${nextStrategies.length} supervisors running together`);
+  };
+
+  const selected = sortByOrder((cfg.strategies ?? []).filter((s) => s !== "cleanup"));
 
   return (
     <Card className="mb-4 break-inside-avoid md:mb-6">
@@ -99,7 +158,7 @@ export function SupervisorCard() {
         <div className="flex items-center justify-between gap-2">
           <CardTitle className="flex items-center gap-2 text-base">
             <EyeIcon className="size-4" />
-            Supervisor Mode (LLM Observer)
+            Supervisor Mode (LLM Observer Panel)
           </CardTitle>
           <div className="flex items-center gap-1.5">
             <Badge variant={cfg.enabled ? "default" : "secondary"}>{cfg.enabled ? "Active" : "Off"}</Badge>
@@ -109,8 +168,10 @@ export function SupervisorCard() {
           </div>
         </div>
         <CardDescription>
-          A second LLM watches the redacted tool activity stream, maintains rolling tested/excluded lists per task, and
-          injects strategic hints into the planner when work stalls or loops.
+          Strategy supervisors watch the same redacted tool-activity stream together, each from its own lens (steady,
+          validation, offensive, stealth, guarded). They run in parallel, the code merges their verdicts (identical
+          advice from two or more supervisors becomes a consensus item, single-lens advice is attributed to its
+          supervisor), and the merged advisory is injected into the planner when work stalls or loops.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -118,33 +179,58 @@ export function SupervisorCard() {
           <div className="space-y-0.5">
             <div className="font-medium text-sm">Enable Supervisor Mode</div>
             <p className="text-muted-foreground text-xs">
-              Periodically analyzes active task events and nudges the planner.
+              Periodically analyzes active task events with every selected supervisor and nudges the planner.
             </p>
           </div>
           <Switch checked={cfg.enabled} disabled={loading || saving} onCheckedChange={toggleEnabled} />
         </div>
 
         <div className="space-y-2">
-          <Label className="text-xs">Operating Strategy</Label>
-          <div className="flex flex-wrap gap-1.5">
-            {STRATEGIES.map((s) => (
-              <Button
-                key={s.value}
-                size="sm"
-                variant={cfg.strategy === s.value ? "default" : "outline"}
-                disabled={loading || saving}
-                onClick={() => selectStrategy(s.value)}
-                className="h-7 text-xs"
-              >
-                {s.label}
-              </Button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Label className="text-xs">
+              Supervisors running together ({selected.length} of {order.length})
+            </Label>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              disabled={loading || saving || selected.length === order.length}
+              onClick={runWholePanel}
+            >
+              Run all {order.length}
+            </Button>
           </div>
-          {strategies[cfg.strategy] && (
-            <p className="rounded-md border bg-muted/40 px-2.5 py-2 text-muted-foreground text-xs leading-relaxed">
-              {strategies[cfg.strategy]}
-            </p>
+          <div className="flex flex-wrap gap-1.5">
+            {order.map((name) => {
+              const on = cfg.strategies?.includes(name);
+              return (
+                <Button
+                  key={name}
+                  size="sm"
+                  variant={on ? "default" : "outline"}
+                  disabled={loading || saving}
+                  onClick={() => toggleStrategy(name)}
+                  className="h-7 text-xs"
+                  title={guides[name] ?? name}
+                >
+                  {STRATEGY_LABELS[name] ?? name}
+                </Button>
+              );
+            })}
+          </div>
+          {selected.length > 0 && (
+            <div className="space-y-1 rounded-md border bg-muted/40 px-2.5 py-2 text-muted-foreground text-xs leading-relaxed">
+              {selected.map((name) => (
+                <p key={name}>
+                  <span className="font-medium text-foreground">{STRATEGY_LABELS[name] ?? name}:</span>{" "}
+                  {guides[name] ?? "No guidance recorded for this strategy."}
+                </p>
+              ))}
+            </div>
           )}
+          <p className="text-[11px] text-muted-foreground">
+            Cleanup tasks (tasks.cleanup_mode) always run the dedicated Cleanup supervisor instead of the panel.
+          </p>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
@@ -236,7 +322,7 @@ export function SupervisorCard() {
           {activeTasks.length > 0 ? (
             <div className="space-y-2">
               {activeTasks.map((st) => (
-                <div key={st.task_id} className="space-y-1 rounded-md border px-2.5 py-2 text-xs">
+                <div key={st.task_id} className="space-y-1.5 rounded-md border px-2.5 py-2 text-xs">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-medium font-mono">Task #{st.task_id}</span>
                     {st.phase && (
@@ -253,6 +339,31 @@ export function SupervisorCard() {
                       tested {st.tested_count} · excluded {st.excluded_count}
                     </span>
                   </div>
+                  {st.supervisors && st.supervisors.length > 0 && (
+                    <div className="grid gap-1">
+                      {st.supervisors.map((lane) => (
+                        <div
+                          key={lane.strategy}
+                          className="flex flex-wrap items-center gap-1.5 rounded border px-1.5 py-1 text-[11px]"
+                        >
+                          <Badge variant={lane.running ? "default" : "outline"} className="text-[10px]">
+                            {STRATEGY_LABELS[lane.strategy] ?? lane.strategy}
+                            {laneSuffix(lane)}
+                          </Badge>
+                          {lane.rounds > 0 && (
+                            <span className="text-muted-foreground">
+                              {lane.rounds} round{lane.rounds === 1 ? "" : "s"} · {lane.last_hints} hint
+                              {lane.last_hints === 1 ? "" : "s"}
+                            </span>
+                          )}
+                          {lane.last_error && <span className="text-destructive">error: {lane.last_error}</span>}
+                          {lane.last_assessment && (
+                            <span className="w-full truncate text-muted-foreground">{lane.last_assessment}</span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {st.excluded && st.excluded.length > 0 && (
                     <p className="truncate text-[11px] text-muted-foreground">
                       Excluded: {st.excluded.slice(-3).join(", ")}
