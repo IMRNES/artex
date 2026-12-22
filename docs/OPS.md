@@ -145,10 +145,9 @@ ARTEX reads state back from the bank, so no data migration is involved; the bank
 itself can be removed with `DELETE /v1/default/banks/<id>`.
 
 When Postgres is not configured, database-dependent tests skip themselves; that is
-expected. Set `ARTEX_PG_DSN` to run them. `.github/workflows/suites.yml` runs
-`go test -p 1 ./...` against a Postgres service, with suffixed per-package
-databases (`SuffixTestDatabase`). `ci.yml` is the deploy gate and only compiles
-and lints, so a suite failure shows up in the `suites` workflow, not there.
+expected. Set `ARTEX_PG_DSN` to run them. CI runs no test suites: `ci.yml` is the
+deploy gate and only compiles and lints. Run the suites locally with
+`scripts/verify.sh`.
 
 ## Rotating `jwt.key` and `secret.key`
 
