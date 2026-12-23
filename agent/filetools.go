@@ -79,6 +79,17 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 	// Every file system access of the call, from opening the working directory on,
 	// runs as the executor when the privilege drop is active (filetools_identity.go).
 	idErr := RunAsFileToolIdentity(func() {
+		if sourceDir, rewrittenIn, ok := auditSourceTarget(t.Name(), t.base, dir, in); ok {
+			sw, oerr := openWorkRoot(t.base, sourceDir)
+			if oerr != nil {
+				res = actool.Errorf(fmt.Sprintf("Error: %s cannot open audit source directory: %v", t.Name(), oerr))
+				return
+			}
+			defer sw.Close()
+			res, err = t.run(sw, rewrittenIn, tc)
+			capture = sw.captured
+			return
+		}
 		w, oerr := openWorkRoot(t.base, dir)
 		if oerr != nil {
 			res = actool.Errorf(fmt.Sprintf("Error: %s cannot run: %v", t.Name(), oerr))
@@ -97,6 +108,108 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 		res = actool.Text(actool.Capture(tc, res.Flatten()))
 	}
 	return res, err
+}
+
+// auditSourceTarget checks whether a read-only file tool (Read/LS/Glob/Grep) in an
+// audit_mode task is addressing the task's sibling source tree (tasks/<id>/source) via
+// ../source, <taskDir>/source, or /workspace/source. When it does, it returns the
+// absolute source directory and a copy of input with the path rewritten relative to
+// that root so openWorkRoot confines access strictly inside tasks/<id>/source (read-only).
+func auditSourceTarget(toolName, base, dir string, in json.RawMessage) (sourceDir string, rewritten json.RawMessage, ok bool) {
+	var field string
+	switch toolName {
+	case "Read":
+		field = "file_path"
+	case "LS", "Glob", "Grep":
+		field = "path"
+	default:
+		return "", nil, false
+	}
+	if strings.TrimSpace(dir) == "" || strings.TrimSpace(base) == "" {
+		return "", nil, false
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", nil, false
+	}
+	absBase, err := filepath.Abs(base)
+	if err != nil {
+		return "", nil, false
+	}
+	relToBase, err := filepath.Rel(absBase, absDir)
+	if err != nil || !filepath.IsLocal(relToBase) {
+		return "", nil, false
+	}
+	parts := strings.Split(filepath.ToSlash(relToBase), "/")
+	if len(parts) < 2 || parts[0] != "tasks" {
+		return "", nil, false
+	}
+	var taskID int64
+	if _, err := fmt.Sscanf(parts[1], "%d", &taskID); err != nil || taskID <= 0 {
+		return "", nil, false
+	}
+	if !taskIsAudit(taskID) {
+		return "", nil, false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(in, &fields); err != nil || fields == nil {
+		return "", nil, false
+	}
+	rawPath, exists := fields[field]
+	if !exists {
+		return "", nil, false
+	}
+	var p string
+	if err := json.Unmarshal(rawPath, &p); err != nil || strings.TrimSpace(p) == "" {
+		return "", nil, false
+	}
+
+	taskDir := filepath.Join(absBase, "tasks", parts[1])
+	srcDir := filepath.Join(taskDir, "source")
+	sub, matched := matchAuditSourcePath(absDir, srcDir, p)
+	if !matched {
+		return "", nil, false
+	}
+	encoded, err := json.Marshal(sub)
+	if err != nil {
+		return "", nil, false
+	}
+	fields[field] = encoded
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return "", nil, false
+	}
+	return srcDir, out, true
+}
+
+func matchAuditSourcePath(absDir, srcDir, p string) (rel string, ok bool) {
+	if strings.ContainsRune(p, 0) {
+		return "", false
+	}
+	if filepath.IsAbs(p) {
+		cp := path.Clean(filepath.ToSlash(p))
+		if cp == "/workspace/source" {
+			return ".", true
+		}
+		if sub, matched := strings.CutPrefix(cp, "/workspace/source/"); matched {
+			sub = filepath.Clean(filepath.FromSlash(sub))
+			if filepath.IsLocal(sub) {
+				return sub, true
+			}
+			return "", false
+		}
+		r, err := filepath.Rel(srcDir, filepath.Clean(p))
+		if err != nil || !filepath.IsLocal(r) {
+			return "", false
+		}
+		return r, true
+	}
+	joined := filepath.Clean(filepath.Join(absDir, p))
+	r, err := filepath.Rel(srcDir, joined)
+	if err != nil || !filepath.IsLocal(r) {
+		return "", false
+	}
+	return r, true
 }
 
 // workRoot is the run's working directory opened as an os.Root. dir is the path the
