@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -104,6 +106,66 @@ type daytonaTask struct {
 	// of silently running under the old one.
 	scopeHash string
 	cleanupMu sync.Mutex
+
+	// syncMu guards what this sandbox is known to hold (pushed files, created
+	// directories). Every exec pushes the task tree first; a task tree grows to
+	// tens of thousands of files (every intent and tool spill), so remembering
+	// what the sandbox already has turns the per-exec upload from the whole tree
+	// into the changed files only. A fresh sandbox starts empty and gets it all.
+	syncMu sync.Mutex
+	pushed map[string]daytonaPushedFile // local absolute path -> uploaded content
+	dirs   map[string]bool              // remote directory paths already created
+}
+
+// daytonaPushedFile is the content one local path had when the sandbox last
+// received it (pushed or pulled), used to skip unchanged files on the next
+// push. Size and mtime are the file's identity for this purpose (as rsync's
+// quick check): any rewrite changes at least the mtime.
+type daytonaPushedFile struct {
+	Size    int64
+	ModTime int64
+}
+
+// alreadyPushed reports whether the sandbox holds info's content for path.
+func (dt *daytonaTask) alreadyPushed(path string, info os.FileInfo) bool {
+	if info == nil {
+		return false
+	}
+	dt.syncMu.Lock()
+	p, ok := dt.pushed[path]
+	dt.syncMu.Unlock()
+	return ok && p.Size == info.Size() && p.ModTime == info.ModTime().UnixNano()
+}
+
+// markPushed records that the sandbox holds the content of path as it is now.
+func (dt *daytonaTask) markPushed(path string, info os.FileInfo) {
+	if info == nil {
+		return
+	}
+	dt.syncMu.Lock()
+	if dt.pushed == nil {
+		dt.pushed = map[string]daytonaPushedFile{}
+	}
+	dt.pushed[path] = daytonaPushedFile{Size: info.Size(), ModTime: info.ModTime().UnixNano()}
+	dt.syncMu.Unlock()
+}
+
+// remoteDirKnown reports whether dir was already created on this sandbox.
+func (dt *daytonaTask) remoteDirKnown(dir string) bool {
+	dt.syncMu.Lock()
+	ok := dt.dirs[dir]
+	dt.syncMu.Unlock()
+	return ok
+}
+
+// markRemoteDir records that dir exists on this sandbox.
+func (dt *daytonaTask) markRemoteDir(dir string) {
+	dt.syncMu.Lock()
+	if dt.dirs == nil {
+		dt.dirs = map[string]bool{}
+	}
+	dt.dirs[dir] = true
+	dt.syncMu.Unlock()
 }
 
 // taskLock is a per-task mutex with a reference count, so an idle task does not
@@ -850,10 +912,16 @@ func (b *DaytonaBackend) killProcesses(ctx context.Context, dt *daytonaTask) err
 
 // pushWorkspace mirrors the local task directory into the sandbox.
 //
-// It uploads the whole tree rather than diffing: the tree is a task workspace
-// (source, evidence, notes), not a repository, and a wrong diff would silently
-// run a command against stale files. An empty or missing local directory is not
-// an error: the sandbox keeps whatever it already has.
+// It uploads only what the sandbox does not already hold: a file whose size and
+// mtime match what this sandbox last received (pushed, or pulled back from it)
+// is skipped, together with directories already created. A fresh sandbox
+// starts with an empty memory and receives the whole tree. An empty or missing
+// local directory is not an error: the sandbox keeps whatever it already has.
+//
+// A file the runner user cannot read (the panel writes tool-output spills
+// 0600 under its own uid; the runner is a separate user) is skipped with a log
+// line instead of failing the exec: one unreadable file used to fail the whole
+// push, leaving the task's sandbox unusable for every command.
 func (b *DaytonaBackend) pushWorkspace(ctx context.Context, dt *daytonaTask, local string) error {
 	entries, err := daytonaLocalTree(local)
 	if err != nil {
@@ -870,14 +938,30 @@ func (b *DaytonaBackend) pushWorkspace(ctx context.Context, dt *daytonaTask, loc
 	for _, e := range entries {
 		remote := path.Join(b.cfg.RemoteWorkspace, filepath.ToSlash(e.rel))
 		if e.dir {
+			if dt.remoteDirKnown(remote) {
+				continue
+			}
 			if err := b.ensureRemoteDir(sctx, dt, remote); err != nil {
 				return err
 			}
+			dt.markRemoteDir(remote)
+			continue
+		}
+		info, ierr := os.Lstat(e.abs)
+		if ierr != nil {
+			continue // vanished between the walk and the upload
+		}
+		if dt.alreadyPushed(e.abs, info) {
 			continue
 		}
 		if err := b.uploadFile(sctx, dt, e.abs, remote); err != nil {
+			if errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) {
+				log.Printf("[runner] workspace push skipped %s: %v", e.abs, err)
+				continue
+			}
 			return err
 		}
+		dt.markPushed(e.abs, info)
 	}
 	return nil
 }
@@ -941,9 +1025,41 @@ func (b *DaytonaBackend) pullDir(ctx context.Context, dt *daytonaTask, remote, l
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(localPath, data, 0o644); err != nil {
+		if err := writePulledFile(localPath, data); err != nil {
 			return err
 		}
+		if info, ierr := os.Lstat(localPath); ierr == nil {
+			// The sandbox holds exactly this content; the next push must not
+			// upload it back just because the pull refreshed the local mtime.
+			dt.markPushed(localPath, info)
+		}
+	}
+	return nil
+}
+
+// writePulledFile writes one file pulled from the sandbox into the local
+// workspace. It writes a temporary file in the same directory and renames it
+// over the target: the directory is group-writable, so the replace works even
+// when the existing file belongs to the panel under another uid (os.WriteFile
+// in place would fail with EACCES), and the file lands group-readable and
+// group-writable like the rest of the shared task tree.
+func writePulledFile(localPath string, data []byte) error {
+	dir := filepath.Dir(localPath)
+	tmp, err := os.CreateTemp(dir, ".artex-pull-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	_, werr := tmp.Write(data)
+	cerr := tmp.Chmod(0o664)
+	xerr := tmp.Close()
+	if err := errors.Join(werr, cerr, xerr); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, localPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
 	}
 	return nil
 }

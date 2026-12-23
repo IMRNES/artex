@@ -3,6 +3,8 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -109,9 +111,27 @@ func SpillHooks(hooks harness.HookRunner, dir string) harness.HookRunner {
 	return spillHooks{inner: hooks, share: share, dir: dir}
 }
 
-// Capture writes files as 0600. Share only regular spill files with the
-// runner's supplementary group; never follow a workspace symlink.
+// shareSandboxSpillFiles shares the spill files of dir with the runner's
+// supplementary group. Capture writes them 0600 under the panel's uid, so the
+// runner (a separate user in the same group) can only read them once their
+// mode carries the group bits; the runner uploads the whole task tree into the
+// sandbox before every command, and one unreadable 0600 file failing that push
+// takes the task's sandbox down until someone fixes the mode by hand.
+//
+// Only regular files this user owns are chmod'ed: chmod on a file created by
+// another user (the runner's own pulls land in the same directories, e.g.
+// cmd-output) fails with EPERM. That failure must not abort the loop — an
+// early return left every later 0600 spill unshared, which is exactly how the
+// spills below a runner-owned file got stuck. Never follow a workspace symlink.
 func shareSandboxSpillFiles(dir string) error {
+	return shareSpillDir(dir, spillFileOwnedByCurrentUser)
+}
+
+// shareSpillDir chmods every regular file of dir that owned accepts to 0660,
+// skipping files already group-readable and group-writable. The ownership test
+// is a seam for tests (on Unix a file can only be created under the process's
+// own uid).
+func shareSpillDir(dir string, owned func(os.FileInfo) bool) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -125,14 +145,31 @@ func shareSandboxSpillFiles(dir string) error {
 		if !entry.Type().IsRegular() {
 			continue
 		}
+		info, err := entry.Info()
+		if err != nil {
+			continue // vanished while listing: nothing to share
+		}
+		if !owned(info) {
+			continue // not ours to chmod; readable by its owner's mode already
+		}
+		if info.Mode().Perm()&0o660 == 0o660 {
+			continue // already shared
+		}
 		if err := root.Chmod(entry.Name(), 0o660); err != nil {
-			return err
+			slog.Warn("[agent] failed to share spill file", "dir", dir, "file", entry.Name(), "err", err)
 		}
 	}
 	return nil
 }
 
+// PreToolUse shares the directory before the tool runs, so a spill written
+// since the last tool call — a background task's output, or a spill from a
+// goroutine that landed after the PostToolUse that would have shared it — is
+// readable by the command the model is about to run.
 func (h spillHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
+	if err := h.share(h.dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("[agent] failed to share spill files", "dir", h.dir, "err", err)
+	}
 	if h.inner != nil {
 		return h.inner.PreToolUse(ctx, name, input)
 	}

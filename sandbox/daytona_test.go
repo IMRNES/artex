@@ -23,14 +23,16 @@ import (
 // exercise URL construction, which is where most of this backend's bugs would
 // live.
 type fakeDaytona struct {
-	t   *testing.T
-	key string
-
+	t         *testing.T
+	key       string
 	mu        sync.Mutex
 	sandboxes map[string]*fakeSandbox
 	created   int
 	deleted   []string
 	stopped   []string
+	// uploads counts /files/upload calls per remote path, so a test can assert
+	// a push skipped what the sandbox already holds.
+	uploads map[string]int
 
 	// createState is the state the next created sandbox reports before it
 	// flips to started; empty means started immediately.
@@ -64,7 +66,7 @@ type fakeSandbox struct {
 
 func newFakeDaytona(t *testing.T) (*fakeDaytona, *httptest.Server) {
 	t.Helper()
-	f := &fakeDaytona{t: t, key: "test-key", sandboxes: map[string]*fakeSandbox{}}
+	f := &fakeDaytona{t: t, key: "test-key", sandboxes: map[string]*fakeSandbox{}, uploads: map[string]int{}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	return f, srv
@@ -280,6 +282,7 @@ func (f *fakeDaytona) serveToolbox(w http.ResponseWriter, r *http.Request, sb *f
 		io.WriteString(w, data)
 	case p == "/files/upload" && r.Method == http.MethodPost:
 		path := r.URL.Query().Get("path")
+		f.uploads[path]++
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -1066,5 +1069,124 @@ func TestDaytonaExecResolvesProxyPerExec(t *testing.T) {
 	}
 	if !strings.HasSuffix(seen[len(seen)-1], ":9999") {
 		t.Fatalf("proxy not re-resolved per exec: %v", seen)
+	}
+}
+
+// The push remembers what the sandbox holds: an unchanged file is not uploaded
+// again, a changed one is, and the pull's own writes do not bounce back up on
+// the next exec.
+func TestDaytonaPushUploadsOnlyChangedFiles(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	if err := os.MkdirAll(filepath.Join(ws, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(ws, "notes", "keep.txt")
+	change := filepath.Join(ws, "notes", "change.txt")
+	if err := os.WriteFile(keep, []byte("same"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(change, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Add(-time.Minute)
+	for _, p := range []string{keep, change} {
+		if err := os.Chtimes(p, base, base); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := func() {
+		t.Helper()
+		if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+			t.Fatalf("exec: %v", err)
+		}
+	}
+	exec()
+	if f.uploads["/workspace/notes/keep.txt"] != 1 || f.uploads["/workspace/notes/change.txt"] != 1 {
+		t.Fatalf("first push uploads = %v, want each file once", f.uploads)
+	}
+	exec()
+	if f.uploads["/workspace/notes/keep.txt"] != 1 || f.uploads["/workspace/notes/change.txt"] != 1 {
+		t.Fatalf("second push re-uploaded unchanged files: %v", f.uploads)
+	}
+	if err := os.WriteFile(change, []byte("two!"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(change, base.Add(time.Second), base.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	exec()
+	if f.uploads["/workspace/notes/keep.txt"] != 1 {
+		t.Errorf("unchanged file uploaded again: %v", f.uploads)
+	}
+	if f.uploads["/workspace/notes/change.txt"] != 2 {
+		t.Errorf("changed file uploads = %d, want 2", f.uploads["/workspace/notes/change.txt"])
+	}
+}
+
+// One file the runner cannot read (the panel's 0600 spill) must not fail the
+// whole push: the rest of the tree still reaches the sandbox.
+func TestDaytonaPushSkipsUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file; the unreadable-file case needs a normal user")
+	}
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	good := filepath.Join(ws, "good.txt")
+	secret := filepath.Join(ws, "output-1-1.txt")
+	if err := os.WriteFile(good, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, []byte("spill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(secret, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(secret, 0o600) })
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatalf("exec failed on an unreadable local file: %v", err)
+	}
+	if f.uploads["/workspace/good.txt"] != 1 {
+		t.Errorf("readable file was not uploaded: %v", f.uploads)
+	}
+	if f.uploads["/workspace/output-1-1.txt"] != 0 {
+		t.Errorf("unreadable file was uploaded: %v", f.uploads)
+	}
+}
+
+// A pulled file is written group-writable for the panel and replaces the
+// target by rename, so a pre-existing file with restrictive permissions does
+// not make the pull fail.
+func TestDaytonaPullWritesGroupWritableFile(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	b := newTestDaytona(t, f, srv)
+	f.execFunc = func(sb *fakeSandbox, body map[string]any) (int, string) {
+		sb.files["/workspace/out.txt"] = "found"
+		return 0, ""
+	}
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	if err := os.MkdirAll(ws, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "out.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	p := filepath.Join(ws, "out.txt")
+	data, err := os.ReadFile(p)
+	if err != nil || string(data) != "found" {
+		t.Fatalf("pulled file = %q (%v), want %q", data, err, "found")
+	}
+	fi, err := os.Lstat(p)
+	if err != nil || fi.Mode().Perm() != 0o664 {
+		t.Fatalf("pulled file mode = %v (%v), want 0664", fi.Mode().Perm(), err)
 	}
 }
