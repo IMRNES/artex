@@ -5,11 +5,19 @@
     "redirects to.*test=<script>"
   ],
   "waf_block_indicators": [
+    "attention required! \\| cloudflare",
+    "sorry, you have been blocked",
+    "you are unable to access",
+    "error 1020|error code: 1020",
+    "cf-error-details",
+    "cf-mitigated",
     "cloudflare ray id",
+    "challenges\\.cloudflare\\.com",
     "incapsula incident id",
     "the requested url was rejected",
     "sucuri website firewall",
     "sorry, your request has been blocked",
+    "mod_security|modsecurity",
     "406 not acceptable"
   ],
   "honeypot_indicators": [

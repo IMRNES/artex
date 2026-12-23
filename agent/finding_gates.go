@@ -37,8 +37,19 @@ Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
 - Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
 
+// wafBlockGuidance teaches the WAF-block rule that keeps a Cloudflare/edge block
+// page from turning into a phantom blocker: the payload never reached the
+// application, so the answer is negative for that vector, not "blocked" and not
+// a vulnerability. It is code-owned so a prompt override cannot remove it, and it
+// is appended to the finding gate tail (worker/pentest/chat) and the planner
+// system prompt.
+const wafBlockGuidance = `WAF / CDN block pages are a negative result, not a blocker:
+- A request rejected before the application by a WAF or CDN (HTTP 403/406/429 with a Cloudflare block page — "Attention Required! | Cloudflare", "Sorry, you have been blocked", "Error 1020", a Cloudflare Ray ID, "Cf-Mitigated: challenge" — or an Imperva/Sucuri/AWS WAF/ModSecurity block page) never reached the target code. It is not evidence of a vulnerability and it is NOT an environmental blocker: do not try to get past it.
+- Record it once as a negative fact for that exact (host, path, parameter, method) with outcome="negative", observation_scope filled in, and the WAF name plus status code in the detail, then close the matching hypothesis with close_reason="403_cloudflare" (or waf_blocked) and move on. Do not re-test that endpoint/vector with other SQL keywords, encodings, comments, casing, or a different tool replaying the same blocked payload; do not call ask_operator about the WAF; do not stop the intent and do not leave a goal open waiting on it. A vector whose payloads are all WAF-blocked is tested-out for that vector (not a finding, not a blocker) — the goal remains open only for the vectors that can still be tested.
+- Only a response that shows the application processed the payload (different content, a database error, a timing delay, returned data) is testable evidence. Getting a 403 from the WAF is the defense working, not a vulnerability.`
+
 // findingGateTail is the code-owned copy of the adversarial gate appended to the
 // rendered system prompt after the editable body, guaranteed present regardless
 // of how the DB body is edited. It ends with a period exactly as the inlined
 // template text did.
-const findingGateTail = "\n" + findingGateAdversarial
+const findingGateTail = "\n" + findingGateAdversarial + "\n\n" + wafBlockGuidance
