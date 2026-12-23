@@ -133,6 +133,11 @@ type Server struct {
 	modelLookupIP       func(ctx context.Context, host string) ([]netip.Addr, error)
 	modelDialContext    func(ctx context.Context, network, addr string) (net.Conn, error)
 	modelRootCAs        *x509.CertPool
+	// modelDNS caches the model endpoint hosts the URL guard resolves on every
+	// LLM request (modelDNSCache in server_mgmt.go); guarded by modelDNSMu and
+	// created on first use.
+	modelDNSMu sync.Mutex
+	modelDNS   *modelDNSCache
 
 	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
 	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
