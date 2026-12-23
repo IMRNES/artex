@@ -1484,6 +1484,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/batch/{id}", perm.Authenticated, s.batchDetail)
 	s.handle(mux, "GET /api/batch", perm.Authenticated, s.batchList)
 	s.handle(mux, "POST /api/codeaudit/upload", perm.Authenticated, s.caUpload)
+	s.handle(mux, "POST /api/codeaudit/clone", perm.Authenticated, s.caClone)
 	s.handle(mux, "GET /api/codeaudit/uploads", perm.Authenticated, s.caUploadsList)
 	s.handle(mux, "DELETE /api/codeaudit/uploads/{id}", perm.Authenticated, s.caUploadDelete)
 	s.handle(mux, "POST /api/codeaudit/task", perm.Authenticated, s.caCreateTask)

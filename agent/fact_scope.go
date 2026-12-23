@@ -160,10 +160,13 @@ func normalizeFactObservationScope(in *FactObservationScope) (*FactObservationSc
 	}
 	if in.StatusCode != nil {
 		sc := *in.StatusCode
-		if sc < 100 || sc > 599 {
-			return nil, fmt.Errorf("observation_scope.status_code must be between 100 and 599 (got %d)", sc)
+		// Treat 0 as "not applicable / omitted" (common on non-HTTP / source-audit facts).
+		if sc != 0 {
+			if sc < 100 || sc > 599 {
+				return nil, fmt.Errorf("observation_scope.status_code must be between 100 and 599 (got %d)", sc)
+			}
+			out.StatusCode = &sc
 		}
-		out.StatusCode = &sc
 	}
 	if len(in.UntestedDimensions) > 0 {
 		seen := make(map[string]bool, len(in.UntestedDimensions))

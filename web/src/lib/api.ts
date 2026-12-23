@@ -1868,6 +1868,7 @@ export const api = {
     ),
   checkUpdate: (force = false) => get<UpdateCheck>(`/update/check${force ? "?force=1" : ""}`),
   // Returns 202 immediately; the download runs in the background and reports progress via /api/update/stream.,
+  codeAuditCloneRepo: (url: string) => post<CodeUpload>("/codeaudit/clone", { url }),
   codeAuditCreateTask: (uploadId: string, focus?: string) =>
     post<{ task_id: string; name: string; source: string }>("/codeaudit/task", {
       upload_id: uploadId,

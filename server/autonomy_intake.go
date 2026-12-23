@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	neturl "net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -493,7 +495,33 @@ func (s *Server) createAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if strings.EqualFold(plan.SafetyProfile.ScopeStrictness, "strict") && len(roePolicy.AllowedHosts) == 0 && !aiAutoScopeEnabled(s.autonomy) {
+	repoURL, repoSlug, isGitRepo := findPublicGitRepoURL(req.Input + " " + plan.Description)
+	if isGitRepo {
+		// Clone directly into the task's source dir and switch to static audit mode
+		// so the agent analyzes local code instead of probing github.com/gitlab.com.
+		s.ensureCodeAuditTables()
+		dest := filepath.Join(s.m.dir, "tasks", t.ID, "source")
+		files, total, _, cerr := caClonePublicRepo(r.Context(), repoURL, dest)
+		if cerr != nil {
+			_, _ = s.m.DeleteTask(t.ID, DeleteTaskOptions{})
+			writeErr(w, 400, fmt.Sprintf("failed to clone repository %s: %v", repoURL, cerr))
+			return
+		}
+		rel := "tasks/" + t.ID + "/source"
+		auditGoal := fmt.Sprintf(caAuditGoal, t.ID, "\nRepository cloned from "+repoURL+".\nOriginal request: "+strings.TrimSpace(req.Input))
+		if _, err := s.m.PG().Exec(
+			`UPDATE tasks SET audit_mode=true, source_path=$2, goal=$3 WHERE id=$1`,
+			mustInt64(t.ID), rel, auditGoal,
+		); err != nil {
+			_, _ = s.m.DeleteTask(t.ID, DeleteTaskOptions{})
+			writeErr(w, 500, "failed to configure cloned audit task: "+err.Error())
+			return
+		}
+		plan.Goal = auditGoal
+		log.Printf("[codeaudit] auto-cloned %s (%s, %d files / %.1f MB) → audit task #%s", repoURL, repoSlug, files, float64(total)/(1<<20), t.ID)
+	}
+
+	if !isGitRepo && strings.EqualFold(plan.SafetyProfile.ScopeStrictness, "strict") && len(roePolicy.AllowedHosts) == 0 && !aiAutoScopeEnabled(s.autonomy) {
 		for _, tok := range strings.Fields(req.Input + " " + plan.Description) {
 			tok = strings.Trim(tok, ".,;:()[]<>\"'")
 			if u, uerr := neturl.Parse(tok); uerr == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
@@ -502,7 +530,7 @@ func (s *Server) createAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if s.m != nil && s.m.assets != nil {
+	if !isGitRepo && s.m != nil && s.m.assets != nil {
 		taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
 		if taskNum > 0 {
 			for _, tok := range strings.Fields(req.Input + " " + plan.Description) {

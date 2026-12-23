@@ -6,7 +6,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { FileCode2Icon, FolderArchiveIcon, Loader2Icon, Trash2Icon, UploadIcon } from "lucide-react";
+import { FileCode2Icon, FolderArchiveIcon, GitBranchIcon, Loader2Icon, Trash2Icon, UploadIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -30,6 +30,8 @@ export default function CodeAuditPage() {
   const [uploads, setUploads] = React.useState<CodeUpload[]>([]);
   const [file, setFile] = React.useState<File | null>(null);
   const [progress, setProgress] = React.useState(-1); // -1=idle, 0-100=uploading
+  const [repoUrl, setRepoUrl] = React.useState("");
+  const [cloning, setCloning] = React.useState(false);
   const [focus, setFocus] = React.useState("");
   const [creating, setCreating] = React.useState("");
 
@@ -62,6 +64,22 @@ export default function CodeAuditPage() {
     }
   };
 
+  const cloneRepo = async () => {
+    const trimmed = repoUrl.trim();
+    if (!trimmed) return;
+    setCloning(true);
+    try {
+      const result = await api.codeAuditCloneRepo(trimmed);
+      toast.success(`Cloned ${result.filename} (${result.file_count} files / ${fmtSize(result.total_bytes)})`);
+      setRepoUrl("");
+      load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Clone failed");
+    } finally {
+      setCloning(false);
+    }
+  };
+
   const createTask = (u: CodeUpload) => {
     setCreating(u.id);
     api
@@ -90,6 +108,42 @@ export default function CodeAuditPage() {
           conclusions are supported by source-code evidence.
         </p>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <GitBranchIcon className="size-4" /> Clone Public Git Repository
+          </CardTitle>
+          <CardDescription>
+            Shallow-clone a public HTTPS repository (GitHub, GitLab, Bitbucket, Codeberg, or any HTTPS *.git URL) into
+            the local workspace for static code audit / bug bounty research. `.git` metadata and symlinks are stripped.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="min-w-64 flex-1">
+              <Label className="text-xs">Public Repository URL</Label>
+              <Input
+                className="mt-1"
+                placeholder="https://github.com/owner/repo.git"
+                value={repoUrl}
+                onChange={(e) => setRepoUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !cloning && repoUrl.trim()) void cloneRepo();
+                }}
+              />
+            </div>
+            <Button onClick={cloneRepo} disabled={!repoUrl.trim() || cloning}>
+              {cloning ? (
+                <Loader2Icon className="mr-1 size-4 animate-spin" />
+              ) : (
+                <GitBranchIcon className="mr-1 size-4" />
+              )}
+              {cloning ? "Cloning…" : "Clone Repository"}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

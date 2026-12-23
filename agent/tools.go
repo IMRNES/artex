@@ -1864,7 +1864,9 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			// A finding closes a goal only when server-side verification confirms at least
 			// one bound traffic_ref matching the finding's asset host (#124, P4.3).
 			// Lookup errors fail closed; unbound findings remain saved and visible.
-			if evidenceNode.Kind == db.KindFinding {
+			// Source-audit tasks have no HTTP traffic, so confirmed findings may close
+			// goals directly once triage filtering above passes.
+			if evidenceNode.Kind == db.KindFinding && !taskIsAudit(t.taskID) {
 				check, err := t.ts.VerifyFindingProofForNode(ctx, evidenceNode.ID, t.trafficProofChecker)
 				if err != nil {
 					return actool.Errorf(fmt.Sprintf("prove_goal refused (fail-closed): finding %d proof verification unavailable (%v). Goal %d stays open.", ev, err, goal)), nil
