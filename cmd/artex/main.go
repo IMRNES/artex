@@ -384,12 +384,16 @@ func run() int {
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
+	// Request contexts derive from httpBaseCtx, cancelled at shutdown so the
+	// long-lived event streams end and Shutdown can drain (see below).
+	httpBaseCtx, httpBaseCancel := context.WithCancel(context.Background())
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Minute,
 		IdleTimeout:       2 * time.Minute,
+		BaseContext:       func(net.Listener) context.Context { return httpBaseCtx },
 	}
 
 	go func() {
@@ -403,6 +407,12 @@ func run() int {
 	<-ctx.Done()
 
 	slog.Info("shutting down")
+	// Request contexts derive from httpBaseCtx so the drain can end live
+	// streams: the SSE handlers only return when their request context is
+	// cancelled (Shutdown does not cancel them), so without this every stop
+	// waited out the full timeout and logged "http shutdown failed: context
+	// deadline exceeded".
+	httpBaseCancel()
 	// Close the listener before draining. Otherwise a request accepted during
 	// the drain can start a detached run, and mgr.Close runs while that run
 	// is still writing.

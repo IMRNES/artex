@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/agent/intel"
@@ -126,7 +125,7 @@ func (s *Server) CritiqueTaskPlan(ctx context.Context, t *Task) (PlanCritique, e
 		}
 	}
 
-	lctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	lctx, cancel := context.WithTimeout(ctx, autonomyLLMCallTimeout)
 	defer cancel()
 	lctx = llmrec.WithWorker(lctx, "autonomy")
 	text, err := s.llmGenerate(lctx, s.autonomyProfileID(), critiqueSystemPrompt, sb.String(), 2048)

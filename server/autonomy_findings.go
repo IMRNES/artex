@@ -7,7 +7,6 @@ import (
 	"log"
 	"runtime/debug"
 	"strings"
-	"time"
 
 	"github.com/Autumn-27/artex/agent/intel"
 	"github.com/Autumn-27/artex/db"
@@ -154,7 +153,7 @@ func (s *Server) decidePostFindingAction(ctx context.Context, f *db.DBFinding, r
 		}
 	}
 
-	lctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	lctx, cancel := context.WithTimeout(ctx, autonomyLLMCallTimeout)
 	defer cancel()
 	lctx = llmrec.WithWorker(lctx, "autonomy")
 	text, err := s.llmGenerate(lctx, s.autonomyProfileID(), postFindingSystemPrompt, sb.String(), 2048)

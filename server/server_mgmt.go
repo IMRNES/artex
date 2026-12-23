@@ -2604,7 +2604,97 @@ func (s *Server) lookupModelIPs(ctx context.Context, host string) ([]netip.Addr,
 	if s != nil && s.modelLookupIP != nil {
 		return s.modelLookupIP(ctx, host)
 	}
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	resolve := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+	if s == nil {
+		return resolve(ctx, host)
+	}
+	return s.modelDNSCache().lookup(ctx, host, resolve)
+}
+
+// The URL guard validates the request URL on every LLM request
+// (guardedModelTransport.RoundTrip), and every validation resolved the host
+// afresh. A healthy resolver paid one lookup per request; a resolver blip (in
+// production, eight hours of "failed to resolve endpoint host") failed every
+// completion on the instance. The cache keeps a resolved host for
+// modelDNSTTL, and keeps serving the last good answer for modelDNSStaleTTL
+// while the resolver is failing.
+const (
+	modelDNSTTL      = 60 * time.Second
+	modelDNSStaleTTL = 15 * time.Minute
+	modelDNSMaxHosts = 64
+)
+
+// modelDNSCache remembers resolved model hosts for the URL guard.
+type modelDNSCache struct {
+	mu      sync.Mutex
+	entries map[string]modelDNSEntry
+	// now is the clock; nil uses time.Now. Tests set it.
+	now func() time.Time
+}
+
+type modelDNSEntry struct {
+	addrs   []netip.Addr
+	fetched time.Time
+}
+
+// lookup returns the addresses of host, resolving when the cached answer is
+// older than modelDNSTTL. When resolution fails or finds nothing, the last
+// good answer keeps being served for up to modelDNSStaleTTL; past that the
+// attempt's outcome (the error, or the empty result) is returned.
+func (c *modelDNSCache) lookup(ctx context.Context, host string, resolve func(context.Context, string) ([]netip.Addr, error)) ([]netip.Addr, error) {
+	now := time.Now
+	if c.now != nil {
+		now = c.now
+	}
+	c.mu.Lock()
+	cached, ok := c.entries[host]
+	c.mu.Unlock()
+	if ok && now().Sub(cached.fetched) < modelDNSTTL {
+		return cached.addrs, nil
+	}
+	addrs, err := resolve(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		if ok && now().Sub(cached.fetched) < modelDNSStaleTTL {
+			return cached.addrs, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return addrs, nil
+	}
+	c.store(host, addrs, now())
+	return addrs, nil
+}
+
+func (c *modelDNSCache) store(host string, addrs []netip.Addr, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]modelDNSEntry{}
+	}
+	if len(c.entries) >= modelDNSMaxHosts {
+		for h, e := range c.entries {
+			if at.Sub(e.fetched) >= modelDNSStaleTTL {
+				delete(c.entries, h)
+			}
+		}
+		if len(c.entries) >= modelDNSMaxHosts {
+			c.entries = map[string]modelDNSEntry{} // bounded: hosts are few, never compound
+		}
+	}
+	c.entries[host] = modelDNSEntry{addrs: addrs, fetched: at}
+}
+
+// modelDNSCache returns the server's shared lookup cache, creating it on first use.
+func (s *Server) modelDNSCache() *modelDNSCache {
+	s.modelDNSMu.Lock()
+	defer s.modelDNSMu.Unlock()
+	if s.modelDNS == nil {
+		s.modelDNS = &modelDNSCache{}
+	}
+	return s.modelDNS
 }
 
 type modelURLGuard struct {

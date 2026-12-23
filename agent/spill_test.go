@@ -167,3 +167,76 @@ func TestSandboxSpillIsSharedWithRunner(t *testing.T) {
 		t.Fatalf("spill file is not group accessible: %v, %v", info, err)
 	}
 }
+
+// A foreign-owned file in the spill directory (the runner's own pulls land
+// there) must not abort the share loop and leave later 0600 spills owner-only:
+// chmod on another user's file fails with EPERM, and an early return turned
+// one 0600 spill into a permanent "permission denied" that failed every exec.
+func TestShareSpillDirSkipsForeignOwnedFilesAndSharesTheRest(t *testing.T) {
+	dir := t.TempDir()
+	mk := func(name string, mode os.FileMode) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("x"), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil { // drop the umask
+			t.Fatal(err)
+		}
+		return p
+	}
+	own := mk("a-own.txt", 0o600)
+	foreign := mk("b-foreign.body", 0o600)
+	already := mk("c-already.txt", 0o660)
+	after := mk("d-after.txt", 0o600)
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(own, filepath.Join(dir, "link")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	owned := func(fi os.FileInfo) bool { return fi.Name() != "b-foreign.body" }
+	if err := shareSpillDir(dir, owned); err != nil {
+		t.Fatalf("share: %v", err)
+	}
+	for _, p := range []string{own, after} {
+		fi, err := os.Lstat(p)
+		if err != nil || fi.Mode().Perm() != 0o660 {
+			t.Errorf("%s mode = %v (%v), want 0660 — the loop did not continue past the foreign file", filepath.Base(p), fi.Mode().Perm(), err)
+		}
+	}
+	if fi, _ := os.Lstat(foreign); fi.Mode().Perm() != 0o600 {
+		t.Errorf("foreign file mode = %o, want 0600 (not ours to chmod)", fi.Mode().Perm())
+	}
+	if fi, _ := os.Lstat(already); fi.Mode().Perm() != 0o660 {
+		t.Errorf("already-shared file mode = %o, want 0660", fi.Mode().Perm())
+	}
+	if fi, _ := os.Lstat(filepath.Join(dir, "link")); fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the symlink entry was followed or replaced")
+	}
+}
+
+// A spill written after the PostToolUse that should have shared it (a
+// background task's output, or a spill from another goroutine) is shared by
+// the next tool call's PreToolUse, before the model runs a command that reads
+// it inside the sandbox.
+func TestSpillHooksPreToolUseSharesNewSpills(t *testing.T) {
+	SetSandboxExecutor(&SandboxExecutor{Mode: "required"})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+	dir := t.TempDir()
+	hooks := SpillHooks(nil, dir)
+	// No spill yet: the share finds nothing to do and must not fail the call.
+	hooks.PreToolUse(context.Background(), "Bash", nil)
+	p := filepath.Join(dir, "output-1-1.txt")
+	if err := os.WriteFile(p, []byte("big"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hooks.PreToolUse(context.Background(), "Bash", nil)
+	fi, err := os.Lstat(p)
+	if err != nil || fi.Mode().Perm() != 0o660 {
+		t.Fatalf("spill mode after PreToolUse = %v (%v), want 0660", fi.Mode().Perm(), err)
+	}
+}
