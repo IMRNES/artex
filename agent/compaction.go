@@ -212,9 +212,7 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
 	if len(blocks) == 0 {
 		return // this batch has no ≥2 connected/shared-parent block — nothing to fold (§7)
 	}
-	for _, b := range blocks {
-		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, nil))
-	}
+	c.foldBlocks(ctx, ts, g, blocks, nodeByID, cvers, nil)
 	// A minor may have pushed the segment count over M → merge in the same run.
 	if ad, e := ts.ActiveDigests(); e == nil && len(ad) >= c.m {
 		c.major(ctx, ts)
@@ -278,25 +276,57 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 	if err := ts.SupersedeDigests(stale); err != nil {
 		slog.Warn("[compaction] supersede failed", "exp", ts.ID(), "err", err)
 	}
-	for _, b := range toCreate {
-		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))
+	c.foldBlocks(ctx, ts, g, toCreate, nodeByID, cvers, active)
+}
+
+// compactionMaxConsecutiveFailures stops one batch after this many compress
+// failures in a row: when the LLM endpoint is down (DNS failure, connect
+// timeout) every block failed on its own, flooding the log with one WARN per
+// block and burning the batch budget (929 "compress failed" lines in one
+// eight-hour resolver outage). The blocks left unfurled are simply retried on
+// the next round.
+const compactionMaxConsecutiveFailures = 3
+
+// foldBlocks folds blocks in order, stopping at the batch deadline and after
+// compactionMaxConsecutiveFailures compress failures in a row. active is the
+// set of existing digests a major merge derives generations from (nil for a
+// minor).
+func (c *Compactor) foldBlocks(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, blocks []block, nodeByID map[int64]*db.Node, cvers map[int64]int, active []*db.Node) {
+	fails := 0
+	for i, b := range blocks {
+		if ctx.Err() != nil {
+			slog.Warn("[compaction] batch stopped at deadline", "exp", ts.ID(), "err", ctx.Err(), "folded", i, "of", len(blocks))
+			return
+		}
+		err := c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))
+		if err == nil {
+			fails = 0
+			continue
+		}
+		fails++
+		if fails >= compactionMaxConsecutiveFailures {
+			slog.Warn("[compaction] batch aborted after consecutive compress failures", "exp", ts.ID(), "failures", fails, "err", err, "folded", i, "of", len(blocks))
+			return
+		}
 	}
 }
 
 // foldBlock compresses one block and writes its digest — with a commit-time
 // liveness recheck (§ concurrency): between grouping and write the graph may have
 // changed, so any member that has since gone hot (revived) is dropped from the
-// covers set. If the block dissolves below K it is skipped.
-func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) {
+// covers set. If the block dissolves below K it is skipped. The error is the
+// compress failure (endpoint, timeout) that ends a batch early; the other
+// paths log and return nil.
+func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) error {
 	body, err := c.compress(ctx, g, b, nodeByID)
 	if err != nil {
 		slog.Warn("[compaction] compress failed", "exp", ts.ID(), "block", b.Members, "err", err)
-		return
+		return err
 	}
 	// Re-read fresh state and drop any member that revived while we compressed.
 	fresh, _, err := loadColdGraph(ts)
 	if err != nil {
-		return
+		return nil
 	}
 	freshHot := fresh.hotSet()
 	members := make([]int64, 0, len(b.Members))
@@ -306,7 +336,7 @@ func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *c
 		}
 	}
 	if len(members) < c.params.K {
-		return // block revived out from under us — leave those nodes hot, don't fold
+		return nil // block revived out from under us — leave those nodes hot, don't fold
 	}
 	final := block{Members: members, Anchors: b.Anchors}
 	payload := digestPayload(body, final, nodeByID, generation, blockSignature(final, cvers))
@@ -319,6 +349,7 @@ func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *c
 			NoteDigest(taskID, companies, host, id, body)
 		}
 	}
+	return nil
 }
 
 // generationFor computes a digest's re-digestion generation (§1): 1 for a fresh fold; for a major
