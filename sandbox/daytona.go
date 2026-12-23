@@ -108,12 +108,15 @@ type daytonaTask struct {
 	cleanupMu sync.Mutex
 
 	// syncMu guards what this sandbox is known to hold (pushed files, created
-	// directories). Every exec pushes the task tree first; a task tree grows to
-	// tens of thousands of files (every intent and tool spill), so remembering
-	// what the sandbox already has turns the per-exec upload from the whole tree
-	// into the changed files only. A fresh sandbox starts empty and gets it all.
+	// directories) and what the pull last saw remotely (pulled files). Every
+	// exec pushes the task tree first and pulls it back afterwards; a task tree
+	// grows to tens of thousands of files (every intent and tool spill), so
+	// remembering what the sandbox already has — and which remote files the
+	// pull already wrote — turns both transfers into the changed files only. A
+	// fresh sandbox starts empty and gets (and returns) it all once.
 	syncMu sync.Mutex
 	pushed map[string]daytonaPushedFile // local absolute path -> uploaded content
+	pulled map[string]daytonaRemoteMeta // local absolute path -> remote listing identity
 	dirs   map[string]bool              // remote directory paths already created
 }
 
@@ -165,6 +168,39 @@ func (dt *daytonaTask) markRemoteDir(dir string) {
 		dt.dirs = map[string]bool{}
 	}
 	dt.dirs[dir] = true
+	dt.syncMu.Unlock()
+}
+
+// daytonaRemoteMeta is a file's identity in the toolbox listing: the size and
+// modification time the sandbox reports. The pull skips downloading a file
+// whose listing entry still matches the one it last wrote locally.
+type daytonaRemoteMeta struct {
+	Size       int64
+	ModifiedAt int64 // UnixNano
+}
+
+// remoteUnchanged reports whether the remote file described by e is the copy
+// the pull last wrote for path.
+func (dt *daytonaTask) remoteUnchanged(path string, e daytonaEntry) bool {
+	if !e.HasMeta {
+		return false
+	}
+	dt.syncMu.Lock()
+	m, ok := dt.pulled[path]
+	dt.syncMu.Unlock()
+	return ok && m.Size == e.Size && m.ModifiedAt == e.ModifiedAt.UnixNano()
+}
+
+// markPulled records the remote identity of the file the pull just wrote.
+func (dt *daytonaTask) markPulled(path string, e daytonaEntry) {
+	if !e.HasMeta {
+		return
+	}
+	dt.syncMu.Lock()
+	if dt.pulled == nil {
+		dt.pulled = map[string]daytonaRemoteMeta{}
+	}
+	dt.pulled[path] = daytonaRemoteMeta{Size: e.Size, ModifiedAt: e.ModifiedAt.UnixNano()}
 	dt.syncMu.Unlock()
 }
 
@@ -1021,6 +1057,11 @@ func (b *DaytonaBackend) pullDir(ctx context.Context, dt *daytonaTask, remote, l
 			}
 			continue
 		}
+		if dt.remoteUnchanged(localPath, e) {
+			if _, lerr := os.Lstat(localPath); lerr == nil {
+				continue // remote copy is the one already pulled and the local file is there
+			}
+		}
 		data, err := b.downloadFile(ctx, dt, remotePath)
 		if err != nil {
 			return err
@@ -1028,6 +1069,7 @@ func (b *DaytonaBackend) pullDir(ctx context.Context, dt *daytonaTask, remote, l
 		if err := writePulledFile(localPath, data); err != nil {
 			return err
 		}
+		dt.markPulled(localPath, e)
 		if info, ierr := os.Lstat(localPath); ierr == nil {
 			// The sandbox holds exactly this content; the next push must not
 			// upload it back just because the pull refreshed the local mtime.
@@ -1116,9 +1158,17 @@ func (b *DaytonaBackend) listDir(ctx context.Context, dt *daytonaTask, dir strin
 // are accepted, because mis-reading the flag makes a directory look like a file
 // and the pull then asks /files/download for a directory, which the toolbox
 // rejects with HTTP 400.
+//
+// size and modifiedAt (falling back to modTime) are carried when the toolbox
+// sends them; the pull uses them to skip a file whose remote copy has not
+// changed since it was last pulled. HasMeta stays false for a listing without
+// them, which keeps the pull downloading every file as before.
 type daytonaEntry struct {
-	Name        string `json:"name"`
-	IsDirectory bool   `json:"-"`
+	Name        string    `json:"name"`
+	IsDirectory bool      `json:"-"`
+	Size        int64     `json:"-"`
+	ModifiedAt  time.Time `json:"-"`
+	HasMeta     bool      `json:"-"`
 }
 
 func (e *daytonaEntry) UnmarshalJSON(data []byte) error {
@@ -1126,12 +1176,30 @@ func (e *daytonaEntry) UnmarshalJSON(data []byte) error {
 		Name        string `json:"name"`
 		IsDir       bool   `json:"isDir"`
 		IsDirectory bool   `json:"isDirectory"`
+		Size        int64  `json:"size"`
+		ModifiedAt  string `json:"modifiedAt"`
+		ModTime     string `json:"modTime"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	e.Name = raw.Name
 	e.IsDirectory = raw.IsDir || raw.IsDirectory
+	e.Size = raw.Size
+	stamp := raw.ModifiedAt
+	if stamp == "" {
+		stamp = raw.ModTime
+	}
+	if stamp != "" {
+		if t, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
+			e.ModifiedAt = t
+			e.HasMeta = true
+		} else if t, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", stamp); err == nil {
+			// modTime in the toolbox listing is Go's time.String() form.
+			e.ModifiedAt = t
+			e.HasMeta = true
+		}
+	}
 	return nil
 }
 
