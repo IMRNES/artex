@@ -208,9 +208,82 @@ func unwrapJSONArrayString(raw json.RawMessage) (json.RawMessage, bool, error) {
 		return nil, false, nil
 	}
 	if !json.Valid(inner) {
+		if repaired, ok := repairJSONArrayExtraBraces(inner); ok {
+			return json.RawMessage(repaired), true, nil
+		}
 		return nil, true, fmt.Errorf("facts was sent as a JSON string but its content is not valid JSON: send {\"facts\":[...]} with the array itself")
 	}
 	return json.RawMessage(inner), true, nil
+}
+
+// repairJSONArrayExtraBraces recovers a double-encoded JSON array when the
+// model slipped an extra closing '}' inside an array (e.g. "}]}} , {") or
+// appended trailing bytes/braces after the root ']'. It never modifies text
+// inside JSON strings and never fabricates missing fields; the repaired bytes
+// are returned only when json.Valid accepts them.
+func repairJSONArrayExtraBraces(src []byte) ([]byte, bool) {
+	trimmed := bytes.TrimSpace(src)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, false
+	}
+	out := make([]byte, 0, len(trimmed))
+	stack := make([]byte, 0, 16)
+	inStr := false
+	escaped := false
+	dropped := false
+
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if inStr {
+			out = append(out, c)
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+			out = append(out, c)
+		case '{', '[':
+			stack = append(stack, c)
+			out = append(out, c)
+		case '}':
+			if len(stack) > 0 && stack[len(stack)-1] == '{' {
+				stack = stack[:len(stack)-1]
+				out = append(out, c)
+			} else if len(stack) > 0 && stack[len(stack)-1] == '[' {
+				// Extra '}' where an array element ended; drop it.
+				dropped = true
+			} else {
+				return nil, false
+			}
+		case ']':
+			if len(stack) == 0 || stack[len(stack)-1] != '[' {
+				return nil, false
+			}
+			stack = stack[:len(stack)-1]
+			out = append(out, c)
+			if len(stack) == 0 {
+				if !dropped && i == len(trimmed)-1 {
+					return nil, false
+				}
+				if json.Valid(out) {
+					return out, true
+				}
+				return nil, false
+			}
+		default:
+			out = append(out, c)
+		}
+	}
+	return nil, false
 }
 
 // checkBatchTopLevel enforces the contract at the top level of a facts[] call,

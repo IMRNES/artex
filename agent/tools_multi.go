@@ -74,8 +74,14 @@ func decodeMultiToolCalls(raw json.RawMessage) ([]multiToolCallItem, error) {
 		if !strings.HasPrefix(inner, "[") {
 			return nil, fmt.Errorf(`calls was sent as a string that is not a JSON array; send an array of {"tool","input"} objects`)
 		}
+		rawBytes := []byte(inner)
 		var calls []multiToolCallItem
-		if err := json.Unmarshal([]byte(inner), &calls); err != nil {
+		if err := json.Unmarshal(rawBytes, &calls); err != nil {
+			if repaired, ok := repairJSONArrayExtraBraces(rawBytes); ok {
+				if rerr := json.Unmarshal(repaired, &calls); rerr == nil {
+					return calls, nil
+				}
+			}
 			return nil, fmt.Errorf("calls was sent as a JSON string but does not decode to an array of calls: %w", err)
 		}
 		return calls, nil

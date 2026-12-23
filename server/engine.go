@@ -949,6 +949,9 @@ func (e *Engine) appendActivity(t *Task, r db.Activity) (int64, error) {
 		}
 		log.Printf("[activity] task %s write failed (attempt %d/3, worker=%s kind=%s tool=%s expID=%d): %v",
 			t.ID, attempt, r.Worker, r.Kind, r.Tool, t.Store.ID(), err)
+		if isFKViolation(err) {
+			return 0, err
+		}
 		time.Sleep(time.Duration(attempt) * 25 * time.Millisecond)
 	}
 	return 0, err

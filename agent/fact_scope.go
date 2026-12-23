@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -30,6 +31,59 @@ type FactObservationScope struct {
 	Actor              string   `json:"actor,omitempty"`
 	StatusCode         *int     `json:"status_code,omitempty"`
 	UntestedDimensions []string `json:"untested_dimensions,omitempty"`
+}
+
+// UnmarshalJSON accepts status_code as either an integer (200) or a quoted
+// integer string ("200"), matching the tolerance already used for asset_ids.
+// An empty string is treated as omitted. Unknown fields are still rejected.
+func (s *FactObservationScope) UnmarshalJSON(data []byte) error {
+	type alias struct {
+		Host               string          `json:"host,omitempty"`
+		Path               string          `json:"path,omitempty"`
+		Method             string          `json:"method,omitempty"`
+		Actor              string          `json:"actor,omitempty"`
+		StatusCode         json.RawMessage `json:"status_code,omitempty"`
+		UntestedDimensions []string        `json:"untested_dimensions,omitempty"`
+	}
+	var a alias
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&a); err != nil {
+		return err
+	}
+	s.Host = a.Host
+	s.Path = a.Path
+	s.Method = a.Method
+	s.Actor = a.Actor
+	s.UntestedDimensions = a.UntestedDimensions
+	s.StatusCode = nil
+
+	sc := bytes.TrimSpace(a.StatusCode)
+	if len(sc) == 0 || bytes.Equal(sc, []byte("null")) {
+		return nil
+	}
+	if sc[0] == '"' {
+		var str string
+		if err := json.Unmarshal(sc, &str); err != nil {
+			return fmt.Errorf("observation_scope.status_code: %w", err)
+		}
+		str = strings.TrimSpace(str)
+		if str == "" {
+			return nil
+		}
+		n, err := strconv.Atoi(str)
+		if err != nil {
+			return fmt.Errorf("observation_scope.status_code must be an integer (got %q)", str)
+		}
+		s.StatusCode = &n
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(sc, &n); err != nil {
+		return fmt.Errorf("observation_scope.status_code must be an integer: %w", err)
+	}
+	s.StatusCode = &n
+	return nil
 }
 
 func factObservationScopeSchema() map[string]any {

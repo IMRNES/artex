@@ -67,3 +67,57 @@ func mustJSON(t *testing.T, s string) []byte {
 	}
 	return b
 }
+
+func TestDecodeMultiToolCalls_RepairsExtraBracesInString(t *testing.T) {
+	cases := []struct {
+		name    string
+		inner   string
+		want    int
+		wantErr bool
+	}{
+		{
+			name:  "extra_brace_between_items",
+			inner: `[{"tool":"a","input":{"x":1}}}, {"tool":"b","input":{"y":2}}]`,
+			want:  2,
+		},
+		{
+			name:  "trailing_brace_after_array",
+			inner: `[{"tool":"a","input":{"x":1}}]}`,
+			want:  1,
+		},
+		{
+			name:  "trailing_fields_after_array",
+			inner: `[{"tool":"a","input":{"x":1}}], "priority": 5}}`,
+			want:  1,
+		},
+		{
+			name:  "brace_inside_string_value_untouched",
+			inner: `[{"tool":"a","input":{"x":"foo}]bar"}}]}`,
+			want:  1,
+		},
+		{
+			name:    "truncated_array_still_rejected",
+			inner:   `[{"tool":"a","input":{"x":1`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := json.RawMessage(mustJSON(t, tc.inner))
+			got, err := decodeMultiToolCalls(raw)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %d calls", len(got))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(got) != tc.want {
+				t.Fatalf("len(calls) = %d, want %d", len(got), tc.want)
+			}
+		})
+	}
+}

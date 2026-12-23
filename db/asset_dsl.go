@@ -246,7 +246,11 @@ func ParseDSL(s string) (*astNode, error) {
 		return nil, err
 	}
 	if p.peek().kind != tkEOF {
-		return nil, fmt.Errorf("DSL syntax error: unexpected content '%s'", p.peek().kind)
+		tok := p.peek()
+		if tok.kind == tkBare && tok.expr != nil {
+			return nil, fmt.Errorf("DSL syntax error: unexpected token %q (use field=value, field==value, field!=value, AND/OR, parentheses)", tok.expr.Value)
+		}
+		return nil, fmt.Errorf("DSL syntax error: unexpected content '%s'", tok.kind)
 	}
 	return node, nil
 }
@@ -442,7 +446,16 @@ func tryParseFieldExpr(s string, pos int) (Expr, int, bool) {
 	if i >= len(s) {
 		return Expr{}, pos, false
 	}
+	hadSpace := false
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		hadSpace = true
+		i++
+	}
+	if i >= len(s) {
+		return Expr{}, pos, false
+	}
 	var op string
+	var isLike bool
 	switch {
 	case i+1 < len(s) && (s[i] == '=' || s[i] == '!' || s[i] == '>' || s[i] == '<') && s[i+1] == '=':
 		op = s[i : i+2]
@@ -450,24 +463,83 @@ func tryParseFieldExpr(s string, pos int) (Expr, int, bool) {
 	case s[i] == '>' || s[i] == '<' || s[i] == '=':
 		op = string(s[i])
 		i++
+	case hadSpace:
+		if next, negated, ok := matchLikeOp(s, i); ok {
+			if negated {
+				op = "!="
+			} else {
+				op = "="
+			}
+			isLike = true
+			i = next
+		} else {
+			return Expr{}, pos, false
+		}
 	default:
 		return Expr{}, pos, false
+	}
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
 	}
 	value, end := readToken(s, i)
 	if end == i {
 		return Expr{}, pos, false
 	}
+	if isLike {
+		value = strings.Trim(value, "%")
+	}
 	return Expr{Field: field, Op: op, Value: value}, end, true
 }
 
-// readToken reads a quoted or unquoted token starting at pos.
+// matchLikeOp matches SQL-style LIKE / ILIKE / NOT LIKE / NOT ILIKE (case-insensitive)
+// at pos when followed by whitespace or a quote delimiter.
+func matchLikeOp(s string, pos int) (next int, negated bool, ok bool) {
+	rem := s[pos:]
+	matchWord := func(t, w string) (int, bool) {
+		if len(t) < len(w) || !strings.EqualFold(t[:len(w)], w) {
+			return 0, false
+		}
+		if len(t) == len(w) {
+			return len(w), true
+		}
+		c := t[len(w)]
+		if c == ' ' || c == '\t' || c == '\'' || c == '"' {
+			return len(w), true
+		}
+		return 0, false
+	}
+	if n, matched := matchWord(rem, "ILIKE"); matched {
+		return pos + n, false, true
+	}
+	if n, matched := matchWord(rem, "LIKE"); matched {
+		return pos + n, false, true
+	}
+	if n, matched := matchWord(rem, "NOT"); matched {
+		j := pos + n
+		for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+			j++
+		}
+		if j > pos+n {
+			if n2, m2 := matchWord(s[j:], "ILIKE"); m2 {
+				return j + n2, true, true
+			}
+			if n2, m2 := matchWord(s[j:], "LIKE"); m2 {
+				return j + n2, true, true
+			}
+		}
+	}
+	return pos, false, false
+}
+
+// readToken reads a quoted (double or single) or unquoted token starting at pos.
 func readToken(s string, pos int) (string, int) {
 	if pos >= len(s) {
 		return "", pos
 	}
-	if s[pos] == '"' {
+	if s[pos] == '"' || s[pos] == '\'' {
+		quote := s[pos]
 		i := pos + 1
-		for i < len(s) && s[i] != '"' {
+		for i < len(s) && s[i] != quote {
 			i++
 		}
 		val := s[pos+1 : i]
