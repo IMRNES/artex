@@ -33,6 +33,11 @@ type fakeDaytona struct {
 	// uploads counts /files/upload calls per remote path, so a test can assert
 	// a push skipped what the sandbox already holds.
 	uploads map[string]int
+	// downloads counts /files/download calls per remote path.
+	downloads map[string]int
+	// emitMeta makes the /files listing carry size + modifiedAt like the real
+	// toolbox does, so the pull's unchanged-remote check can be exercised.
+	emitMeta bool
 
 	// createState is the state the next created sandbox reports before it
 	// flips to started; empty means started immediately.
@@ -60,13 +65,15 @@ type fakeSandbox struct {
 	noToolboxURL bool
 	// files is the sandbox filesystem: path -> content.
 	files map[string]string
+	// modTimes is the remote modifiedAt of a path when emitMeta is on.
+	modTimes map[string]string
 	// dirs records created directories.
 	dirs map[string]bool
 }
 
 func newFakeDaytona(t *testing.T) (*fakeDaytona, *httptest.Server) {
 	t.Helper()
-	f := &fakeDaytona{t: t, key: "test-key", sandboxes: map[string]*fakeSandbox{}, uploads: map[string]int{}}
+	f := &fakeDaytona{t: t, key: "test-key", sandboxes: map[string]*fakeSandbox{}, uploads: map[string]int{}, downloads: map[string]int{}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	return f, srv
@@ -118,6 +125,7 @@ func (f *fakeDaytona) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			state:    state,
 			labels:   labels,
 			files:    map[string]string{},
+			modTimes: map[string]string{},
 			dirs:     map[string]bool{},
 			allow:    str(body["networkAllowList"]),
 			domains:  str(body["domainAllowList"]),
@@ -249,10 +257,17 @@ func (f *fakeDaytona) serveToolbox(w http.ResponseWriter, r *http.Request, sb *f
 				continue
 			}
 			seen[name] = true
-			entries = append(entries, map[string]any{
+			entry := map[string]any{
 				"name":  name,
 				"isDir": strings.Contains(rel, "/"),
-			})
+			}
+			if f.emitMeta && !strings.Contains(rel, "/") {
+				entry["size"] = len(sb.files[path])
+				if mt, ok := sb.modTimes[path]; ok {
+					entry["modifiedAt"] = mt
+				}
+			}
+			entries = append(entries, entry)
 		}
 		for d := range sb.dirs {
 			if !strings.HasPrefix(d, prefix) {
@@ -268,6 +283,7 @@ func (f *fakeDaytona) serveToolbox(w http.ResponseWriter, r *http.Request, sb *f
 		json.NewEncoder(w).Encode(entries)
 	case p == "/files/download" && r.Method == http.MethodGet:
 		dlPath := r.URL.Query().Get("path")
+		f.downloads[dlPath]++
 		if _, isDir := sb.dirs[dlPath]; isDir {
 			// The real toolbox refuses to download a directory; a client that
 			// mis-read isDir hits exactly this 400.
@@ -295,6 +311,9 @@ func (f *fakeDaytona) serveToolbox(w http.ResponseWriter, r *http.Request, sb *f
 		defer fh.Close()
 		data, _ := io.ReadAll(fh)
 		sb.files[path] = string(data)
+		if f.emitMeta {
+			sb.modTimes[path] = time.Now().UTC().Format(time.RFC3339Nano)
+		}
 		json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -1188,5 +1207,48 @@ func TestDaytonaPullWritesGroupWritableFile(t *testing.T) {
 	fi, err := os.Lstat(p)
 	if err != nil || fi.Mode().Perm() != 0o664 {
 		t.Fatalf("pulled file mode = %v (%v), want 0664", fi.Mode().Perm(), err)
+	}
+}
+
+// The pull remembers each remote file's listing identity (size + modifiedAt):
+// an unchanged remote file is not downloaded again, a changed one is, and a
+// freshly pushed file is fetched once to record its identity.
+func TestDaytonaPullSkipsUnchangedRemoteFiles(t *testing.T) {
+	f, srv := newFakeDaytona(t)
+	f.emitMeta = true
+	b := newTestDaytona(t, f, srv)
+	ws := filepath.Join(b.cfg.WorkspaceRoot, "task-1")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("local"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exec := func() {
+		t.Helper()
+		if _, err := b.Exec(context.Background(), "task-1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {
+			t.Fatalf("exec: %v", err)
+		}
+	}
+	exec()
+	if f.downloads["/workspace/a.txt"] != 1 {
+		t.Fatalf("first pull downloads = %v, want 1", f.downloads)
+	}
+	exec()
+	if f.downloads["/workspace/a.txt"] != 1 {
+		t.Fatalf("second pull re-downloaded an unchanged file: %v", f.downloads)
+	}
+	f.execFunc = func(sb *fakeSandbox, body map[string]any) (int, string) {
+		sb.files["/workspace/a.txt"] = "remote-new"
+		sb.modTimes["/workspace/a.txt"] = time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
+		return 0, ""
+	}
+	exec()
+	if f.downloads["/workspace/a.txt"] != 2 {
+		t.Fatalf("changed remote file downloads = %v, want 2", f.downloads)
+	}
+	got, err := os.ReadFile(filepath.Join(ws, "a.txt"))
+	if err != nil || string(got) != "remote-new" {
+		t.Fatalf("local file = %q (%v), want remote-new", got, err)
 	}
 }
