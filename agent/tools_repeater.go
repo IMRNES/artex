@@ -22,7 +22,7 @@ import (
 // repeaterSend sends a raw packet and returns the response (no screenshot) — for debugging and verification.
 func (t *ToolSet) repeaterSend() actool.CoreTool {
 	return concurrentWriteTool("repeater_send",
-		"Send a raw HTTP packet (written straight to TCP, replayed faithfully) and return the status line/response headers/response body. Same core as the toolbox Repeater page. raw is the complete raw packet; \\n line breaks are automatically expanded to \\r\\n.",
+		"Send a raw HTTP packet (written straight to TCP, replayed faithfully) and return the status line/response headers/response body. Same core as the toolbox Repeater page. raw is the complete raw packet; \\n line breaks are automatically expanded to \\r\\n. In ARTEX_SANDBOX=required mode the packet is sent from inside the task sandbox through its egress proxy (a CONNECT tunnel), still gated by the task scope.",
 		obj(map[string]any{
 			"raw":             str("the complete raw request packet (request line + headers [+ body])"),
 			"force_https":     map[string]any{"type": "boolean", "description": "force https (default false)"},
@@ -31,9 +31,6 @@ func (t *ToolSet) repeaterSend() actool.CoreTool {
 			"timeout":         intp("timeout in seconds (default 30)"),
 		}, "raw"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			if SandboxRequired() {
-				return actool.Errorf("repeater_send is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run curl or python3 inside the task sandbox via Bash"), nil
-			}
 			var a struct {
 				Raw            string `json:"raw"`
 				ForceHTTPS     bool   `json:"force_https"`
@@ -58,7 +55,7 @@ func (t *ToolSet) repeaterSend() actool.CoreTool {
 			if a.Timeout > 0 {
 				opt.TimeoutSec = a.Timeout
 			}
-			res, err := repeater.Send(a.Raw, opt)
+			res, err := sendRepeater(ctx, a.Raw, opt)
 			if err != nil {
 				return actool.Errorf("send failed: " + err.Error()), nil
 			}
@@ -83,7 +80,7 @@ func (t *ToolSet) repeaterSend() actool.CoreTool {
 // cited directly in report_finding evidence or a Word report.
 func (t *ToolSet) repeaterCapture() actool.CoreTool {
 	return concurrentWriteTool("repeater_capture",
-		"Report-evidence screenshot: send a raw HTTP packet and capture a timestamped forensic page (request | response | Beijing-time forensic panel), saving a PNG under evidence/repeater/. Use it when the operator asks for a screenshot or a vulnerability report needs an illustration; for probing/debugging use repeater_send or Bash curl. raw is the complete raw packet (\\n is expanded to \\r\\n). note is required (state what the screenshot proves; it is shown on the forensic panel).",
+		"Report-evidence screenshot: send a raw HTTP packet and capture a timestamped forensic page (request | response | Beijing-time forensic panel), saving a PNG under evidence/repeater/. Use it when the operator asks for a screenshot or a vulnerability report needs an illustration; for probing/debugging use repeater_send or Bash curl. raw is the complete raw packet (\\n is expanded to \\r\\n). In ARTEX_SANDBOX=required mode the packet is sent from inside the task sandbox through its egress proxy. note is required (state what the screenshot proves; it is shown on the forensic panel).",
 		obj(map[string]any{
 			"raw":         str("the complete raw request packet"),
 			"note":        str("what this screenshot proves (shown on the forensic panel and in the audit)"),
@@ -91,9 +88,6 @@ func (t *ToolSet) repeaterCapture() actool.CoreTool {
 			"max_body_kb": intp("response truncation limit in KB (default 1024)"),
 		}, "raw", "note"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			if SandboxRequired() {
-				return actool.Errorf("repeater_capture is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run curl or python3 inside the task sandbox via Bash"), nil
-			}
 			var a struct {
 				Raw        string `json:"raw"`
 				Note       string `json:"note"`
@@ -118,7 +112,7 @@ func (t *ToolSet) repeaterCapture() actool.CoreTool {
 			if a.MaxBodyKB > 0 {
 				opt.MaxBodyKB = a.MaxBodyKB
 			}
-			res, err := repeater.Send(a.Raw, opt)
+			res, err := sendRepeater(ctx, a.Raw, opt)
 			if err != nil {
 				return actool.Errorf("send failed: " + err.Error()), nil
 			}
