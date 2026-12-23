@@ -504,7 +504,7 @@ func (s *Server) resolveAutonomousOperatorQuestion(ctx context.Context, t *Task,
 	}
 	fmt.Fprintf(&sb, "\nWorker question:\n%s\n", question)
 
-	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	lctx, cancel := context.WithTimeout(ctx, autonomyLLMCallTimeout)
 	defer cancel()
 	lctx = llmrec.WithWorker(lctx, "autonomy")
 	answer, err := s.llmGenerate(lctx, s.autonomyProfileID(), autonomousOperatorSystemPrompt, sb.String(), 2048)

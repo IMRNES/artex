@@ -18,6 +18,14 @@ import (
 const (
 	settingAutonomyConfig = "autonomy.config"
 	autonomyDecisionCap   = 100
+	// autonomyLLMCallTimeout bounds the one-shot side decisions the autonomy
+	// manager asks the LLM for (critique, operator question, post-finding,
+	// recovery, follow-up, intake). They run on the same model as the agents:
+	// llm_records showed 103 of 116 in one day hitting the old 25-45s caps and
+	// falling back to heuristics ("context deadline exceeded"). 90s covers the
+	// workers' measured p95 (~100s); the caller still has a deterministic
+	// fallback when it expires.
+	autonomyLLMCallTimeout = 90 * time.Second
 )
 
 // AutonomyConfig controls ARTEX's end-to-end Full-Auto Agent Mode (Autonomous

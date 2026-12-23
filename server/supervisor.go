@@ -240,9 +240,16 @@ type Supervisor struct {
 
 const (
 	supervisorMaxTrackedTasks = 32
-	supervisorCallTimeout     = 90 * time.Second
-	supervisorLaneV2          = "supervisor"
-	supervisorMaxTokens       = 4096
+	// supervisorCallTimeout bounds one lane's LLM call. llm_records showed the
+	// panel's responses landing at 100-230s (the same model the planner and
+	// workers run on); at 90s the median lane call was cut off by the timeout
+	// itself (60% of supervisor calls in 24h ended in "context deadline
+	// exceeded"), losing the whole panel's advice. Three minutes covers the
+	// measured tail; the lanes run concurrently, so the round still ends when
+	// the slowest lane answers.
+	supervisorCallTimeout = 180 * time.Second
+	supervisorLaneV2      = "supervisor"
+	supervisorMaxTokens   = 4096
 	// supervisorListCap caps each merged advice list per round: five supervisors
 	// can each report several items, and an unbounded merge would flood the
 	// planner context (S7 noise).

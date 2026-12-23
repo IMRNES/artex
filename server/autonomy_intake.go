@@ -9,7 +9,6 @@ import (
 	neturl "net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -142,7 +141,7 @@ func (s *Server) PlanAutoTask(ctx context.Context, req AutoTaskRequest) (AutoTas
 	}
 
 	plan := fallbackAutoTaskPlan(rawInput, usableProfiles)
-	lctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	lctx, cancel := context.WithTimeout(ctx, autonomyLLMCallTimeout)
 	defer cancel()
 	lctx = llmrec.WithWorker(lctx, "autonomy")
 	if text, err := s.llmGenerate(lctx, s.autonomyProfileID(), autoIntakeSystemPrompt, sb.String(), 4096); err == nil {
