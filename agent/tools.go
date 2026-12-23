@@ -2802,16 +2802,63 @@ func (t *ToolSet) addHint() actool.CoreTool {
 		})
 }
 
+// killWorkGuard decides whether a caller may terminate a live worker. A fresh
+// heartbeat proves the worker is still executing: blank output, an unchanged
+// heartbeat timestamp, or a long first model call do not make it stuck. The
+// planner can never override a fresh heartbeat; the main agent may only override
+// it with operator_abort=true, which the tool description reserves for an
+// explicit operator request to abort that exact intent.
+func killWorkGuard(caller string, status *db.WorkerStatus, operatorAbort bool) error {
+	if status == nil || !status.WorkerAlive {
+		return nil
+	}
+	if caller == "human" && operatorAbort {
+		return nil
+	}
+	age := int64(0)
+	if status.HeartbeatAgeSeconds != nil {
+		age = *status.HeartbeatAgeSeconds
+	}
+	if caller == "human" {
+		return fmt.Errorf("intent %d still has a fresh worker heartbeat (%d seconds old): the worker is alive and executing (a long model or tool call produces no new output), so kill_work is refused. Do not kill or re-dispatch live work; wait for it, poll less often, or use steer_work for a real course correction. Pass operator_abort=true only when the operator explicitly asked to abort this intent", status.IntentID, age)
+	}
+	return fmt.Errorf("intent %d still has a fresh worker heartbeat (%d seconds old); kill_work refused. Wait for it or use steer_work for a real course correction", status.IntentID, age)
+}
+
+// workerLivenessNote is the plain-language liveness line returned by
+// get_worker_output so the caller never has to infer "stuck" from an unchanged
+// output or heartbeat timestamp.
+func workerLivenessNote(status *db.WorkerStatus) string {
+	if status == nil {
+		return ""
+	}
+	age := int64(0)
+	if status.HeartbeatAgeSeconds != nil {
+		age = *status.HeartbeatAgeSeconds
+	}
+	if status.WorkerAlive {
+		return fmt.Sprintf("alive: fresh heartbeat %ds ago; the worker is still executing (a long model or tool call produces no new output). Do not kill or re-dispatch; do not poll in a tight loop", age)
+	}
+	if status.State == "running" {
+		return fmt.Sprintf("running but heartbeat is stale (%ds old); the claim may have expired — check get_worker_trace before killing or re-dispatching", age)
+	}
+	return ""
+}
+
 // killWorkTool lets the planner terminate a single running work (by intent id).
 func (t *ToolSet) killWorkTool() actool.CoreTool {
-	return t.writeExpTool("kill_work", "Terminate a running intent (work). Use only when its direction is clearly wrong or the operator asks to abort it. Before deciding, inspect get_worker_output and get_worker_trace. Missing or unchanged output, a pending tool call, elapsed time, or browser contention alone do not show that a live worker is stuck; steer an active worker when it needs a course correction. The planner cannot kill work with a fresh worker heartbeat; the main agent may honor an explicit operator abort. A stopped intent will not be re-claimed automatically.",
-		obj(map[string]any{"intent_id": idp("the id of the intent to terminate (= the work handle)")}, "intent_id"),
+	return t.writeExpTool("kill_work", "Terminate a running intent (work). Use only when its direction is clearly wrong or the operator asks to abort it. Before deciding, inspect get_worker_output and get_worker_trace. Missing or unchanged output, a pending tool call, elapsed time, or browser contention alone do not show that a live worker is stuck; steer an active worker when it needs a course correction. kill_work refuses to stop any intent whose worker still has a fresh heartbeat; only the main agent may override that, and only with operator_abort=true when the operator explicitly asked to abort that exact intent. A stopped intent will not be re-claimed automatically.",
+		obj(map[string]any{
+			"intent_id":      idp("the id of the intent to terminate (= the work handle)"),
+			"operator_abort": map[string]any{"type": "boolean", "description": "main agent only: set true ONLY when the operator explicitly asked to abort this exact intent in this conversation. While the worker has a fresh heartbeat kill_work is refused without it."},
+		}, "intent_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.killWork == nil {
 				return actool.Errorf("kill_work is currently unavailable"), nil
 			}
 			var a struct {
-				IntentID json.RawMessage `json:"intent_id"`
+				IntentID      json.RawMessage `json:"intent_id"`
+				OperatorAbort bool            `json:"operator_abort"`
 			}
 			_ = json.Unmarshal(in, &a)
 			id := pid(a.IntentID)
@@ -2822,14 +2869,12 @@ func (t *ToolSet) killWorkTool() actool.CoreTool {
 			if err != nil || node == nil || node.Kind != db.KindIntent {
 				return actool.Errorf("intent_id must be an intent of this task (related-task intents are read-only)"), nil
 			}
-			if t.worker == "planner" {
-				status, err := t.ts.WorkerStatusContext(ctx, id)
-				if err != nil {
-					return actool.Errorf(err.Error()), nil
-				}
-				if status != nil && status.WorkerAlive {
-					return actool.Errorf(fmt.Sprintf("intent %d still has a fresh worker heartbeat (%d seconds old); kill_work refused. Wait for it or use steer_work for a real course correction", id, *status.HeartbeatAgeSeconds)), nil
-				}
+			status, err := t.ts.WorkerStatusContext(ctx, id)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if err := killWorkGuard(t.worker, status, a.OperatorAbort); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			if err := t.killWork(id); err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -2906,6 +2951,9 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 			result := map[string]any{
 				"intent_id": id, "state": status.State, "owner": status.Owner,
 				"worker_alive": status.WorkerAlive, "pending_tools": status.PendingTools,
+			}
+			if note := workerLivenessNote(status); note != "" {
+				result["worker_liveness"] = note
 			}
 			if status.HeartbeatAt != nil {
 				result["heartbeat_at"] = status.HeartbeatAt
