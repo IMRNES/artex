@@ -27,6 +27,21 @@ func TestEmbeddedIntelDatasets(t *testing.T) {
 	if !repWAF.WAFBlockDetected {
 		t.Fatalf("expected WAFBlockDetected, got %+v", repWAF)
 	}
+	// Real Cloudflare 403 block pages (as returned on GET ?s=SLEEP(5)) must be
+	// recognised, while a normal CDN header on a 200 response must not be.
+	for _, page := range []string{
+		"HTTP/1.1 403 Forbidden\nServer: cloudflare\nCf-Mitigated: challenge\n\n<title>Attention Required! | Cloudflare</title>",
+		"Sorry, you have been blocked\nYou are unable to access fkom.uniku.ac.id",
+		"error code: 1020",
+		"<title>Access denied | sucuri website firewall</title>",
+	} {
+		if rep := CheckFindingEvidence("SQLi", "time-based blind", page); !rep.WAFBlockDetected {
+			t.Fatalf("expected WAFBlockDetected for %q, got %+v", page, rep)
+		}
+	}
+	if rep := CheckFindingEvidence("SQLi", "time-based blind", "HTTP/1.1 200 OK\nServer: cloudflare\ncf-ray: 8d1f2c3a-SIN\n\n5000ms delay on SLEEP(5)"); rep.WAFBlockDetected {
+		t.Fatalf("a normal CDN header on a 200 response must not be a WAF block: %+v", rep)
+	}
 	// Valid control+bypass PoC (401 + 200 OK) should not trigger AuthFailureDetected.
 	repBypass := CheckFindingEvidence("Auth Bypass", "bypassed", "Control: HTTP/1.1 401 Unauthorized\nBypass: HTTP/1.1 200 OK {\"admin\":true}")
 	if repBypass.AuthFailureDetected {

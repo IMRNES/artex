@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent/intel"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/survey"
@@ -2008,6 +2009,14 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		if err := json.Unmarshal(in, &a); err != nil {
 			return actool.Errorf(err.Error()), nil
+		}
+		// A WAF/CDN block page is the defense working, not a vulnerability: the
+		// payload was rejected before the application. Refuse the finding instead
+		// of recording a false positive, and point the agent at the negative
+		// record the prompt guidance asks for. Checked before the task-context
+		// guard so the refusal holds in every caller path.
+		if rep := intel.CheckFindingEvidence(a.Name, a.Summary, a.Evidence); rep.WAFBlockDetected {
+			return actool.Errorf("report_finding refused: the evidence is a WAF/CDN block page (the payload was rejected before the application, e.g. Cloudflare 403 / \"Attention Required! | Cloudflare\" / Ray ID / Error 1020). A blocked payload is not a vulnerability and not a blocker: record a negative fact (outcome=\"negative\", observation_scope host/path/method/parameter, WAF name + status code) and close the matching hypothesis with close_reason=\"403_cloudflare\"; do not retry payload variants or other tools on that endpoint."), nil
 		}
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil

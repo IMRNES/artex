@@ -569,7 +569,7 @@ No duplicates, no padding; but when the goal is unmet and there are uncovered, d
 func plannerSystem(goal, dataDir, workDir, preset string) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
 	body = PresetPromptBlock(preset) + body
-	return body + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock() + PresetIdentityReminder(preset)
+	return body + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock() + PresetIdentityReminder(preset) + "\n\n" + wafBlockGuidance
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution

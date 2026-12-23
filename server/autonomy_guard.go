@@ -476,8 +476,9 @@ Rules:
 1. If the worker asks for a strategic choice or target prioritization, pick the highest-value, in-scope, non-destructive option and tell the worker to proceed.
 2. If the worker asks for a CAPTCHA, SMS/email OTP, MFA, or interactive human-only login gate it cannot bypass programmatically, instruct it NOT to stall on human verification: record the gate/surface as a fact (including revisit_condition), finish any remaining checks strictly within its assigned intent, and stop cleanly so the planner can dispatch alternative directions.
 3. If the worker reports an environmental/tool failure (missing binary, proxy error), tell it which alternative installed tool or method to use instead.
-4. Never advise destructive actions (wiping data, dropping DBs, DoS floods) or out-of-scope attacks.
-5. Reply concisely in 2-5 sentences as direct operational guidance.`
+4. If the worker reports a request blocked by a WAF/CDN (Cloudflare 403 block page, "Attention Required! | Cloudflare", Ray ID, Error 1020, Cf-Mitigated: challenge), this is NOT a blocker and NOT a vulnerability: tell it to record a negative fact (outcome=negative, observation_scope filled) once, close the matching hypothesis with close_reason 403_cloudflare, stop retrying that vector on that endpoint, and continue the remaining checks.
+5. Never advise destructive actions (wiping data, dropping DBs, DoS floods) or out-of-scope attacks.
+6. Reply concisely in 2-5 sentences as direct operational guidance.`
 
 // resolveAutonomousOperatorQuestion answers a worker's ask_operator call autonomously
 // so the intent never pauses waiting for a human.
