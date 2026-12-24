@@ -323,6 +323,12 @@ RUN set -eux; \
 # Installed from a fully hash-pinned closure with --no-build-isolation so no
 # unverified package or build dependency is fetched; build-only pip/setuptools
 # packages are removed afterwards.
+ARG ANDROID_PLATFORM_TOOLS_VERSION=37.0.3
+ARG ANDROID_PLATFORM_TOOLS_SHA256=214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1
+# Keep FRIDA_VERSION in sync with Dockerfile.mcp-rea and sandbox/rea/package-lock.json
+# so the worker Python client and REA MCP Node binding speak the same Frida protocol.
+ARG FRIDA_VERSION=17.23.2
+ARG FRIDA_TOOLS_VERSION=14.11.0
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends python3-pip python3-setuptools python3-wheel; \
