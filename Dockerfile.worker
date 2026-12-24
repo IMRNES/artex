@@ -341,7 +341,7 @@ RUN set -eux; \
       "pygments==2.19.1 --hash=sha256:9ea1544ad55cecf4b8242fab6dd35a93bbce657034b0611ee383099054ab6d8c" \
       "websockets==13.1 --hash=sha256:87c6e35319b46b99e168eb98472d6c7d8634ee37750d7693656dc766395df096 --hash=sha256:308e20f22c2c77f3f39caca508e765f8725020b84aa963474e18c59accbf4c02 --hash=sha256:a9a396a6ad26130cdae92ae10c36af09d9bfe6cafe69670fd3b6da9b07b4044f" \
       > /tmp/requirements-frida.txt; \
-    pip3 install --no-cache-dir --break-system-packages --no-build-isolation --require-hashes -r /tmp/requirements-frida.txt; \
+    PYTHONPATH=/usr/lib/python3/dist-packages pip3 install --no-cache-dir --break-system-packages --no-build-isolation --require-hashes -r /tmp/requirements-frida.txt; \
     rm -f /tmp/requirements-frida.txt; \
     apt-get purge -y --auto-remove python3-pip python3-setuptools python3-wheel; \
     rm -rf /var/lib/apt/lists/*; \
