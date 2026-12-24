@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/knowledge"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -23,7 +24,7 @@ import (
 // sortFindingsForExport sorts by severity descending, then by time descending, consistent with the summary report's grouping.
 func sortFindingsForExport(fs []*db.DBFinding) {
 	sort.SliceStable(fs, func(i, j int) bool {
-		ri, rj := severityRank(fs[i].Severity), severityRank(fs[j].Severity)
+		ri, rj := severityRank(db.NormalizeSeverity(fs[i].Severity)), severityRank(db.NormalizeSeverity(fs[j].Severity))
 		if ri != rj {
 			return ri < rj // smaller rank means more severe
 		}
@@ -36,94 +37,83 @@ func findingTitle(f *db.DBFinding) string {
 	return nz(f.Name, nz(f.VulnClass, "Uncategorized"))
 }
 
-// FindingsMarkdown combines a batch of findings into a summary report (summary + grouped by severity,
-// each entry with class/status/owning task/evidence/detailed report).
+// FindingsMarkdown includes the entire selection, including its triage decisions.
 func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 	items := append([]*db.DBFinding(nil), fs...)
 	sortFindingsForExport(items)
 
 	var b strings.Builder
 	b.WriteString("# Vulnerability Findings Summary Report\n\n")
-	fmt.Fprintf(&b, "- **Generated at**: %s\n", generatedAt.Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(&b, "- **Total findings**: %d\n\n", len(items))
-
-	// Summary: counts per severity.
-	counts := make([]int, len(sevRank)+1)
-	for _, f := range items {
-		counts[severityRank(f.Severity)]++
-	}
+	fmt.Fprintf(&b, "- **Generated at**: %s\n\n", reportTime(generatedAt))
 	b.WriteString("## Summary\n\n")
-	b.WriteString("| Severity | Count |\n| --- | --- |\n")
-	for _, s := range []struct{ key, label string }{
-		{"critical", "Critical"}, {"high", "High"}, {"medium", "Medium"}, {"low", "Low"},
-	} {
-		fmt.Fprintf(&b, "| %s | %d |\n", s.label, counts[severityRank(s.key)])
+	fmt.Fprintf(&b, "- **Total findings**: %d\n\n", len(items))
+	var counts findingCounts
+	for _, f := range items {
+		counts.add(db.NormalizeSeverity(f.Severity), qualityFromDBFinding(f))
 	}
-	if other := counts[len(sevRank)]; other > 0 {
-		fmt.Fprintf(&b, "| Other / unrated | %d |\n", other)
-	}
-	b.WriteString("\n")
+	counts.writeSummary(&b)
 
 	if len(items) == 0 {
 		b.WriteString("_No matching vulnerabilities._\n")
 		return b.String()
 	}
 
-	b.WriteString("## Vulnerability Details\n\n")
+	b.WriteString("## Findings\n\n")
 	for i, f := range items {
-		fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
-		if f.VulnClass != "" {
-			fmt.Fprintf(&b, "- **Class**: %s\n", f.VulnClass)
+		if i > 0 {
+			b.WriteString("---\n\n")
 		}
-		fmt.Fprintf(&b, "- **Status**: %s\n", nz(f.Status, "pending"))
-		fmt.Fprintf(&b, "- **Report stage**: %s\n", nz(f.ReportState, "none"))
-		if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
-			fmt.Fprintf(&b, "- **Task**: %s\n", desc)
-		}
-		fmt.Fprintf(&b, "- **Found at**: %s\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
-		q := qualityFromDBFinding(f)
-		b.WriteString(qualityBullets(q, false))
-		if s := strings.TrimSpace(f.Summary); s != "" {
-			fmt.Fprintf(&b, "%s\n\n", s)
-		}
-		if e := strings.TrimSpace(f.Evidence); e != "" {
-			fmt.Fprintf(&b, "**Evidence:**\n\n%s\n", fencedBlock(e))
-		}
-		b.WriteString(qualityNarrative(q))
-		b.WriteString(detailedReportFull(f.Report, "**Detailed report:**"))
-		b.WriteString(findingTrafficMarkdown(f, false))
-		b.WriteString("---\n\n")
+		fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(db.NormalizeSeverity(f.Severity), findingTitle(f)))
+		writeExportDetails(&b, f, nil)
 	}
 	return b.String()
 }
 
-// SingleFindingMarkdown renders a single vulnerability as a standalone Markdown (used for "one file per vulnerability" packaging).
+// SingleFindingMarkdown renders one Markdown document for a ZIP archive.
 func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# [%s] %s\n\n", strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
-	if f.VulnClass != "" {
-		fmt.Fprintf(&b, "- **Class**: %s\n", f.VulnClass)
-	}
-	fmt.Fprintf(&b, "- **Severity**: %s\n", nz(f.Severity, "info"))
-	fmt.Fprintf(&b, "- **Status**: %s\n", nz(f.Status, "pending"))
-	fmt.Fprintf(&b, "- **Report stage**: %s\n", nz(f.ReportState, "none"))
-	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
-		fmt.Fprintf(&b, "- **Task**: %s\n", desc)
-	}
-	fmt.Fprintf(&b, "- **Found at**: %s\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(&b, "- **Generated at**: %s\n", generatedAt.Format("2006-01-02 15:04:05"))
-	q := qualityFromDBFinding(f)
-	b.WriteString(qualityBullets(q, false))
-	if s := strings.TrimSpace(f.Summary); s != "" {
-		fmt.Fprintf(&b, "## Summary\n\n%s\n\n", s)
-	}
-	if e := strings.TrimSpace(f.Evidence); e != "" {
-		fmt.Fprintf(&b, "## Evidence\n\n%s\n", fencedBlock(e))
-	}
-	b.WriteString(qualityNarrative(q))
-	b.WriteString(detailedReportFull(f.Report, "## Detailed Report"))
-	b.WriteString(findingTrafficMarkdown(f, true))
+	fmt.Fprintf(&b, "# %s\n\n", findingHeading(db.NormalizeSeverity(f.Severity), findingTitle(f)))
+	writeExportDetails(&b, f, &generatedAt)
 	return b.String()
+}
+
+// The standalone document has its own timestamp, section headings and
+// attachment links. A combined export shares its timestamp across findings.
+func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.Time) {
+	single := generatedAt != nil
+	level, detailHeading := "####", "**Detailed report:**"
+	if single {
+		level, detailHeading = "##", "## Detailed Report"
+	}
+	name := findingTitle(f)
+	writeFindingSummary(b, name, f.Summary, single)
+	if f.VulnClass != "" && f.VulnClass != name {
+		fmt.Fprintf(b, "- **Class**: %s\n", f.VulnClass)
+	}
+	fmt.Fprintf(b, "- **Status**: %s\n", nz(f.Status, "pending"))
+	if cwe := knowledge.CanonicalCWE(f.VulnClass); cwe != "" {
+		fmt.Fprintf(b, "- **CWE**: %s\n", cwe)
+	}
+	fmt.Fprintf(b, "- **Report stage**: %s\n", nz(f.ReportState, "none"))
+	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
+		fmt.Fprintf(b, "- **Task**: %s\n", desc)
+	}
+	fmt.Fprintf(b, "- **Found at**: %s\n", reportTime(f.CreatedAt))
+	if single {
+		fmt.Fprintf(b, "- **Generated at**: %s\n", reportTime(*generatedAt))
+	}
+	b.WriteString("\n")
+
+	q := qualityFromDBFinding(f)
+	writeAssessment(b, q, f.Evidence, level, len(f.TrafficBindings) == 0)
+	b.WriteString(findingTrafficMarkdown(f, single))
+	b.WriteString(staleReportNotice(q.ReportStale()))
+	minBodyDepth := 4
+	if single {
+		minBodyDepth = 2
+	}
+	body := reindentMarkdownHeadings(reportBody(f.Report, name, db.NormalizeSeverity(f.Severity), f.Severity), minBodyDepth)
+	b.WriteString(detailedReportFull(body, detailHeading))
 }
 
 var unsafeFilenameChars = regexp.MustCompile(`[^\p{Han}\p{L}\p{N}._-]+`)
@@ -171,7 +161,7 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 // `critical_SQL_injection_123.md`. Strips path separators, combining diacritics, and
 // control characters to avoid illegal paths inside the zip while preserving the ID suffix.
 func FindingFilename(f *db.DBFinding) string {
-	sev := unsafeFilenameChars.ReplaceAllString(stripCombiningAndFormat(nz(f.Severity, "info")), "_")
+	sev := unsafeFilenameChars.ReplaceAllString(stripCombiningAndFormat(db.NormalizeSeverity(f.Severity)), "_")
 	sev = strings.Trim(sev, "._")
 	if sev == "" {
 		sev = "info"
@@ -210,13 +200,13 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs"})
+	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs", "CWE"})
 	for _, f := range items {
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
 			csvCell(findingTitle(f)),
 			csvCell(f.VulnClass),
-			csvCell(nz(f.Severity, "info")),
+			csvCell(db.NormalizeSeverity(f.Severity)),
 			csvCell(nz(f.Status, "pending")),
 			csvCell(nz(f.ReportState, "none")),
 			csvCell(f.TaskDescription),
@@ -224,6 +214,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			csvCell(strings.TrimSpace(f.Summary)),
 			fmt.Sprint(len(f.TrafficBindings)),
 			csvCell(findingTrafficIDs(f)),
+			csvCell(knowledge.CanonicalCWE(f.VulnClass)),
 		})
 	}
 	w.Flush()
@@ -253,14 +244,16 @@ func findingTrafficIDs(f *db.DBFinding) string {
 }
 
 func findingTrafficMarkdown(f *db.DBFinding, attachments bool) string {
-	stale := reportStale(f.Report, f.EvidenceVersion, f.ReportEvidenceVersion)
-	if len(f.TrafficBindings) == 0 && !stale {
+	if len(f.TrafficBindings) == 0 {
 		return ""
 	}
 	var out strings.Builder
-	out.WriteString("\n## Related Traffic Evidence\n\n")
-	fmt.Fprintf(&out, "Evidence version: %d; bindings: %d.\n\n", f.EvidenceVersion, len(f.TrafficBindings))
-	out.WriteString(staleReportNotice(stale))
+	if attachments {
+		out.WriteString("## Related Traffic Evidence\n\n")
+	} else {
+		out.WriteString("#### Related Traffic Evidence\n\n")
+	}
+	fmt.Fprintf(&out, "Evidence version: %d · bindings: %d\n\n", f.EvidenceVersion, len(f.TrafficBindings))
 	for i, b := range f.TrafficBindings {
 		fmt.Fprintf(&out, "%d. **Evidence #%d · %s** — `%s %s`, status %d\n", i+1, b.ID, b.Role, b.Snapshot.Method, strings.ReplaceAll(b.Snapshot.URL, "`", "%60"), b.Snapshot.Status)
 		if b.Note != "" {

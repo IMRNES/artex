@@ -92,6 +92,7 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope := "operator"
+	taskID := ""
 	if r.Body != nil {
 		var req struct {
 			TaskID    int64  `json:"task_id"`
@@ -101,6 +102,7 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case req.TaskID > 0:
 				scope = fmt.Sprintf("task-%d", req.TaskID)
+				taskID = fmt.Sprint(req.TaskID)
 			case strings.TrimSpace(req.SessionID) != "":
 				scope = "session-" + sanitizeProfileScope(req.SessionID)
 			}
@@ -131,7 +133,7 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, s.browser.Status())
 		return
 	}
-	if err := s.browser.Ensure(ctx, scope, proxy, caCertPath, ""); err != nil {
+	if err := s.browser.EnsureTask(ctx, scope, proxy, caCertPath, "", taskID); err != nil {
 		writeErr(w, 500, "start the shared browser: "+err.Error())
 		return
 	}

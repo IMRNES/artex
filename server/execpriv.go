@@ -145,6 +145,13 @@ func WithBackgroundLoops(on bool) Option {
 	return func(s *Server) { s.backgroundLoops = on }
 }
 
+// WithSharedBrowserHeaded opts the shared browser out of headless mode so an
+// operator can complete an interactive login in a real Chromium window. It
+// requires DISPLAY on the server host; with false the browser stays headless.
+func WithSharedBrowserHeaded(on bool) Option {
+	return func(s *Server) { s.sharedBrowserHeaded = on }
+}
+
 // WithSharedBrowserLockTimeout configures how long an idle operator take-over
 // lock or ask_operator hold keeps the shared browser before expiring.
 func WithSharedBrowserLockTimeout(d time.Duration) Option {

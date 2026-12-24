@@ -15,14 +15,16 @@ import (
 // The exported report carries the coverage gaps and the completeness caveat;
 // nothing is added when the task's coverage feature is off (nil ledger).
 func TestMarkdownCoverageGaps(t *testing.T) {
-	l := db.BuildCoverageLedger([]db.CoverageEntry{{Surface: "/a", RiskArea: "xss", Outcome: db.OutcomeNeedsFollowUp}},
-		[]string{"sqli"}, db.CoverageCompletenessFor("timeout", false, false, true))
+	l := db.BuildCoverageLedger([]db.CoverageEntry{
+		{Surface: "/a", RiskArea: "xss", Outcome: db.OutcomeNeedsFollowUp},
+		{Surface: "com.example/.MainActivity", RiskArea: "authn_bypass", Vector: "deeplink", Outcome: db.OutcomeNeedsFollowUp},
+	}, []string{"sqli"}, db.CoverageCompletenessFor("timeout", false, false, true))
 	cases := []struct {
 		name string
 		l    *db.CoverageLedger
 		want []string
 	}{
-		{"ledger", l, []string{"## Coverage gaps", "timeout", "Incomplete scan", "open gaps: 2", "- unrecorded_risk_class sqli", "- needs_follow_up /a xss"}},
+		{"ledger", l, []string{"## Coverage gaps", "timeout", "Incomplete scan", "open gaps: 3", "- unrecorded_risk_class sqli", "- needs_follow_up /a xss", "- needs_follow_up com.example/.MainActivity authn_bypass [vector=deeplink]"}},
 		{"coverage off", nil, nil},
 	}
 	for _, c := range cases {
@@ -93,7 +95,7 @@ func TestMarkdownFindingQuality(t *testing.T) {
 		"- **Proof**: 2 bound traffic exchange(s)",
 		"**Confidence rationale**:\n\nthe 200 carries the victim's order body",
 		"**Counterevidence**:\n\nPATCH on the same id returned 403",
-		"**Detailed report:**\n\n## Overview\n\nclient-supplied header",
+		"**Detailed report:**\n\n#### Overview\n\nclient-supplied header",
 		"- **Finding record**: #2",
 		"- **PoE level**: 0",
 		"- **Verification**: Unverified",
@@ -196,7 +198,7 @@ func TestMarkdownDetailedReportFenceBalance(t *testing.T) {
 	// An unclosed ```http fence that opens well before the 8 KiB cap and is still
 	// open where the body gets cut.
 	unclosed := "## Evidence\n\n```http\n" + strings.Repeat("GET /orders/7 HTTP/1.1\nHost: victim\n\n", 400)
-	if !unbalancedFence(strings.TrimSpace(unclosed[:reportMaxReportBytes])) {
+	if unclosedFence(strings.TrimSpace(unclosed[:reportMaxReportBytes])) == "" {
 		t.Fatalf("fixture does not cut inside an open fence")
 	}
 	rows := map[int64]db.FindingQuality{
@@ -299,11 +301,13 @@ func TestFindingsExportsCarryQuality(t *testing.T) {
 	}
 	// The detailed report keeps the document's own structure: a per-finding export is
 	// a section of its own, while the summary lists many findings under one heading.
+	// The combined export must also shift body headings so they nest under the
+	// finding's ### heading rather than breaking out at ##.
 	if md := SingleFindingMarkdown(f, time.Unix(0, 0)); !strings.Contains(md, "## Detailed Report\n\n## Overview\n\nbody") {
 		t.Errorf("single-finding export lost its Detailed Report section heading\n%s", md)
 	}
-	if md := FindingsMarkdown([]*db.DBFinding{f}, time.Unix(0, 0)); !strings.Contains(md, "**Detailed report:**\n\n## Overview\n\nbody") {
-		t.Errorf("multi-finding export should label the body, not open a new section\n%s", md)
+	if md := FindingsMarkdown([]*db.DBFinding{f}, time.Unix(0, 0)); !strings.Contains(md, "**Detailed report:**\n\n#### Overview\n\nbody") {
+		t.Errorf("multi-finding export must shift body ## headings to #### under the finding's ### heading\n%s", md)
 	}
 
 	// With bindings present the export states the count once, in its traffic section.
@@ -353,6 +357,30 @@ func TestFindingsCSVNeutralizesFormulas(t *testing.T) {
 	}
 	if strings.HasPrefix(row[3], "'") {
 		t.Errorf("plain severity %q should not be prefixed", row[3])
+	}
+}
+
+func TestFindingExportsIncludeOnlyKnownCWEAndNormalizedSeverity(t *testing.T) {
+	f := &db.DBFinding{ID: 71, Name: "Stored cross-site scripting", VulnClass: "cwe-79", Severity: "Moderate"}
+	md := SingleFindingMarkdown(f, time.Unix(0, 0))
+	if !strings.Contains(md, "[MEDIUM] Stored cross-site scripting") || !strings.Contains(md, "- **CWE**: CWE-79") {
+		t.Fatalf("Markdown export missing normalized severity/CWE:\n%s", md)
+	}
+
+	rows, err := csv.NewReader(bytes.NewReader(FindingsCSV([]*db.DBFinding{f})[3:])).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rows[1][3]; got != "medium" {
+		t.Errorf("CSV severity = %q, want medium", got)
+	}
+	if got := rows[1][11]; got != "CWE-79" {
+		t.Errorf("CSV CWE = %q, want CWE-79", got)
+	}
+
+	invalid := SingleFindingMarkdown(&db.DBFinding{ID: 72, VulnClass: "not-a-cwe", Severity: "other"}, time.Unix(0, 0))
+	if strings.Contains(invalid, "**CWE**") || !strings.Contains(invalid, "[OTHER]") {
+		t.Fatalf("invalid metadata was not normalized safely:\n%s", invalid)
 	}
 }
 

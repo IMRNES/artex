@@ -2,9 +2,11 @@
 
 import * as React from "react";
 
+import { isCancelledError, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, ListFilterIcon, PencilIcon, PlusIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -22,6 +24,9 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
 import type { InterceptAction, InterceptRule, JudgeConfig, JudgeDayUsage, Tool } from "@/lib/types";
 
 import { initialInterceptPageState, interceptPageReducer, type RuleForm } from "./_state/intercept-page.reducer";
@@ -43,7 +48,7 @@ function JudgeStat({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-lg border bg-muted/20 px-3 py-2">
       <div className="text-[10px] text-muted-foreground">{label}</div>
-      <div className="mt-0.5 font-semibold text-lg tabular-nums">{value}</div>
+      <div className="mt-0.5 text-lg font-semibold tabular-nums">{value}</div>
     </div>
   );
 }
@@ -143,7 +148,7 @@ function ActionBadge({ action }: { action: InterceptAction }) {
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <Label className="font-medium text-muted-foreground text-xs uppercase tracking-wide">{label}</Label>
+      <Label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">{label}</Label>
       {children}
     </div>
   );
@@ -155,66 +160,63 @@ const FOLLOW_ACTIVE = "0"; // profile_id 0 = follow the active/default profile
 
 function JudgeCard() {
   const [state, dispatch] = React.useReducer(judgeCardReducer, initialJudgeCardState);
-  const { cfg, profiles, loading, usage } = state;
-  const saving = state.requests.save.pending;
+  const { cfg } = state;
+
+  const queryClient = useQueryClient();
+  const configQuery = useQuery({ queryKey: queryKeys.interceptGetJudgeConfig(), queryFn: api.interceptGetJudgeConfig });
+  const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles });
+  const profiles = profilesQuery.data ?? [];
+  const profilesSeen = useReadState(queryKeys.llmProfiles()).seen;
+  const [seeded, setSeeded] = React.useState(false);
+  const reseed = React.useRef(false);
+  const loading = !seeded || !profilesSeen;
+  const judgeConfig = configQuery.data;
+  const configUpdatedAt = configQuery.dataUpdatedAt;
+  const configFresh = useFreshRead(queryKeys.interceptGetJudgeConfig());
+
+  React.useEffect(() => {
+    if (!judgeConfig || !configFresh || !configUpdatedAt || (seeded && !reseed.current)) return;
+    reseed.current = false;
+    setSeeded(true);
+    dispatch({ type: "configLoaded", cfg: judgeConfig });
+  }, [seeded, judgeConfig, configFresh, configUpdatedAt]);
 
   // Approval usage stats: failures must not break the config page; fetched only when enabled.
-  const loadUsage = React.useCallback(async () => {
-    try {
-      dispatch({ type: "usageLoaded", usage: await api.interceptJudgeUsage(30) });
-    } catch {
-      // Ignore: stats being unavailable must not affect config editing
-    }
-  }, []);
+  const usageQuery = useQuery({
+    queryKey: queryKeys.interceptJudgeUsage(30),
+    queryFn: () => api.interceptJudgeUsage(30),
+    enabled: cfg.enabled,
+  });
+  const usage = usageQuery.data ?? null;
 
-  const load = React.useCallback(async () => {
-    dispatch({ type: "loadStarted" });
-    try {
-      const [j, ps] = await Promise.all([api.interceptGetJudgeConfig(), api.llmProfiles()]);
-      dispatch({ type: "configLoaded", cfg: j, profiles: ps });
-    } catch (e) {
-      toast.error(t("Failed to load model fallback config: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "loadFinished" });
-    }
-  }, []);
-
-  React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  // Once enabled (including when the first load reads the switch as true), fetch approval usage stats.
-  React.useEffect(() => {
-    if (cfg.enabled) void loadUsage();
-  }, [cfg.enabled, loadUsage]);
-
-  async function save() {
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      await api.interceptSetJudgeConfig(cfg);
+  const saveRequest = useMutation({
+    mutationFn: () => api.interceptSetJudgeConfig(cfg),
+    onSuccess: async () => {
       toast.success(t("Model fallback config saved"));
-      await load(); // read back: if the prompt was cleared, the built-in template is refilled
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
-  }
+      // read back: if the prompt was cleared, the built-in template is refilled
+      reseed.current = true;
+      await Promise.all([
+        refreshQueries(queryClient, { queryKey: queryKeys.interceptGetJudgeConfig() }),
+        refreshQueries(queryClient, { queryKey: queryKeys.llmProfiles() }),
+      ]);
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
 
-  async function restorePrompt() {
+  const restoreRequest = useMutation({
     // Clear the prompt and save → the server then returns the full built-in template, refilled into the input.
-    dispatch({ type: "request/started", key: "save" });
-    try {
+    mutationFn: async () => {
       await api.interceptSetJudgeConfig({ ...cfg, prompt: "" });
-      const j = await api.interceptGetJudgeConfig();
-      dispatch({ type: "configRestored", cfg: j });
+      return api.interceptGetJudgeConfig();
+    },
+    onSuccess: (j) => {
+      void writeQueryData(queryClient, queryKeys.interceptGetJudgeConfig(), j);
+      dispatch({ type: "configLoaded", cfg: j });
       toast.success(t("Built-in default template restored"));
-    } catch (e) {
-      toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
-  }
+    },
+    onError: (e) => toast.error(t("Restore failed: {error}", { error: e.message })),
+  });
+  const saving = saveRequest.isPending || restoreRequest.isPending;
 
   return (
     <div className="space-y-4">
@@ -227,8 +229,8 @@ function JudgeCard() {
         <div className="flex items-center gap-2.5">
           <BotIcon className={`h-5 w-5 shrink-0 ${cfg.enabled ? "text-violet-600" : "text-muted-foreground"}`} />
           <div>
-            <p className="font-semibold text-sm leading-tight">{t("Model fallback approval")}</p>
-            <p className="mt-0.5 text-muted-foreground text-xs">
+            <p className="text-sm font-semibold leading-tight">{t("Model fallback approval")}</p>
+            <p className="text-xs text-muted-foreground mt-0.5">
               {tRich(
                 "Only commands inside the {scope} that {norule} are semantically judged by the model (allow / escalate to human / block)",
                 {
@@ -255,14 +257,14 @@ function JudgeCard() {
           <CardContent className="p-4">
             <div className="mb-3 flex items-center justify-between">
               <div>
-                <p className="font-medium text-sm">{t("Approval token consumption")}</p>
-                <p className="text-muted-foreground text-xs">
+                <p className="text-sm font-medium">{t("Approval token consumption")}</p>
+                <p className="text-xs text-muted-foreground">
                   {t(
                     "Cumulative model fallback approval usage, metered separately (worker=judge), not mixed with per-model config stats",
                   )}
                 </p>
               </div>
-              <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={loadUsage}>
+              <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => void usageQuery.refetch()}>
                 {t("Refresh")}
               </Button>
             </div>
@@ -275,7 +277,7 @@ function JudgeCard() {
             </div>
             {usage.daily.length > 0 && (
               <div className="mt-4">
-                <p className="mb-2 text-[10px] text-muted-foreground uppercase tracking-wider">
+                <p className="mb-2 text-[10px] uppercase tracking-wider text-muted-foreground">
                   {t("Daily consumption over the last 30 days (input + output)")}
                 </p>
                 <JudgeSparkbars daily={usage.daily} />
@@ -292,12 +294,18 @@ function JudgeCard() {
             <CardContent className="flex h-full flex-col gap-2 p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="font-medium text-sm">{t("Approval prompt")}</p>
-                  <p className="text-muted-foreground text-xs">
+                  <p className="text-sm font-medium">{t("Approval prompt")}</p>
+                  <p className="text-xs text-muted-foreground">
                     {t("The model decides ALLOW / ASK / DENY based on this; directly editable")}
                   </p>
                 </div>
-                <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={restorePrompt} disabled={saving}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 text-xs"
+                  onClick={() => restoreRequest.mutate()}
+                  disabled={saving}
+                >
                   {t("Restore default template")}
                 </Button>
               </div>
@@ -308,7 +316,7 @@ function JudgeCard() {
                 placeholder={t("Leave empty to use the built-in template")}
                 spellCheck={false}
               />
-              <p className="text-right text-[11px] text-muted-foreground">
+              <p className="text-end text-[11px] text-muted-foreground">
                 {t("{count} chars", { count: cfg.prompt.length })}
               </p>
             </CardContent>
@@ -318,7 +326,7 @@ function JudgeCard() {
           <Card className="lg:col-span-2">
             <CardContent className="space-y-5 p-4">
               <div className="space-y-4">
-                <p className="font-semibold text-[10px] text-muted-foreground uppercase tracking-wider">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   {t("Judge model and policy")}
                 </p>
                 <Field label={t("Approval model")}>
@@ -390,7 +398,7 @@ function JudgeCard() {
               <Separator />
 
               <div className="space-y-4">
-                <p className="font-semibold text-[10px] text-muted-foreground uppercase tracking-wider">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   {t('Human approval (when the model decides "ask")')}
                 </p>
                 <Field label={t("Approval wait timeout (seconds)")}>
@@ -430,7 +438,7 @@ function JudgeCard() {
       )}
 
       <div className="flex justify-end">
-        <Button size="sm" onClick={save} disabled={saving || loading}>
+        <Button size="sm" onClick={() => saveRequest.mutate()} disabled={saving || loading}>
           {saving ? t("Saving…") : t("Save config")}
         </Button>
       </div>
@@ -443,43 +451,27 @@ function JudgeCard() {
 export default function InterceptPage() {
   const [tab, setTab] = useQueryState("tab", "rules", ["rules", "judge"]);
   const [state, dispatch] = React.useReducer(interceptPageReducer, initialInterceptPageState);
-  const { items: rules } = state.list;
-  const loading = !state.list.loaded;
   const { open, editing, form, regexWarn } = state.editor;
-  const saving = state.requests.save.pending;
 
   // ---- tool scope dialog ----
-  const { open: scopeOpen, allTools, enabledTools } = state.scope;
-  const scopeLoading = state.requests.scopeLoad.pending;
-  const scopeSaving = state.requests.scopeSave.pending;
-  const { scopeTools } = state; // header info bar: tools currently under interception
+  const { open: scopeOpen, enabledTools } = state.scope;
 
   // ---- data ----
 
-  const loadScope = React.useCallback(async () => {
-    try {
-      const cfg = await api.interceptGetToolConfig();
-      dispatch({ type: "scopeToolsLoaded", tools: cfg.enabled_tools });
-    } catch {
-      // Info bar is non-critical; stay silent on failure
-    }
-  }, []);
+  const queryClient = useQueryClient();
+  const rulesQuery = useQuery({ queryKey: queryKeys.interceptRules(), queryFn: api.interceptRules });
+  const rules = rulesQuery.data ?? [];
+  const loading = rulesQuery.isPending;
+  const rulesRead = useReadState(queryKeys.interceptRules());
+  const rulesFresh = rulesRead.fresh;
+  // header info bar: tools currently under interception
+  const scopeQuery = useQuery({ queryKey: queryKeys.interceptGetToolConfig(), queryFn: api.interceptGetToolConfig });
+  const scopeSeen = useReadState(queryKeys.interceptGetToolConfig()).seen;
+  const scopeKnown = scopeQuery.data !== undefined;
+  const scopeTools = scopeQuery.data?.enabled_tools ?? [];
+  const allTools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools, enabled: false }).data ?? [];
 
-  const load = React.useCallback(async () => {
-    try {
-      const r = await api.interceptRules();
-      dispatch({ type: "list/loaded", items: r });
-    } catch {
-      toast.error(t("Failed to load interception rules"));
-    } finally {
-      dispatch({ type: "list/loadFinished" });
-    }
-  }, []);
-
-  React.useEffect(() => {
-    void load();
-    void loadScope();
-  }, [load, loadScope]);
+  const load = () => refreshQueries(queryClient, { queryKey: queryKeys.interceptRules() });
 
   React.useEffect(() => {
     if (form.match_type !== "regex" || !form.pattern) {
@@ -508,12 +500,26 @@ export default function InterceptPage() {
     dispatch({ type: "formFieldChanged", patch });
   }
 
+  const saveRequest = useMutation({
+    mutationFn: (rule: InterceptRule | null) =>
+      rule ? api.updateInterceptRule(rule.id, form) : api.createInterceptRule(form),
+    onSuccess: (_, rule) => {
+      toast.success(rule ? t("Rule updated") : t("Rule created"));
+      if (!rule) draft.current = null;
+      dispatch({ type: "editorChanged", patch: { open: false } });
+      void load();
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const saving = saveRequest.isPending;
+
   function openNew() {
     dispatch({ type: "newRuleOpened" });
     if (draft.current) dispatch({ type: "formFieldChanged", patch: draft.current });
   }
 
-  async function handleSave() {
+  function handleSave() {
+    if (editing && !rulesFresh) return;
     if (!form.name.trim()) {
       toast.error(t("Name cannot be empty"));
       return;
@@ -522,26 +528,11 @@ export default function InterceptPage() {
       toast.error(t("Pattern cannot be empty"));
       return;
     }
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      if (editing) {
-        await api.updateInterceptRule(editing.id, form);
-        toast.success(t("Rule updated"));
-      } else {
-        await api.createInterceptRule(form);
-        toast.success(t("Rule created"));
-        draft.current = null;
-      }
-      dispatch({ type: "editorChanged", patch: { open: false } });
-      void load();
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    saveRequest.mutate(editing);
   }
 
   async function handleDelete(id: number) {
+    if (!rulesRead.seen) return;
     try {
       await api.deleteInterceptRule(id);
       toast.success(t("Rule deleted"));
@@ -562,31 +553,43 @@ export default function InterceptPage() {
 
   // ---- scope handlers ----
 
-  async function openScope() {
+  const scopeLoadRequest = useMutation({
+    mutationFn: async () => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: queryKeys.tools() }),
+        queryClient.cancelQueries({ queryKey: queryKeys.interceptGetToolConfig() }),
+      ]);
+      const [tools, cfg] = await Promise.allSettled([
+        queryClient.fetchQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }),
+        queryClient.fetchQuery({ queryKey: queryKeys.interceptGetToolConfig(), queryFn: api.interceptGetToolConfig }),
+      ]);
+      if (cfg.status === "rejected") throw cfg.reason;
+      if (tools.status === "rejected") throw tools.reason;
+      return cfg.value;
+    },
+    onSuccess: (cfg) => dispatch({ type: "scopeLoaded", enabledTools: cfg.enabled_tools }),
+    onError: (e) => {
+      if (isCancelledError(e) || e === queryClient.getQueryState(queryKeys.interceptGetToolConfig())?.error) return;
+      toast.error(t("Load failed: {error}", { error: e.message }));
+    },
+  });
+  const scopeLoading = scopeLoadRequest.isPending;
+
+  function openScope() {
     dispatch({ type: "scopeOpenChanged", open: true });
-    dispatch({ type: "request/started", key: "scopeLoad" });
-    try {
-      const [tools, cfg] = await Promise.all([api.tools(), api.interceptGetToolConfig()]);
-      dispatch({ type: "scopeLoaded", allTools: tools, enabledTools: cfg.enabled_tools });
-    } catch (e) {
-      toast.error(t("Load failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "scopeLoad" });
-    }
+    scopeLoadRequest.mutate();
   }
 
-  async function saveScope() {
-    dispatch({ type: "request/started", key: "scopeSave" });
-    try {
-      await api.interceptSetToolConfig([...enabledTools]);
+  const scopeSaveRequest = useMutation({
+    mutationFn: (tools: string[]) => api.interceptSetToolConfig(tools),
+    onSuccess: (_, tools) => {
       toast.success(t("Interception scope saved"));
-      dispatch({ type: "scopeSaved", tools: [...enabledTools] });
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "scopeSave" });
-    }
-  }
+      void writeQueryData(queryClient, queryKeys.interceptGetToolConfig(), { enabled_tools: tools });
+      dispatch({ type: "scopeOpenChanged", open: false });
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+  const scopeSaving = scopeSaveRequest.isPending;
 
   const toolGroups = React.useMemo(() => groupTools(allTools), [allTools]);
 
@@ -598,8 +601,8 @@ export default function InterceptPage() {
       <div className="flex items-center gap-2.5">
         <ShieldAlertIcon className="h-5 w-5 shrink-0" />
         <div>
-          <h1 className="font-semibold text-lg leading-tight">{t("Command interception")}</h1>
-          <p className="mt-0.5 text-muted-foreground text-sm">
+          <h1 className="text-lg font-semibold leading-tight">{t("Command interception")}</h1>
+          <p className="text-sm text-muted-foreground mt-0.5">
             {t(
               "Tools are matched against interception rules before execution; unmatched commands can be judged by the model fallback",
             )}
@@ -610,13 +613,21 @@ export default function InterceptPage() {
       {/* ---- interception scope info bar (shared by rule matching and the model fallback: tools outside the scope are handled by neither) ---- */}
       <div
         className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 ${
-          scopeTools.length === 0 ? "border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20" : "bg-muted/40"
+          scopeKnown && scopeTools.length === 0
+            ? "border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20"
+            : "bg-muted/40"
         }`}
       >
         <div className="flex min-w-0 items-center gap-2 text-sm">
           <ListFilterIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
           <span className="shrink-0 font-medium">{t("Interception scope")}</span>
-          {scopeTools.length === 0 ? (
+          {!scopeKnown ? (
+            !scopeSeen && scopeQuery.isError ? (
+              <ReadErrorNotice error={scopeQuery.error} onRetry={() => void scopeQuery.refetch()} />
+            ) : (
+              <span className="text-muted-foreground">{t("Loading…")}</span>
+            )
+          ) : scopeTools.length === 0 ? (
             <span className="text-amber-700 dark:text-amber-500">
               {t("No tools enabled — neither interception rules nor the model fallback take effect")}
             </span>
@@ -651,7 +662,7 @@ export default function InterceptPage() {
         {/* ---- tab: interception rules ---- */}
         <TabsContent value="rules" className="mt-4 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-3">
-            <p className="text-muted-foreground text-xs">
+            <p className="text-xs text-muted-foreground">
               {t("Rules are matched one by one in priority order (higher numbers first); the first match wins")}
             </p>
             <Button onClick={openNew} size="sm" className="shrink-0">
@@ -662,8 +673,13 @@ export default function InterceptPage() {
 
           <Card>
             <CardContent className="p-0">
-              {loading && <p className="p-6 text-muted-foreground text-sm">{t("Loading…")}</p>}
-              {!loading && rules.length === 0 && (
+              {!rulesRead.seen && rulesQuery.isError ? (
+                <div className="p-6">
+                  <ReadErrorNotice error={rulesQuery.error} onRetry={() => void load()} />
+                </div>
+              ) : loading ? (
+                <p className="p-6 text-sm text-muted-foreground">{t("Loading…")}</p>
+              ) : rules.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
                   <ShieldAlertIcon className="h-8 w-8 text-muted-foreground/40" />
                   <p className="text-sm text-muted-foreground">{t("No rules yet")}</p>
@@ -672,8 +688,7 @@ export default function InterceptPage() {
                     {t("Create the first rule")}
                   </Button>
                 </div>
-              )}
-              {!loading && rules.length > 0 && (
+              ) : (
                 <Table>
                   <TableHeader>
                     <TableRow className="hover:bg-transparent">
@@ -695,21 +710,21 @@ export default function InterceptPage() {
                         </TableCell>
                         <TableCell className="font-medium text-sm">{rule.name}</TableCell>
                         <TableCell>
-                          <span className="text-muted-foreground text-xs">
+                          <span className="text-xs text-muted-foreground">
                             {rule.match_target === "tool_name" ? t("Tool name") : t("Input content")}
                           </span>
                         </TableCell>
                         <TableCell>
-                          <span className="text-muted-foreground text-xs">
-                            {(() => {
-                              if (rule.match_type === "regex") return t("Regex");
-                              if (rule.match_type === "argv") return t("Argv prefix");
-                              return t("String");
-                            })()}
+                          <span className="text-xs text-muted-foreground">
+                            {rule.match_type === "regex"
+                              ? t("Regex")
+                              : rule.match_type === "argv"
+                                ? t("Argv prefix")
+                                : t("String")}
                           </span>
                         </TableCell>
                         <TableCell className="max-w-[220px]">
-                          <code className="block truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                          <code className="block truncate rounded bg-muted px-1.5 py-0.5 text-xs font-mono">
                             {rule.match_type === "argv" ? argvLabel(rule.pattern) : rule.pattern}
                           </code>
                         </TableCell>
@@ -725,7 +740,10 @@ export default function InterceptPage() {
                               size="icon"
                               variant="ghost"
                               className="h-7 w-7"
+                              aria-label={t("Edit")}
+                              title={t("Edit")}
                               onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                              disabled={!rulesFresh}
                             >
                               <PencilIcon className="h-3.5 w-3.5" />
                             </Button>
@@ -733,6 +751,9 @@ export default function InterceptPage() {
                               size="icon"
                               variant="ghost"
                               className="h-7 w-7 text-destructive hover:text-destructive"
+                              aria-label={t("Delete")}
+                              title={t("Delete")}
+                              disabled={!rulesRead.seen}
                               onClick={() => handleDelete(rule.id)}
                             >
                               <Trash2Icon className="h-3.5 w-3.5" />
@@ -764,7 +785,7 @@ export default function InterceptPage() {
             </SheetDescription>
           </SheetHeader>
 
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5">
             <Field label={t("Name")}>
               <Input
                 placeholder={t("Give the rule a name")}
@@ -777,7 +798,7 @@ export default function InterceptPage() {
               <Input
                 type="number"
                 value={form.priority}
-                onChange={(e) => set({ priority: parseInt(e.target.value, 10) || 0 })}
+                onChange={(e) => set({ priority: parseInt(e.target.value) || 0 })}
               />
             </Field>
 
@@ -820,16 +841,14 @@ export default function InterceptPage() {
 
             <Field label={t("Pattern")}>
               <Input
-                placeholder={(() => {
-                  if (form.match_type === "regex") return "^Bash$";
-                  if (form.match_type === "argv") return '["git","push"]';
-                  return "rm -rf";
-                })()}
+                placeholder={
+                  form.match_type === "regex" ? "^Bash$" : form.match_type === "argv" ? '["git","push"]' : "rm -rf"
+                }
                 value={form.pattern}
                 onChange={(e) => set({ pattern: e.target.value })}
               />
               {regexWarn && (
-                <p className="mt-1 text-amber-600 text-xs">
+                <p className="text-xs text-amber-600 mt-1">
                   {tRich(
                     "Contains Go RE2 extended syntax (e.g. {example}); the browser cannot preview it, and the server validates on submission",
                     {
@@ -839,7 +858,7 @@ export default function InterceptPage() {
                 </p>
               )}
               {form.match_type === "argv" && (
-                <p className="mt-1 text-amber-600 text-xs">
+                <p className="text-xs text-amber-600 mt-1">
                   {t("JSON array of 1 to 8 tokens: the program and its subcommands, no flags.")}{" "}
                   {tRich("Matches a single simple Bash command whose prefix is exactly {prefix}.", {
                     prefix: <code className="font-mono">{argvLabel(form.pattern)}</code>,
@@ -892,8 +911,8 @@ export default function InterceptPage() {
                 <Separator />
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="font-medium text-sm">{t("Enable approval timeout")}</p>
-                    <p className="text-muted-foreground text-xs">
+                    <p className="text-sm font-medium">{t("Enable approval timeout")}</p>
+                    <p className="text-xs text-muted-foreground">
                       {t("Handle automatically after the timeout instead of waiting")}
                     </p>
                   </div>
@@ -952,7 +971,7 @@ export default function InterceptPage() {
             >
               {t("Cancel")}
             </Button>
-            <Button onClick={handleSave} disabled={saving}>
+            <Button onClick={handleSave} disabled={saving || (editing !== null && !rulesFresh)}>
               {saving ? t("Saving…") : t("Save")}
             </Button>
           </SheetFooter>
@@ -962,7 +981,7 @@ export default function InterceptPage() {
       {/* ---- scope dialog ---- */}
       <Dialog open={scopeOpen} onOpenChange={(next) => dispatch({ type: "scopeOpenChanged", open: next })}>
         <DialogContent
-          className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-lg"
+          className="sm:max-w-lg flex flex-col overflow-hidden p-0 gap-0"
           style={{ maxHeight: "min(80vh, 560px)" }}
         >
           <DialogHeader className="shrink-0 border-b px-6 py-4">
@@ -977,14 +996,14 @@ export default function InterceptPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-4">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-5">
             {scopeLoading ? (
-              <p className="py-4 text-muted-foreground text-sm">{t("Loading…")}</p>
+              <p className="text-sm text-muted-foreground py-4">{t("Loading…")}</p>
             ) : (
               toolGroups.map((group, gi) => (
                 <div key={group.label}>
                   {gi > 0 && <Separator className="mb-5" />}
-                  <p className="mb-2 font-semibold text-[10px] text-muted-foreground uppercase tracking-wider">
+                  <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-2">
                     {group.label}
                   </p>
                   <div className="space-y-0.5">
@@ -995,7 +1014,7 @@ export default function InterceptPage() {
                           checked={enabledTools.has(tool.key)}
                           onCheckedChange={(v) => dispatch({ type: "scopeToolChecked", key: tool.key, checked: v })}
                         />
-                        <label htmlFor={`scope-${tool.key}`} className="min-w-0 flex-1 cursor-pointer">
+                        <label htmlFor={`scope-${tool.key}`} className="flex-1 min-w-0 cursor-pointer">
                           <div className="flex items-center gap-1.5">
                             <span className="font-mono text-sm">{tool.key}</span>
                             {tool.kind && tool.kind !== "builtin" && (
@@ -1005,7 +1024,7 @@ export default function InterceptPage() {
                             )}
                           </div>
                           {tool.description && (
-                            <p className="line-clamp-1 text-[11px] text-muted-foreground">{tool.description}</p>
+                            <p className="text-[11px] text-muted-foreground line-clamp-1">{tool.description}</p>
                           )}
                         </label>
                       </div>
@@ -1016,11 +1035,15 @@ export default function InterceptPage() {
             )}
           </div>
 
-          <div className="flex shrink-0 justify-end gap-2 border-t px-6 py-3">
+          <div className="shrink-0 border-t px-6 py-3 flex justify-end gap-2">
             <Button variant="outline" size="sm" onClick={() => dispatch({ type: "scopeOpenChanged", open: false })}>
               {t("Cancel")}
             </Button>
-            <Button size="sm" onClick={saveScope} disabled={scopeSaving || scopeLoading}>
+            <Button
+              size="sm"
+              onClick={() => scopeLoadRequest.isSuccess && scopeSaveRequest.mutate([...enabledTools])}
+              disabled={scopeSaving || scopeLoading || !scopeLoadRequest.isSuccess}
+            >
               {scopeSaving ? t("Saving…") : t("Save")}
             </Button>
           </div>

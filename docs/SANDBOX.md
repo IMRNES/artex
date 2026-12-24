@@ -4,6 +4,8 @@ The sandbox overlay separates the privileged **panel** (`artex`, holding
 PostgreSQL credentials, `jwt.key`, `secret.key`, `config.json`, and LLM keys)
 from disposable per-task **worker** containers (`artex-worker:local`).
 
+See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its scope.
+
 ## Components
 
 1. **`artex` (panel)**: API, UI, DB-only tools (`report_finding`, `insert_assets`,
@@ -18,12 +20,21 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    one egress proxy per task by Docker label (`artex.task=<id>`).
 3. **`artex-worker-<id>` (`artex-worker:local`)**: Runs as `10001:10001`,
    `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
-   `--pids-limit 512`, `--memory 2g`, `--cpus 2`, bounded `tmpfs` on `/tmp` and
+   `--pids-limit 512`, `--memory 2g` by default ([configurable](#worker-memory-limits)), `--cpus 2`, bounded `tmpfs` on `/tmp` and
    `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw` (plus
+   the panel's skill directory read-only at `/app/skills` when the runner itself
+   mounts it there, as the Compose files do, so sandboxed commands read the skills
+   the panel lists instead of the copy baked into the image, plus
    optional operator-allowlisted read-only binds strictly under `/mnt/extra/<subpath>`,
    a root-owned prefix on the read-only rootfs outside `/workspace`, when
    `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and
    attached **only** to the per-task `internal: true` network `artex-task-<id>`.
+   Task bridges require Docker Engine 28 or later. The runner requests isolated
+   IPv4 and IPv6 gateway modes and inhibits the bridge IPv4 address. A daemon
+   rejection or a legacy task bridge with missing isolation stops setup. Before
+   upgrading, stop existing tasks and detach their containers, then remove the
+   old per-task bridges so the runner can recreate them. Workspaces are separate
+   from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
    `artex-task-<id>` and `egress-net`. **Full-auto mode: the proxy dials every
    target it is asked for unless an explicit operator `deny_rules` entry blocks it.** It no longer enforces the task's domain suffix and
@@ -60,7 +71,9 @@ The runner, worker and proxy are part of `docker-compose.yml` and
 ./update.sh    # existing checkout
 ```
 
-Manual, from a source checkout (put `ARTEX_RUNNER_TOKEN` in `.env` once):
+Manual, from a source checkout. Put `ARTEX_RUNNER_TOKEN` in `.env` once by pasting what
+`openssl rand -hex 32` prints: Compose runs no command it finds in `.env`, and the panel
+and the runner refuse to start with a token that holds `$(` or `${`. Then build and start:
 
 ```bash
 docker compose build artex artex-runner
@@ -216,6 +229,45 @@ word for it.
 
 The worker has no `/dev/kvm`, so an Android emulator inside it runs in TCG (software): it works, but slowly. With `ARTEX_WORKER_KVM=on` the runner passes `/dev/kvm` into the worker and adds `ARTEX_WORKER_KVM_GID` as a supplementary group (the device is `root:kvm 0660` on the host and the worker runs as uid 10001). The host must expose the device and the worker image must carry the emulator. Off by default: `/dev/kvm` lets the agent create virtual machines, which widens the sandbox.
 
+### Android ADB endpoint (worker and REA MCP)
+
+A task reaches an external Android device only through a runner-configured ADB
+server endpoint; the worker has no direct route and no host subnet enters
+`task_scope`. Set two runner variables:
+
+- `ARTEX_ADB_ENDPOINTS`: exact `ip:port` entries (optional `tcp:` prefix) for
+  the ADB **server** endpoint, for example `172.22.0.1:5037`. The runner gives
+  each task egress proxy an exact SOCKS5-only allowance for these entries (never
+  a CIDR, never HTTP/HTTPS) and passes the first one to the worker and the REA
+  MCP container as `ARTEX_ADB_ENDPOINT`.
+- `ARTEX_ADB_SERIAL`: the one device serial exposed to tasks (`adb devices`
+  format, for example `emulator-5554`). It is required for the ADB path and is
+  enforced by the egress proxy's ADB protocol filter and by the task broker; no
+  other device serial on that ADB server is visible or reachable.
+
+When the panel process has both `ARTEX_ADB_ENDPOINTS` and `ARTEX_ADB_SERIAL`
+(the compose files pass both to the panel and runner), device-required coverage
+cells count toward coverage-mode completion instead of being skipped as
+static-only. Keep these variables consistent across the panel, runner and task
+environments. This is a configuration check, not a live reachability probe: if
+the configured device is unreachable, close the device cells with recorded
+outcomes or have an operator waive them.
+
+The worker and REA MCP images install a pinned platform-tools `adb` shim
+(`/usr/local/bin/adb`, Linux/amd64) and `artex-adb-broker`. On first use the
+shim starts the broker on worker loopback; the real adb client talks to
+`ADB_SERVER_SOCKET=tcp:127.0.0.1:5037`. The broker tunnels every connection
+through the task SOCKS5 proxy to the exact endpoint, pins the serial, refuses
+server-wide commands (`host:kill`, another device transport, `host:forward`),
+refuses `reboot` and `tcpip`, and implements `adb forward tcp:<port> ...` as a
+loopback listener inside the task container. Frida therefore reaches the device
+through `adb forward` (or the REA remote-device tool) without exposing a second
+host port. The egress proxy independently parses the ADB control stream on the
+allowed endpoint, so a worker process that opens its own SOCKS5 connection still
+cannot kill the server, address another device or send unsafe services. The
+existing exact-IP allowance, block-rule precedence and `allow_adb`/`deny_adb`
+audit decisions are unchanged.
+
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The
 worker has no default route and stock nmap ignores `ALL_PROXY`, so
@@ -291,6 +343,60 @@ Isolation self-tests, key protection and recursive repair's symlink/hard-link
 checks remain enabled. Traffic blob permission scanning is unchanged. Startup
 logs report reused/migrated directory counts and elapsed permission-setup time.
 
+## Idle sandboxes for paused tasks
+
+The panel checks runner task IDs at startup and every 15 minutes. A paused,
+idle sandbox stays warm for 30 minutes from its first idle observation.
+Set `ARTEX_PAUSED_SANDBOX_IDLE_WAIT` on the panel to a positive Go duration
+such as `45m` or `2h` to change this grace period. Empty, invalid or
+non-positive values use 30 minutes. Cleanup happens on the next eligible
+sweep and preserves workspace files. Chat activity and successful task
+attachment uploads restart the idle period.
+
+The panel records each pending paused cleanup in PostgreSQL. Docker and
+Kubernetes check the observed worker generation under the task lock. A
+runner that adopts the same container or pod retains its identity. A new
+worker gets a fresh grace period and an earlier request cannot delete it.
+
+After an ambiguous response, including HTTP 409 from the runner, the panel
+keeps the cleanup pending across restarts. Resume and chat require confirmation
+that the previous worker is gone. Adding, editing or waiving a goal and
+rerunning one or more intents return HTTP 409 before writing while cleanup
+is pending. Retry the request once cleanup is confirmed. The next sweep
+can retry the same cleanup without another grace period.
+
+Upgrade both runner and panel to enable paused cleanup. The panel requires
+`task_generations` and `inventory_status: complete` from runner health. If
+startup discovery fails, health can report a reachable backend with
+`inventory_status: incomplete`. Fix backend access and restart the runner
+to repeat discovery. An incomplete inventory cannot clear pending records.
+
+The panel retries its one-time startup sweep until it can read the cleanup
+records and obtain a healthy inventory. Until then, existing tasks check
+only their own record. Later sweeps handle paused tasks only. Terminal and
+orphan cleanup retain the startup and task-finish paths, which use task IDs
+and do not create paused-cleanup records.
+
+### Rolling back paused cleanup
+
+1. Stop user traffic. Disable automatic restarts and stop every upgraded
+   panel so no new sweep can start.
+2. Drain any proxy queues to the runner. Stop all upgraded runners and
+   verify their processes have exited so no handler can dispatch another
+   delete. Wait for pending backend removals to finish. Check for Docker
+   containers in the `removing` state or Kubernetes resources with a
+   `deletionTimestamp`. A shutdown message alone cannot confirm completion.
+3. With both services stopped, verify that this query returns zero.
+
+   ```sql
+   SELECT count(*) FROM scheduler_state WHERE starts_with(key, 'sandbox-reap:');
+   ```
+
+   If records remain, restart the upgraded runner and panel with user traffic
+   still stopped. Let them reconcile the pending removals and repeat the
+   shutdown and checks. Never clear the records by hand to force a rollback.
+4. Start the previous runner and panel before reopening traffic.
+
 ## Security Hardening Notes
 
 ### Worker cleanup after execution errors
@@ -301,6 +407,11 @@ confirm that the exec has finished. This terminates detached children and **all
 other concurrent commands and background services in that task**. The next exec
 recreates the worker; the task's `/workspace` directory survives. Successful
 commands keep their worker and may leave intentional background services running.
+
+A command that ends because another command's cleanup removed its worker fails
+with `sandbox worker was replaced while the command ran` (HTTP 410 from the
+runner). That is not a runner outage: the task is not paused, and the worker is
+told that it can run the command again.
 
 Cleanup uses the captured container ID, so a delayed completion cannot remove a
 replacement worker or another task's worker. Failed removal returns an error and
@@ -316,12 +427,27 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 ```
 
 - **Tamper-proof egress audit log**: `artex-egress-<id>` writes JSONL connection logs to a proxy-only bind mount (`/app/data/egress-audit/<id>/egress.jsonl`, mounted at `/audit:rw` inside the proxy) and stdout. The worker container only mounts `/app/data/tasks/<id>:/workspace:rw` and cannot read, truncate, or forge the egress audit log.
+- **Worker filesystem policy (Linux Landlock)**. In releases with [#1394](https://github.com/BaaRai/ARTEX/pull/1394), the [worker policy](LANDLOCK.md#what-is-enforced) can restrict filesystem access for commands and their descendants. Mount options and file permissions can further limit access. Keep sensitive data out of worker mounts. [Runner health](LANDLOCK.md#runner-health) cannot confirm isolation for an individual worker. See [policy modes](LANDLOCK.md#modes) for behavior when enforcement is unavailable.
 - **Kernel-backed kill-switch (no agent-writable state)**: `artex-worker-<id>` runs `/usr/local/bin/artex-exec-wrap --init` as PID 1 (reaping all orphaned children). On `POST /v1/tasks/{id}/kill`, `artex-runner` executes `/usr/local/bin/artex-exec-wrap --kill-uid 10001` as uid `10001` (preserving `--cap-drop ALL`) scanning `/proc` directly (defeating `setsid`, `nohup`, nested double-forked daemons, `trap '' TERM`, and `/tmp` tampering), verifies zero non-PID-1 uid-10001 processes remain, and falls back to force-removing the worker container if any check fails.
 - **Browser & `WebFetch` containment**: In `ARTEX_SANDBOX=required` mode, local stdio MCP servers are skipped on the panel. The browser is therefore not a stdio MCP: it is gomoufox (Camoufox) run as a sidecar inside the panel container by `start.sh`, an HTTP MCP the console reaches at `http://127.0.0.1:9420/mcp` with the `CAMOUFOX_AGENT_TOKEN` bearer. The sidecar binds loopback only, so nothing outside the container can reach it, and the token is the second lock. It ships in the panel image: there is no separate `artex-camoufox` image to build, publish, roll back or prune. HTTP and SSE MCP servers are platform-owned transports and keep working under sandbox; `WebFetch` carries no scope enforcement of its own — it is the governed wrapper (egress noise profile) around Norma's tool, and the target gate decides whether a URL may be reached (full-auto mode allows every address, see component 4 above); and the opt-in panel-hosted shared browser MCP is only attached when `target_gate` is enabled or an explicit egress proxy is configured, with every browser navigation URL gated against the task's target gate (execution containment + target-gated panel fetch/browser; full subresource browser network isolation requires running the shared browser behind `egress-guard` in `EGRESS_MODE=enforce`).
 
 - **No scope drift (`approved_by_operator`)**: Only operator-approved `task_scope` rows (`approved_by_operator = true`, set exclusively via the operator API/UI or `TaskCreateOptions.CompanyIDs`) and operator `task_intercept_rules` are what the target gate treats as already granted for Bash, `WebFetch`, and the shared browser. Agent-added (`add_task_scope`), auto-added (`insert_assets`), and expanded rows are coverage-only (`approved_by_operator = false`). The per-task egress proxy no longer refuses a dial for its address (full-auto mode), so this split governs the gate, not the socket; it is still what makes an unapproved entry leave its target needing approval.
 
 - **Traffic capture chaining (`capture-net`)**: When traffic capture is enabled, `artex-runner` chains the task's egress proxy to the recording proxy on `capture-net` (`ARTEX_CAPTURE_UPSTREAM`, `ARTEX_CAPTURE_TOKEN`), and mounts the recording CA into the worker (`/etc/artex-capture`).
+
+### Worker memory limits
+
+Each Docker worker defaults to **2048 MiB (2 GiB)**. At startup, `artex-runner`
+reads `ARTEX_WORKER_MEMORY_MIB` as an integer from **512 to 32768**. An empty
+value keeps the default. Invalid values log a warning and fall back to 2048 MiB.
+
+The limit applies when Docker creates the worker. Existing containers keep
+their previous limits, even after a runner restart. A replacement worker for
+the same task uses the current setting.
+
+Kubernetes uses `ARTEX_KUBE_WORKER_MEMORY_LIMIT` (default `2Gi`). The Docker
+egress proxy keeps its 256 MiB limit, and [MCP containers](MCP-CONTAINERS.md)
+use the `memory_mib` value from their own profiles.
 
 ### Traffic capture of worker commands
 

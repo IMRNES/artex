@@ -94,7 +94,7 @@ func TestSandboxPolicyReachesInternalTargets(t *testing.T) {
 		"http://127.0.0.1:" + strconv.Itoa(port) + "/",
 		"http://allowed.example:" + strconv.Itoa(port) + "/",
 	} {
-		e.doHTTP(context.Background(), 1, target)
+		e.doHTTP(context.Background(), target)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -178,7 +178,7 @@ func TestDoHTTPUsesSandboxClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.SetSandboxPolicy(func(context.Context) *sandbox.EgressPolicy { return policy })
-	e.doHTTP(context.Background(), 1, "http://127.0.0.1:1/")
+	e.doHTTP(context.Background(), "http://127.0.0.1:1/")
 	if n := normalCalls.Load(); n != 0 {
 		t.Fatalf("doHTTP used the normal client %d time(s) under a sandbox policy", n)
 	}

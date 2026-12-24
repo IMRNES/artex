@@ -2,9 +2,11 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BanIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -18,6 +20,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { refreshQueries } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
 import type { AssetInterceptKind, AssetInterceptRule } from "@/lib/types";
 
 import {
@@ -48,11 +53,17 @@ const KIND_GROUPS = ["Exact match", "Fuzzy match", "CIDR"];
 function KindBadge({ kind }: { kind: AssetInterceptKind }) {
   const fuzzy = kind.startsWith("fuzzy_");
   const cidr = kind === "cidr";
-  let badgeClass = "border-emerald-400 text-emerald-600";
-  if (cidr) badgeClass = "border-sky-400 text-sky-600";
-  else if (fuzzy) badgeClass = "border-amber-400 text-amber-600";
   return (
-    <Badge variant="outline" className={badgeClass}>
+    <Badge
+      variant="outline"
+      className={
+        cidr
+          ? "border-sky-400 text-sky-600"
+          : fuzzy
+            ? "border-amber-400 text-amber-600"
+            : "border-emerald-400 text-emerald-600"
+      }
+    >
       {KIND_LABEL[kind]}
     </Badge>
   );
@@ -61,7 +72,7 @@ function KindBadge({ kind }: { kind: AssetInterceptKind }) {
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <Label className="font-medium text-muted-foreground text-xs uppercase tracking-wide">{label}</Label>
+      <Label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">{label}</Label>
       {children}
       {hint && <p className="text-[11px] text-muted-foreground">{hint}</p>}
     </div>
@@ -82,24 +93,33 @@ function frontValidate(form: RuleForm): string | null {
 
 export default function AssetInterceptPage() {
   const [state, dispatch] = React.useReducer(assetInterceptPageReducer, initialAssetInterceptPageState);
-  const { items: rules } = state.list;
-  const loading = !state.list.loaded;
   const { open, editing, form } = state.editor;
-  const saving = state.requests.save.pending;
 
-  const load = React.useCallback(async () => {
-    try {
-      dispatch({ type: "list/loaded", items: await api.assetInterceptRules() });
-    } catch {
-      toast.error(t("Failed to load asset interception rules"));
-    } finally {
-      dispatch({ type: "list/loadFinished" });
-    }
-  }, []);
+  const queryClient = useQueryClient();
+  const rulesQuery = useQuery({
+    queryKey: queryKeys.assetInterceptRules(),
+    queryFn: () => api.assetInterceptRules(),
+  });
+  const rules = rulesQuery.data ?? [];
+  const loading = rulesQuery.isPending;
+  const rulesRead = useReadState(queryKeys.assetInterceptRules());
+  const rulesFresh = rulesRead.fresh;
+  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.assetInterceptRules() });
 
-  React.useEffect(() => {
-    void load();
-  }, [load]);
+  const save = useMutation({
+    mutationFn: async ({ id, payload }: { id: number | null; payload: RuleForm }) => {
+      if (id !== null) await api.updateAssetInterceptRule(id, payload);
+      else await api.createAssetInterceptRule(payload);
+    },
+    onSuccess: (_, { id }) => {
+      toast.success(id !== null ? t("Rule updated") : t("Rule created"));
+      if (id === null) draft.current = null;
+      dispatch({ type: "editorOpenChanged", open: false });
+      reload();
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const saving = save.isPending;
 
   const draft = React.useRef<RuleForm | null>(null);
   React.useEffect(() => {
@@ -111,33 +131,18 @@ export default function AssetInterceptPage() {
     if (draft.current) dispatch({ type: "formFieldChanged", patch: draft.current });
   }
 
-  async function handleSave() {
+  function handleSave() {
+    if (editing && !rulesFresh) return;
     const err = frontValidate(form);
     if (err) {
       toast.error(err);
       return;
     }
-    const payload = { ...form, pattern: form.pattern.trim() };
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      if (editing) {
-        await api.updateAssetInterceptRule(editing.id, payload);
-        toast.success(t("Rule updated"));
-      } else {
-        await api.createAssetInterceptRule(payload);
-        toast.success(t("Rule created"));
-        draft.current = null;
-      }
-      dispatch({ type: "editorOpenChanged", open: false });
-      void load();
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    save.mutate({ id: editing?.id ?? null, payload: { ...form, pattern: form.pattern.trim() } });
   }
 
   async function handleDelete(rule: AssetInterceptRule) {
+    if (!rulesRead.seen) return;
     if (
       !window.confirm(
         t('Are you sure you want to delete asset interception rule "{pattern}"?', { pattern: rule.pattern }),
@@ -147,7 +152,7 @@ export default function AssetInterceptPage() {
     try {
       await api.deleteAssetInterceptRule(rule.id);
       toast.success(t("Rule deleted"));
-      void load();
+      reload();
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -156,7 +161,7 @@ export default function AssetInterceptPage() {
   async function handleToggle(rule: AssetInterceptRule) {
     try {
       await api.toggleAssetInterceptRule(rule.id, !rule.enabled);
-      void load();
+      reload();
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -170,8 +175,8 @@ export default function AssetInterceptPage() {
       <div className="flex items-center gap-2.5">
         <BanIcon className="h-5 w-5 shrink-0" />
         <div>
-          <h1 className="font-semibold text-lg leading-tight">{t("Asset interception")}</h1>
-          <p className="mt-0.5 text-muted-foreground text-sm">
+          <h1 className="text-lg font-semibold leading-tight">{t("Asset interception")}</h1>
+          <p className="text-sm text-muted-foreground mt-0.5">
             {t(
               "Global asset blocklist: matching domains / IPs / URLs / networks are intercepted; no operations run against them",
             )}
@@ -180,7 +185,7 @@ export default function AssetInterceptPage() {
       </div>
 
       <div className="flex items-center justify-between gap-3">
-        <p className="text-muted-foreground text-xs">
+        <p className="text-xs text-muted-foreground">
           {t(
             "Supports exact and fuzzy matching for domains / IPs / URLs, plus CIDR networks; ships with built-in fuzzy blocks for government (.gov / .gov.cn) and education (.edu / .edu.cn) sites",
           )}
@@ -193,8 +198,13 @@ export default function AssetInterceptPage() {
 
       <Card>
         <CardContent className="p-0">
-          {loading && <p className="p-6 text-muted-foreground text-sm">{t("Loading…")}</p>}
-          {!loading && rules.length === 0 && (
+          {!rulesRead.seen && rulesQuery.isError ? (
+            <div className="p-6">
+              <ReadErrorNotice error={rulesQuery.error} onRetry={reload} />
+            </div>
+          ) : loading ? (
+            <p className="p-6 text-sm text-muted-foreground">{t("Loading…")}</p>
+          ) : rules.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
               <BanIcon className="h-8 w-8 text-muted-foreground/40" />
               <p className="text-sm text-muted-foreground">{t("No asset interception rules yet")}</p>
@@ -203,8 +213,7 @@ export default function AssetInterceptPage() {
                 {t("Create the first rule")}
               </Button>
             </div>
-          )}
-          {!loading && rules.length > 0 && (
+          ) : (
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -222,11 +231,11 @@ export default function AssetInterceptPage() {
                       <KindBadge kind={rule.kind} />
                     </TableCell>
                     <TableCell className="max-w-[280px]">
-                      <code className="block truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                      <code className="block truncate rounded bg-muted px-1.5 py-0.5 text-xs font-mono">
                         {rule.pattern}
                       </code>
                     </TableCell>
-                    <TableCell className="text-muted-foreground text-sm">
+                    <TableCell className="text-sm text-muted-foreground">
                       <div className="flex items-center gap-1.5">
                         {rule.builtin && (
                           <Badge variant="secondary" className="shrink-0 px-1 py-0 text-[10px]">
@@ -245,7 +254,10 @@ export default function AssetInterceptPage() {
                           size="icon"
                           variant="ghost"
                           className="h-7 w-7"
+                          aria-label={t("Edit")}
+                          title={t("Edit")}
                           onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                          disabled={!rulesFresh}
                         >
                           <PencilIcon className="h-3.5 w-3.5" />
                         </Button>
@@ -253,6 +265,9 @@ export default function AssetInterceptPage() {
                           size="icon"
                           variant="ghost"
                           className="h-7 w-7 text-destructive hover:text-destructive"
+                          aria-label={t("Delete")}
+                          title={t("Delete")}
+                          disabled={!rulesRead.seen}
                           onClick={() => handleDelete(rule)}
                         >
                           <Trash2Icon className="h-3.5 w-3.5" />
@@ -277,7 +292,7 @@ export default function AssetInterceptPage() {
             </SheetDescription>
           </SheetHeader>
 
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5">
             <Field label={t("Match type")}>
               <Select
                 value={form.kind}
@@ -289,7 +304,7 @@ export default function AssetInterceptPage() {
                 <SelectContent>
                   {KIND_GROUPS.map((g) => (
                     <React.Fragment key={g}>
-                      <div className="px-2 py-1 font-semibold text-[10px] text-muted-foreground uppercase tracking-wider">
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                         {t(g)}
                       </div>
                       {KIND_OPTIONS.filter((o) => o.group === g).map((o) => (
@@ -305,11 +320,13 @@ export default function AssetInterceptPage() {
 
             <Field
               label={t("Match content")}
-              hint={(() => {
-                if (form.kind === "cidr") return t("CIDR network, e.g. 192.168.0.0/16");
-                if (form.kind.startsWith("fuzzy_")) return t("Fuzzy match: hits when the target contains this content");
-                return t("Exact match: the target must equal this content exactly");
-              })()}
+              hint={
+                form.kind === "cidr"
+                  ? t("CIDR network, e.g. 192.168.0.0/16")
+                  : form.kind.startsWith("fuzzy_")
+                    ? t("Fuzzy match: hits when the target contains this content")
+                    : t("Exact match: the target must equal this content exactly")
+              }
             >
               <Input
                 placeholder={placeholder}
@@ -352,7 +369,7 @@ export default function AssetInterceptPage() {
             >
               {t("Cancel")}
             </Button>
-            <Button onClick={handleSave} disabled={saving}>
+            <Button onClick={handleSave} disabled={saving || (editing !== null && !rulesFresh)}>
               {saving ? t("Saving…") : t("Save")}
             </Button>
           </SheetFooter>

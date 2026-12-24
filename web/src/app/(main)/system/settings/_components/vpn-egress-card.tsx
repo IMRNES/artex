@@ -40,12 +40,9 @@ export function VpnEgressCard() {
   const [adding, setAdding] = React.useState(false);
 
   const load = React.useCallback(async () => {
-    const [rt, pp] = await Promise.all([
-      api.systemRuntime().catch(() => null),
-      api.proxyPool().catch(() => ({ entries: [] })),
-    ]);
+    const [rt, pp] = await Promise.all([api.systemRuntime().catch(() => null), api.proxyPool().catch(() => [])]);
     if (rt) setVpn(rt.vpn_watchdog);
-    setPool(pp.entries ?? []);
+    setPool(pp ?? []);
   }, []);
 
   React.useEffect(() => {

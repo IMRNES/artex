@@ -364,7 +364,7 @@ func runScriptedWorker(t *testing.T, g *gateServer, task *Task, p llm.Provider, 
 	if _, err := task.Store.AddIntent(map[string]any{"summary": "fetch the probe"}, 1, nil, "planner"); err != nil {
 		t.Fatal(err)
 	}
-	intent, token := g.s.engine.claimNext(task, "work#1")
+	intent, token, claimedAt := g.s.engine.claimNext(task, "work#1")
 	if intent == nil {
 		t.Fatal("no intent claimed")
 	}
@@ -372,7 +372,7 @@ func runScriptedWorker(t *testing.T, g *gateServer, task *Task, p llm.Provider, 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		g.s.engine.runIntent(context.Background(), task, "work#1", worker, intent, token, "", "")
+		g.s.engine.runIntent(context.Background(), task, "work#1", worker, intent, token, claimedAt, "", "")
 	}()
 	t.Cleanup(func() {
 		select {

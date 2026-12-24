@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +19,8 @@ import (
 const (
 	archiveVersionV1 = 1
 	archiveVersionV2 = 2
+	// maxIndexCompressedInput leaves room for framing overhead and incompressible data.
+	maxIndexCompressedInput = 2 * maxIndexBody
 )
 
 // ArchiveSnapshot is the portable traffic subset embedded in one task archive.
@@ -45,6 +49,7 @@ type ArchiveExchange struct {
 	RespHead       string  `json:"resp_head"`
 	RespBody       []byte  `json:"resp_body,omitempty"`
 	RespBlob       string  `json:"resp_blob,omitempty"`
+	TaskID         string  `json:"task_id,omitempty"`
 	Rewritten      bool    `json:"rewritten,omitempty"`
 	RewriteRuleIDs []int64 `json:"rewrite_rule_ids,omitempty"`
 }
@@ -71,7 +76,7 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	// Keep a single cursor even with a one-connection pool. Aggregate the
 	// trace separately so multiple applied rules never duplicate large bodies.
 	// No applied rows give SQL NULL, while applied hooks alone give JSON [].
-	rows, err := t.db.Query(`SELECT e.id,e.ts,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,
+	rows, err := t.db.Query(`SELECT e.id,e.ts,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,COALESCE(e.task_id,''),
   b.id IS NOT NULL, COALESCE(b.req_head,''), b.req_body, COALESCE(b.req_blob,''),
   COALESCE(b.resp_head,''), b.resp_body, COALESCE(b.resp_blob,''),
   (SELECT json_group_array(DISTINCT r.rule_id ORDER BY r.rule_id) FILTER (WHERE r.rule_id IS NOT NULL)
@@ -90,7 +95,7 @@ WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 		var hasBody bool
 		var ruleIDs sql.RawBytes
 		if err := rows.Scan(&item.ID, &item.TS, &item.Host, &item.Method, &item.URLTemplate,
-			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath,
+			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath, &item.TaskID,
 			&hasBody, &item.ReqHead, &item.ReqBody, &item.ReqBlob,
 			&item.RespHead, &item.RespBody, &item.RespBlob, &ruleIDs); err != nil {
 			return 0, err
@@ -188,7 +193,9 @@ func splitLegacyArchiveHTTP(raw []byte) (string, []byte) {
 // Version 2 archives carry per-exchange rewritten + rewrite_rule_ids and
 // reconstruct minimal applied rows in exchange_rewrites (phase='archived',
 // outcome='applied', rule_snapshot=NULL) so RewriteInfo and the rewritten list
-// filter return the same provenance without inventing a rule snapshot.
+// filter return the same provenance without inventing a rule snapshot. An
+// archive entry without a recorded task_id stays unowned; the restoring task
+// is never inferred from host membership.
 func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	if t == nil {
 		return 0, nil
@@ -209,11 +216,22 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	createdBlobs := make(map[string]struct{})
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		for path := range createdBlobs {
+			_ = os.Remove(path)
+		}
+	}()
 	for _, hash := range snapshot.Blobs {
 		if !blobHashRe.MatchString(hash) {
 			return 0, fmt.Errorf("invalid archived traffic blob %q", hash)
 		}
-		data, err := os.ReadFile(filepath.Join(dir, "blobs", hash+".bin"))
+		source := filepath.Join(dir, "blobs", hash+".bin")
+		data, err := os.ReadFile(source)
 		if err != nil {
 			return 0, err
 		}
@@ -223,10 +241,13 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 		}
 		destination := filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin")
 		if _, err := os.Stat(destination); os.IsNotExist(err) {
+			createdBlobs[destination] = struct{}{}
 			if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 				return 0, err
 			}
-			if err := os.WriteFile(destination, data, 0o644); err != nil {
+			// Write through a temp file and rename so a concurrent signal
+			// scan (or a crash) never sees a partial blob under its hash.
+			if err := writeBlobAtomic(filepath.Dir(destination), destination, hash, data); err != nil {
 				return 0, err
 			}
 		}
@@ -238,9 +259,9 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	defer tx.Rollback() //nolint:errcheck
 	var imported int64
 	for _, item := range snapshot.Exchanges {
-		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
-			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen)
+		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
+			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen, item.TaskID)
 		if err != nil {
 			return imported, err
 		}
@@ -248,12 +269,21 @@ VALUES(?,?,?,?,?,?,?,?,?,?,'')`, item.ID, item.TS, item.Host, item.Method, item.
 		if n == 0 {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
-VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, item.ReqBody, nullIfEmpty(item.ReqBlob),
-			item.RespHead, item.RespBody, nullIfEmpty(item.RespBlob)); err != nil {
+		reqHeader, respHeader := archiveBodyHeaders(item)
+		reqB, err := t.archiveBody(item.ReqBody, item.ReqBlob, reqHeader.Get("Content-Type"), createdBlobs)
+		if err != nil {
 			return imported, err
 		}
-		for _, hash := range []string{item.ReqBlob, item.RespBlob} {
+		respB, err := t.archiveBody(item.RespBody, item.RespBlob, respHeader.Get("Content-Type"), createdBlobs)
+		if err != nil {
+			return imported, err
+		}
+		if _, err := tx.Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
+VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, reqB.inline, nullIfEmpty(reqB.hash),
+			item.RespHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
+			return imported, err
+		}
+		for _, hash := range []string{reqB.hash, respB.hash} {
 			if hash != "" {
 				if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, hash, item.ID); err != nil {
 					return imported, err
@@ -266,11 +296,19 @@ VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, item.ReqBody, nullIfEmpty(item.Re
 			}
 		}
 		if t.fts {
+			reqIndex, err := t.archiveIndex(reqB, reqHeader)
+			if err != nil {
+				return imported, err
+			}
+			respIndex, err := t.archiveIndex(respB, respHeader)
+			if err != nil {
+				return imported, err
+			}
 			var rowID int64
 			if err := tx.QueryRow(`SELECT rowid FROM exchanges WHERE id=?`, item.ID).Scan(&rowID); err != nil {
 				return imported, err
 			}
-			content := strings.Join([]string{item.URL, item.ReqHead, string(item.ReqBody), item.RespHead, string(item.RespBody)}, "\n")
+			content := strings.Join([]string{item.URL, item.ReqHead, reqIndex, item.RespHead, respIndex}, "\n")
 			if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowID, content); err != nil {
 				return imported, err
 			}
@@ -280,7 +318,132 @@ VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, item.ReqBody, nullIfEmpty(item.Re
 	if err := tx.Commit(); err != nil {
 		return imported, err
 	}
+	committed = true
 	return imported, nil
+}
+
+func archiveBodyHeaders(item ArchiveExchange) (http.Header, http.Header) {
+	_, reqHeaders := parseStoredRequestHead(item.ReqHead)
+	_, _, respHeaders := parseStoredResponseHead(item.RespHead)
+	request := make(http.Header)
+	response := make(http.Header)
+	for _, name := range []string{"Content-Type", "Content-Encoding"} {
+		request.Set(name, findHeaderValue(reqHeaders, name))
+		response.Set(name, findHeaderValue(respHeaders, name))
+	}
+	request.Set("Content-Type", externalContentType(parsedHeaderMap(reqHeaders)))
+	// content_type is the exact response value selected at capture time. It can
+	// intentionally differ from the first rendered header when duplicate header
+	// spellings exist, so use it for both spill classification and FTS indexing.
+	// Legacy v1 entries can leave it empty and still rely on the stored header.
+	if item.ContentType != "" {
+		response.Set("Content-Type", item.ContentType)
+	}
+	return request, response
+}
+
+func parsedHeaderMap(headers []HARHeader) map[string]string {
+	flat := make(map[string]string, len(headers))
+	for _, header := range headers {
+		flat[header.Name] = header.Value
+	}
+	return flat
+}
+
+// archiveBody preserves archived previews and hashes. A large legacy inline
+// body is spilled only after its exchange row wins INSERT OR IGNORE.
+func (t *Traffic) archiveBody(body []byte, hash, contentType string, created map[string]struct{}) (storedBody, error) {
+	if hash != "" {
+		return storedBody{inline: body, hash: hash}, nil
+	}
+	if len(body) <= maxInlineBody {
+		return t.spill(body, contentType), nil
+	}
+	sum := sha256.Sum256(body)
+	bodyHash := hex.EncodeToString(sum[:])
+	path := filepath.Join(t.dir, "_blobs", "sha256", bodyHash[:2], bodyHash+".bin")
+	_, statErr := os.Stat(path)
+	newBlob := os.IsNotExist(statErr)
+	stored := t.spill(body, contentType)
+	if stored.hash == "" {
+		if newBlob {
+			created[path] = struct{}{}
+		}
+		return storedBody{}, fmt.Errorf("failed to spill archived traffic body %s", bodyHash)
+	}
+	if newBlob {
+		created[path] = struct{}{}
+	}
+	return stored, nil
+}
+
+// archiveIndex mirrors writeViews: spill supplies raw text, while indexBody
+// replaces it when Content-Encoding can be decoded. Compressed input and
+// decoded output are independently capped.
+// Missing or invalid unlisted blobs keep the historical preview-only index
+// behavior; errors opening or reading a found blob abort.
+func (t *Traffic) archiveIndex(body storedBody, header http.Header) (string, error) {
+	raw := body.inline
+	if body.hash != "" {
+		hash := strings.ToLower(strings.TrimSpace(body.hash))
+		if !blobHashRe.MatchString(hash) {
+			return string(body.inline), nil
+		}
+		path, err := t.blobPath(body.hash)
+		if err != nil {
+			return string(body.inline), nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		return archiveIndexBlob(f, header)
+	}
+	text := ""
+	if !isBinaryBody(header.Get("Content-Type"), raw) {
+		text = string(clipBytes(raw, maxIndexBody))
+	}
+	if decoded, ok := indexBody(header, raw); ok {
+		text = decoded
+	}
+	return text, nil
+}
+
+func archiveIndexBlob(blob io.ReadSeeker, header http.Header) (string, error) {
+	if archiveIndexDecodes(header) {
+		if decoded, ok := indexBodyReader(header, io.LimitReader(blob, int64(maxIndexCompressedInput))); ok {
+			return decoded, nil
+		}
+		if _, err := blob.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(blob, int64(maxIndexBody)))
+	if err != nil {
+		return "", err
+	}
+	text := ""
+	if !isBinaryBody(header.Get("Content-Type"), raw) {
+		text = string(raw)
+	}
+	return text, nil
+}
+
+func archiveIndexDecodes(header http.Header) bool {
+	if isBinaryBody(header.Get("Content-Type"), nil) {
+		return false
+	}
+	enc := strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding")))
+	if strings.Contains(enc, ",") {
+		return false
+	}
+	switch enc {
+	case "gzip", "x-gzip", "deflate", "br":
+		return true
+	default:
+		return false
+	}
 }
 
 // insertArchivedRewriteProvenance writes minimal applied rows so RewriteInfo

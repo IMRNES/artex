@@ -291,8 +291,8 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read: "+err.Error())
 	}
-	if c.workerCommand {
-		for _, key := range ownProxyExemptions(c.ctx, c.ref) {
+	if c.workerCommand && !c.direct && !DirectHop(c.ctx) {
+		for _, key := range i.workerCommandExemptions(c.ctx, c.ref) {
 			ex.derived[key] = true
 		}
 	}
@@ -618,6 +618,8 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 			return false
 		}
 		for _, g := range grants {
+			// exact_host is an egress grant for that name. It does not replace
+			// the pin: revoking the pin must make the next call ask again.
 			if g.Kind == "domain" && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
 				return true
 			}

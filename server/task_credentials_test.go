@@ -1,13 +1,28 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
+
+func TestCancelledCredentialCreation(t *testing.T) {
+	s, _, _ := trafficEvidenceServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := s.m.createTaskWithContext(ctx, "cancelled creation", "test cancellation", db.TaskCreateOptions{
+		Credentials: []db.TaskCredentialInput{{Domain: "example.test", Username: "user"}},
+	}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("create task: got %v, want context cancellation", err)
+	}
+}
 
 // Task credentials (#3): declared at creation, listed/upserted/deleted via the
 // API, and recorded by the agent path (ExplorationStore upsert, source=agent).
@@ -23,14 +38,15 @@ func TestTaskCredentialsFlow(t *testing.T) {
 	// test (or from the pre-fix binary) share the description and would make a
 	// count read as a row this request wrote.
 	beforeTask, beforeExpl := maxID(t, s.m.PG(), "tasks"), maxID(t, s.m.PG(), "explorations")
-	resp := request("POST", "/api/tasks", `{
-		"description": "credential flow test",
+	description := fmt.Sprintf("rejected credential task %d", time.Now().UnixNano())
+	resp := request("POST", "/api/tasks", fmt.Sprintf(`{
+		"description": %q,
 		"goal": "Verify credential handling against the lab target at http://127.0.0.1:9/v1 and record the outcome.",
 		"credentials": [
 			{"domain": "target.example.com", "username": "alias@test", "password": "s3cret!", "note": "program alias account"},
 			{"domain": "target.example.com", "username": "", "password": ""}
 		]
-	}`)
+	}`, description))
 	if resp.Code != http.StatusBadRequest {
 		t.Fatalf("an entry without a username must be rejected, got HTTP %d: %s", resp.Code, resp.Body.String())
 	}
@@ -47,6 +63,15 @@ func TestTaskCredentialsFlow(t *testing.T) {
 		if after := maxID(t, s.m.PG(), q.table); after != q.before {
 			t.Fatalf("the rejected create wrote %s row(s) up to id %d (before: %d)", q.what, after, q.before)
 		}
+	}
+
+	var persisted bool
+	if err := s.m.PG().QueryRow(`SELECT EXISTS (SELECT 1 FROM tasks WHERE description = $1)
+		OR EXISTS (SELECT 1 FROM explorations WHERE description = $1)`, description).Scan(&persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted {
+		t.Fatal("rejected credentials left a task or exploration behind")
 	}
 
 	resp = request("POST", "/api/tasks", `{

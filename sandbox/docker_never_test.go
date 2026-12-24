@@ -45,7 +45,7 @@ func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 			_, _ = w.Write([]byte(f.nets))
 		case "GET /networks/artex-task-n1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true,
-				"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "n1"}})
+				"Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "n1"}})
 		case "GET /networks/egress-net":
 			_, _ = w.Write([]byte(`{}`))
 		case "DELETE /containers/artex-egress-n1":
@@ -103,7 +103,7 @@ func TestDockerProxyNeverListIsPassedButNotEnforced(t *testing.T) {
 		{[]string{"0.0.0.0/0", "::/0"},
 			[]string{"203.0.113.10", "10.1.2.3", "172.20.0.5", "172.17.0.5", "192.168.1.1", "2001:db8::10", "fd00:1::5", "64:ff9b::cb00:710a",
 				"169.254.169.254", "168.63.129.16", "100.100.100.200", "127.0.0.1", "0.0.0.0", "172.18.0.3", "172.18.0.1",
-				"172.25.0.1", "172.25.0.2", "172.17.0.1", "::1", "::", "fd00:ec2::254", "fd20:ce::254", "fe80::1",
+				"172.25.0.1", "172.25.0.2", "172.17.0.1", "::1", "::", "fd00:ec2::254", "fd00:ec2::23", "fd20:ce::254", "fe80::1",
 				"fd5e:1c2a:9b40::3", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "64:ff9b::a00:1"}},
 		// A private range that holds the egress network, and a scope naming
 		// never-reachable addresses: neither restricts the dial in full-auto mode.

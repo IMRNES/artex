@@ -27,6 +27,7 @@ import type { SharedBrowserStatus } from "@/lib/types";
 const EMPTY_STATUS: SharedBrowserStatus = {
   enabled: true,
   running: false,
+  headed: false,
   tabs: [],
   viewed: "",
   operator: false,

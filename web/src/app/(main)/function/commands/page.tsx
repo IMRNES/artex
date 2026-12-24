@@ -38,7 +38,7 @@ function toolInput(raw: string): string {
 function truncate(s: string, maxLen: number): string {
   const first = s.split("\n")[0]; // single-line preview
   if (first.length <= maxLen) return first;
-  return `${first.slice(0, maxLen)}…`;
+  return first.slice(0, maxLen) + "…";
 }
 
 const PAGE_SIZES = [25, 50, 100];
@@ -118,7 +118,7 @@ export default function CommandsPage() {
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <TerminalIcon className="h-5 w-5 text-muted-foreground" />
-          <h1 className="font-semibold text-xl tracking-tight">{t("Tool executions")}</h1>
+          <h1 className="text-xl font-semibold tracking-tight">{t("Tool executions")}</h1>
           <Badge variant="secondary">{total}</Badge>
         </div>
       </div>
@@ -126,12 +126,12 @@ export default function CommandsPage() {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative max-w-sm flex-1">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <SearchIcon className="absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder={t("Search tools / arguments...")}
             value={filters.query}
             onChange={(e) => dispatch({ type: "queryChanged", query: e.target.value })}
-            className="h-8 pl-8"
+            className="h-8 ps-8"
           />
         </div>
         <Input
@@ -166,7 +166,7 @@ export default function CommandsPage() {
           {t("Stats")}
         </Button>
 
-        <div className="ml-auto flex items-center gap-2 text-muted-foreground text-xs">
+        <div className="ms-auto flex items-center gap-2 text-xs text-muted-foreground">
           <span className="tabular-nums">
             {rangeStart}–{rangeEnd} / {total}
           </span>
@@ -210,38 +210,36 @@ export default function CommandsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {loading && commands.length === 0 && (
+                {loading && commands.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={6} className="py-12 text-center">
                       <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
                     </TableCell>
                   </TableRow>
-                )}
-                {!loading && commands.length === 0 && (
+                ) : commands.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={6} className="py-12 text-center text-muted-foreground text-sm">
+                    <TableCell colSpan={6} className="py-12 text-center text-sm text-muted-foreground">
                       {t("No tool execution records yet")}
                     </TableCell>
                   </TableRow>
-                )}
-                {commands.length > 0 &&
+                ) : (
                   commands.map((cmd) => (
                     <TableRow
                       key={cmd.id}
                       className={cn("cursor-pointer", selected?.id === cmd.id && "bg-accent hover:bg-accent")}
                       onClick={() => selectCommand(cmd)}
                     >
-                      <TableCell className="text-muted-foreground text-xs tabular-nums">
+                      <TableCell className="text-xs text-muted-foreground tabular-nums">
                         {formatShortDateTime(cmd.created_at)}
                       </TableCell>
-                      <TableCell className="font-mono text-muted-foreground text-xs">#{cmd.exploration_id}</TableCell>
+                      <TableCell className="text-xs font-mono text-muted-foreground">#{cmd.exploration_id}</TableCell>
                       <TableCell>
-                        <Badge variant="outline" className="font-mono text-xs">
+                        <Badge variant="outline" className="text-xs font-mono">
                           {cmd.worker || "-"}
                         </Badge>
                       </TableCell>
                       <TableCell>
-                        <Badge variant="secondary" className="font-mono text-xs">
+                        <Badge variant="secondary" className="text-xs font-mono">
                           {cmd.tool || "-"}
                         </Badge>
                       </TableCell>
@@ -256,13 +254,14 @@ export default function CommandsPage() {
                             {t("Failed")}
                           </Badge>
                         ) : (
-                          <Badge variant="secondary" className="text-emerald-600 text-xs">
+                          <Badge variant="secondary" className="text-xs text-emerald-600">
                             {t("Success")}
                           </Badge>
                         )}
                       </TableCell>
                     </TableRow>
-                  ))}
+                  ))
+                )}
               </TableBody>
             </Table>
           </div>
@@ -295,23 +294,21 @@ export default function CommandsPage() {
             </DialogDescription>
           </DialogHeader>
 
-          {stats.loading && stats.items.length === 0 && (
+          {stats.loading && stats.items.length === 0 ? (
             <div className="py-10 text-center">
               <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
             </div>
-          )}
-          {!stats.loading && stats.items.length === 0 && (
-            <div className="py-10 text-center text-muted-foreground text-sm">{t("No stats data")}</div>
-          )}
-          {stats.items.length > 0 && (
-            <div className="-mr-2 max-h-[55vh] space-y-1 overflow-auto pr-2">
+          ) : stats.items.length === 0 ? (
+            <div className="py-10 text-center text-sm text-muted-foreground">{t("No stats data")}</div>
+          ) : (
+            <div className="-me-2 max-h-[55vh] space-y-1 overflow-auto pe-2">
               {stats.items.map((s) => (
                 <div key={s.tool} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md p-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="truncate font-medium font-mono text-xs">{s.tool}</span>
+                      <span className="truncate font-mono text-xs font-medium">{s.tool}</span>
                       {s.errors > 0 && (
-                        <span className="text-[11px] text-red-600 tabular-nums dark:text-red-400">
+                        <span className="text-[11px] tabular-nums text-red-600 dark:text-red-400">
                           {t("Failed {count}", { count: s.errors })}
                         </span>
                       )}
@@ -323,9 +320,9 @@ export default function CommandsPage() {
                       />
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="font-semibold text-xs tabular-nums">{s.total}</div>
-                    <div className="text-[11px] text-muted-foreground tabular-nums">
+                  <div className="text-end">
+                    <div className="text-xs font-semibold tabular-nums">{s.total}</div>
+                    <div className="text-[11px] tabular-nums text-muted-foreground">
                       {statsTotal > 0 ? ((s.total / statsTotal) * 100).toFixed(1) : "0.0"}%
                     </div>
                   </div>
@@ -341,16 +338,16 @@ export default function CommandsPage() {
           {selected && (
             <>
               <SheetHeader className="border-b px-5 py-4">
-                <SheetTitle className="pr-8">{t("Tool execution details")}</SheetTitle>
+                <SheetTitle className="pe-8">{t("Tool execution details")}</SheetTitle>
                 <SheetDescription>{formatShortDateTime(selected.created_at)}</SheetDescription>
                 <div className="flex flex-wrap items-center gap-2 pt-2">
-                  <Badge variant="outline" className="font-mono text-xs">
+                  <Badge variant="outline" className="text-xs font-mono">
                     #{selected.exploration_id}
                   </Badge>
-                  <Badge variant="outline" className="font-mono text-xs">
+                  <Badge variant="outline" className="text-xs font-mono">
                     {selected.worker || "-"}
                   </Badge>
-                  <Badge variant="secondary" className="font-mono text-xs">
+                  <Badge variant="secondary" className="text-xs font-mono">
                     {selected.tool || "-"}
                   </Badge>
                   {selected.is_error ? (
@@ -358,7 +355,7 @@ export default function CommandsPage() {
                       {t("Failed")}
                     </Badge>
                   ) : (
-                    <Badge variant="secondary" className="text-emerald-600 text-xs">
+                    <Badge variant="secondary" className="text-xs text-emerald-600">
                       {t("Success")}
                     </Badge>
                   )}
@@ -366,19 +363,19 @@ export default function CommandsPage() {
               </SheetHeader>
               <div className="grid min-h-0 flex-1 grid-rows-2 divide-y">
                 <div className="flex min-h-0 min-w-0 flex-col">
-                  <div className="border-b px-5 py-2 font-medium text-muted-foreground text-xs">{t("Input")}</div>
+                  <div className="border-b px-5 py-2 text-xs font-medium text-muted-foreground">{t("Input")}</div>
                   <div className="min-h-0 flex-1 overflow-auto">
-                    <pre className="whitespace-pre-wrap break-all p-5 font-mono text-xs">
+                    <pre className="p-5 font-mono text-xs break-all whitespace-pre-wrap">
                       {toolInput(selected.command)}
                     </pre>
                   </div>
                 </div>
                 <div className="flex min-h-0 min-w-0 flex-col">
-                  <div className="border-b px-5 py-2 font-medium text-muted-foreground text-xs">{t("Output")}</div>
+                  <div className="border-b px-5 py-2 text-xs font-medium text-muted-foreground">{t("Output")}</div>
                   <div className="min-h-0 flex-1 overflow-auto">
                     <pre
                       className={cn(
-                        "whitespace-pre-wrap break-all p-5 font-mono text-xs",
+                        "p-5 font-mono text-xs break-all whitespace-pre-wrap",
                         selected.is_error && "text-red-600 dark:text-red-400",
                       )}
                     >

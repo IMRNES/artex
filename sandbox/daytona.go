@@ -1520,6 +1520,19 @@ func truncateOutput(s string) (string, bool) {
 	return s[:cut] + "\n[output truncated]\n", true
 }
 
+// CancelExec satisfies Backend. Daytona execs run synchronously over the
+// toolbox API without a separate cancellation registry, so validation is
+// enforced and the request is treated as a best-effort no-op.
+func (b *DaytonaBackend) CancelExec(_ context.Context, taskID, execID string) error {
+	if err := ValidateTaskID(taskID); err != nil {
+		return err
+	}
+	if err := ValidateExecID(execID); err != nil {
+		return err
+	}
+	return nil
+}
+
 // utf8RuneStart reports whether b begins a UTF-8 sequence.
 func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
 

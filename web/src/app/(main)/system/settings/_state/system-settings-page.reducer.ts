@@ -1,10 +1,3 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type { Settings } from "@/lib/types";
 
@@ -37,56 +30,39 @@ export type RuntimeSettings = {
   workers: string;
 };
 
-/**
- * "save" covers the shared busy flag (traffic switches, web search, Python interpreter);
- * the rest each guard their own input.
- */
-export type SettingsRequest =
-  | "save"
-  | "braveKey"
-  | "tavilyKey"
-  | "keenableKey"
-  | "proxy"
-  | "globalProxy"
-  | "globalProxyTest"
-  | "workers"
-  | "retention"
-  | "prune"
-  | "test";
-
 export type SystemSettingsPageState = {
-  /** True once the first settings fetch settled (success or not). */
-  loaded: boolean;
   switches: SettingsSwitches;
   webSearch: WebSearchSettings;
   apiKeys: Record<ApiKeyProvider, ApiKeyField>;
   globalProxy: string;
+  /**
+   * True while the global proxy input holds an edit not yet saved. Settings
+   * changes from elsewhere (the proxy pool) then leave the input alone.
+   */
+  globalProxyDirty: boolean;
   runtime: RuntimeSettings;
   /** Traffic retention in days, as typed; "0" keeps traffic forever. */
   trafficRetention: string;
   /** True while the retention input holds an edit not yet saved. */
   retentionDirty: boolean;
-  /** First settings-load error; the retention actions stay disabled until a retry succeeds. */
-  loadError: string;
-  requests: Requests<SettingsRequest>;
 };
 
 export type SystemSettingsPageAction =
-  | RequestAction<SettingsRequest>
   | { type: "settingsLoaded"; settings: Settings }
-  | { type: "loadFinished" }
   | { type: "switchChanged"; key: SettingsSwitch; value: boolean }
   | { type: "webSearchChanged"; patch: Partial<WebSearchSettings> }
   | { type: "apiKeyInputChanged"; provider: ApiKeyProvider; input: string }
   | { type: "apiKeySaved"; provider: ApiKeyProvider; settings: Settings }
   | { type: "globalProxyChanged"; value: string }
+  /** The cached global proxy changed (the proxy pool activated an entry, or a save settled). */
+  | { type: "globalProxySynced"; value: string }
+  /** The global proxy input was saved: it follows the stored value again. */
+  | { type: "globalProxySaved"; value: string }
   | { type: "retentionChanged"; value: string }
   | { type: "retentionSaved"; days: number }
-  | { type: "loadFailed"; error: string }
   | { type: "runtimeChanged"; patch: Partial<RuntimeSettings> };
 
 export const initialSystemSettingsPageState: SystemSettingsPageState = {
-  loaded: false,
   switches: {
     trafficCapture: false,
     agentTrafficBinding: false,
@@ -101,23 +77,10 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     keenable: { set: false, input: "" },
   },
   globalProxy: "",
+  globalProxyDirty: false,
   runtime: { pythonInterpreter: "", workers: "3" },
   trafficRetention: "0",
   retentionDirty: false,
-  loadError: "",
-  requests: createRequests<SettingsRequest>([
-    "save",
-    "braveKey",
-    "tavilyKey",
-    "keenableKey",
-    "proxy",
-    "globalProxy",
-    "globalProxyTest",
-    "workers",
-    "retention",
-    "prune",
-    "test",
-  ]),
 };
 
 function setApiKey(state: SystemSettingsPageState, provider: ApiKeyProvider, patch: Partial<ApiKeyField>) {
@@ -150,11 +113,12 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
   next = setApiKey(next, "brave", { set: !!s.brave_key_set });
   next = setApiKey(next, "tavily", { set: !!s.tavily_key_set });
   next = setApiKey(next, "keenable", { set: !!s.keenable_key_set });
-  next = setSlice(next, "globalProxy", s.global_proxy ?? "");
+  // The global proxy draft is not taken from here: a save's response may
+  // carry an older proxy than the cache. globalProxySynced sets it from the
+  // committed cache value.
   if (!state.retentionDirty) {
     next = setSlice(next, "trafficRetention", String(s.traffic_retention_days ?? 0));
   }
-  next = setSlice(next, "loadError", "");
   return setSlice(
     next,
     "runtime",
@@ -166,14 +130,9 @@ export function systemSettingsPageReducer(
   state: SystemSettingsPageState,
   action: SystemSettingsPageAction,
 ): SystemSettingsPageState {
-  if (isRequestAction<SettingsRequest>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
     case "settingsLoaded":
       return applySettings(state, action.settings);
-    case "loadFinished":
-      return setSlice(state, "loaded", true);
     case "switchChanged":
       return setSlice(state, "switches", mergePatch(state.switches, { [action.key]: action.value }));
     case "webSearchChanged":
@@ -186,14 +145,18 @@ export function systemSettingsPageReducer(
       const next = setSlice(state, "trafficRetention", String(action.days));
       return setSlice(next, "retentionDirty", false);
     }
-    case "loadFailed":
-      return setSlice(state, "loadError", action.error);
     case "apiKeyInputChanged":
       return setApiKey(state, action.provider, { input: action.input });
     case "apiKeySaved":
       return setApiKey(applySettings(state, action.settings), action.provider, { input: "" });
-    case "globalProxyChanged":
-      return setSlice(state, "globalProxy", action.value);
+    case "globalProxyChanged": {
+      const next = setSlice(state, "globalProxy", action.value);
+      return setSlice(next, "globalProxyDirty", true);
+    }
+    case "globalProxySynced":
+      return state.globalProxyDirty ? state : setSlice(state, "globalProxy", action.value);
+    case "globalProxySaved":
+      return setSlice(setSlice(state, "globalProxyDirty", false), "globalProxy", action.value);
     case "runtimeChanged":
       return setSlice(state, "runtime", mergePatch(state.runtime, action.patch));
   }

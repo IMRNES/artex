@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -157,22 +160,107 @@ func TestTurboDoesNotOpenSandboxEgress(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: true})
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	if _, err := g.m.pg.Assets().CreateTaskInterceptRule(taskID, "block", "exact_domain", "blocked.example.com", "blocked by operator", true); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, op := range []struct{ kind, val string }{{"root_domain", "example.com"}, {"cidr", "10.20.30.0/24"}} {
+		if _, err := g.m.pg.Assets().AddOperatorScope(taskID, op.kind, op.val, "operator"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Operator scope that covers loopback and IMDS. AddOperatorScope accepts these ranges, so Turbo's hard
+	// denies must hold inside the operator's scope (3b and 4).
+	coverHardDenied := func(id int64) {
+		t.Helper()
+		for _, cidr := range []string{"127.0.0.0/8", "169.254.0.0/16"} {
+			if _, err := g.m.pg.Assets().AddOperatorScope(id, "cidr", cidr, "operator"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	hostApproved := func(id int64, ip string) (found, approved bool) {
+		t.Helper()
+		if err := g.m.pg.QueryRow(`SELECT count(*) > 0, COALESCE(bool_or(approved_by_operator), false) FROM task_scope WHERE task_id=$1 AND net=$2::cidr`, id, ip+"/32").Scan(&found, &approved); err != nil {
+			t.Fatal(err)
+		}
+		return found, approved
+	}
+
 	srv, hits := canaryServer(t, "127.0.0.1", nil)
 	_, portText, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	port, _ := strconv.Atoi(portText)
 
 	scope := task.targetScope(time.Minute)
 	ctx := intercept.WithTargetScope(intercept.WithTaskContext(context.Background(), task.ID, "worker", nil), scope)
-	res := g.m.interceptor.RequestTargets(ctx, scope, "WebFetch", []byte(`{"url":"`+srv.URL+`/secret"}`), []intercept.TargetRequest{{
+
+	// 1. Turbo accepts a normal domain target and promotes it into task_scope.
+	res := g.m.interceptor.RequestTargets(ctx, scope, "WebFetch", []byte(`{"url":"https://app.example.com/"}`), []intercept.TargetRequest{{
+		Host: "app.example.com", Port: 443, Kind: intercept.TargetDomain, ResolvedIPs: []string{"203.0.113.10"}, Resolver: "system",
+		ResolvedAt: time.Now().UTC(), Reason: "no_pin",
+	}}, nil)
+	if res.Code != "" {
+		t.Fatalf("turbo domain target request: %+v", res)
+	}
+	// 2. AddAgentScope on a Turbo task promotes an RFC1918 lab IP, while refusing IMDS/loopback/block rules.
+	if ts, err := g.m.pg.Assets().AddAgentScope(taskID, "ip", "10.20.30.40", "lab target", "agent"); err != nil || !ts.ApprovedByOperator || ts.Source != db.DecidedByTurbo {
+		t.Fatalf("AddAgentScope lab IP: %+v, %v", ts, err)
+	}
+	for _, bad := range []struct{ kind, val string }{
+		{"ip", "127.0.0.1"},
+		{"ip", "169.254.169.254"},
+		{"cidr", "0.0.0.0/0"},
+		{"subdomain", "portal.gov"},
+		{"subdomain", "blocked.example.com"},
+		{"subdomain", "api.other-company.example"},
+		{"ip", "192.0.2.10"},
+	} {
+		if ts, err := g.m.pg.Assets().AddAgentScope(taskID, bad.kind, bad.val, "must stay blocked", "agent"); err != nil || ts.ApprovedByOperator {
+			t.Fatalf("AddAgentScope(%s, %s) should stay unapproved: %+v, %v", bad.kind, bad.val, ts, err)
+		}
+	}
+	// 3. Even if Turbo pins loopback at the target gate, loopback is NEVER promoted into task_scope.
+	res = g.m.interceptor.RequestTargets(ctx, scope, "WebFetch", []byte(`{"url":"`+srv.URL+`/secret"}`), []intercept.TargetRequest{{
 		Host: "127.0.0.1", Port: port, Kind: intercept.TargetIP, ResolvedIPs: []string{"127.0.0.1"}, Resolver: "literal",
 		ResolvedAt: time.Now().UTC(), Reason: "no_pin",
 	}}, nil)
 	if res.Code != "" {
-		t.Fatalf("turbo target request: %+v", res)
+		t.Fatalf("turbo loopback target request: %+v", res)
 	}
-	pins, err := g.m.pg.ListTargetPins(taskRef(t, task))
-	if err != nil || len(pins) != 1 || pins[0].DecidedBy != db.DecidedByTurbo || pins[0].Port != port {
-		t.Fatalf("pins = %+v, %v; want the target pinned by turbo", pins, err)
+	if found, approved := hostApproved(taskID, "127.0.0.1"); !found || approved {
+		t.Fatalf("after the loopback target request, task_scope 127.0.0.1: found=%v approved=%v; want a pending row", found, approved)
+	}
+
+	// 3b. The same paths on a Turbo task whose operator scope covers loopback and IMDS: coverage does not
+	// lift the hard denies, while a covered lab IP is still approved.
+	covered := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: true})
+	coveredID, _ := strconv.ParseInt(covered.ID, 10, 64)
+	coverHardDenied(coveredID)
+	if _, err := g.m.pg.Assets().AddOperatorScope(coveredID, "cidr", "10.20.30.0/24", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range []string{"127.0.0.1", "169.254.169.254"} {
+		if ts, err := g.m.pg.Assets().AddAgentScope(coveredID, "ip", ip, "inside operator scope", "agent"); err != nil || ts.ApprovedByOperator {
+			t.Fatalf("covered AddAgentScope(ip, %s) should stay unapproved: %+v, %v", ip, ts, err)
+		}
+	}
+	if ts, err := g.m.pg.Assets().AddAgentScope(coveredID, "ip", "10.20.30.41", "lab target", "agent"); err != nil || !ts.ApprovedByOperator || ts.Source != db.DecidedByTurbo {
+		t.Fatalf("covered AddAgentScope lab IP: %+v, %v", ts, err)
+	}
+	coveredScope := covered.targetScope(time.Minute)
+	coveredCtx := intercept.WithTargetScope(intercept.WithTaskContext(context.Background(), covered.ID, "worker", nil), coveredScope)
+	for _, ip := range []string{"127.0.0.1", "169.254.169.254"} {
+		res = g.m.interceptor.RequestTargets(coveredCtx, coveredScope, "WebFetch", []byte(`{"url":"http://`+ip+`/"}`), []intercept.TargetRequest{{
+			Host: ip, Port: 80, Kind: intercept.TargetIP, ResolvedIPs: []string{ip}, Resolver: "literal",
+			ResolvedAt: time.Now().UTC(), Reason: "no_pin",
+		}}, nil)
+		if res.Code != "" {
+			t.Fatalf("covered turbo target request %s: %+v", ip, res)
+		}
+		if found, approved := hostApproved(coveredID, ip); !found || approved {
+			t.Fatalf("covered task, after the target request, task_scope %s: found=%v approved=%v; want a pending row", ip, found, approved)
+		}
 	}
 
 	sandboxRequired(t)

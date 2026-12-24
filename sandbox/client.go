@@ -23,11 +23,14 @@ type Client struct {
 
 // NewClient constructs a runner client. Ambient HTTP_PROXY is explicitly disabled
 // (Proxy: nil) so panel->runner calls on runner-net are never proxied.
+// Keep-alives are off: every call gets a fresh connection, so no response
+// state can carry into a later exec call. Exec calls run for seconds to
+// minutes, so the extra dial on the local runner network is negligible
+// (issue 1191 saw worker output inside a later response status line).
 func NewClient(baseURL, token string) *Client {
 	tr := &http.Transport{
 		Proxy:                 nil,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       60 * time.Second,
+		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: 0, // exec calls can run up to MaxTimeoutMS
 	}
 	return &Client{
@@ -71,7 +74,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return lastErr
+				return fmt.Errorf("%w: %w", ErrRunnerCanceled, ctx.Err())
 			case <-time.After(time.Duration(attempt) * runnerRetryBase):
 			}
 		}
@@ -126,7 +129,7 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("runner request canceled: %w", ctx.Err())
+			return fmt.Errorf("%w: %w", ErrRunnerCanceled, ctx.Err())
 		}
 		return fmt.Errorf("%w: %w", ErrRunnerUnavailable, err)
 	}
@@ -136,7 +139,7 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 	respRaw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("runner response canceled: %w", ctx.Err())
+			return fmt.Errorf("%w: %w", ErrRunnerCanceled, ctx.Err())
 		}
 		return fmt.Errorf("%w: read response: %v", ErrRunnerUnavailable, err)
 	}
@@ -155,6 +158,8 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 			// RunnerServer uses 500 for operation errors, including remote
 			// cancellation. Actual backend unavailability is reported as 409.
 			return fmt.Errorf("%w: HTTP %d: %s", ErrBackendFailure, resp.StatusCode, msg)
+		case http.StatusGone:
+			return fmt.Errorf("%w: %s", ErrWorkerReplaced, msg)
 		default:
 			return fmt.Errorf("%w: %w", ErrRunnerUnavailable, &runnerStatusError{code: resp.StatusCode, msg: msg})
 		}
@@ -171,6 +176,10 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 	var out HealthResponse
 	err := c.doJSON(ctx, http.MethodGet, "/v1/health", nil, &out)
+	// Older runners may return a full health report on 409. Keep it out of user-facing errors.
+	if errors.Is(err, ErrDockerUnavailable) {
+		return out, ErrDockerUnavailable
+	}
 	return out, err
 }
 
@@ -193,6 +202,18 @@ func (c *Client) ProbeTools(ctx context.Context, names []string) (ToolProbeRespo
 	return out, err
 }
 
+// CancelExec calls POST /v1/tasks/{id}/exec/{exec_id}/cancel.
+func (c *Client) CancelExec(ctx context.Context, taskID, execID string) error {
+	if err := ValidateTaskID(taskID); err != nil {
+		return err
+	}
+	if err := ValidateExecID(execID); err != nil {
+		return err
+	}
+	var out CancelExecResponse
+	return c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/exec/"+url.PathEscape(execID)+"/cancel", nil, &out)
+}
+
 // Kill calls POST /v1/tasks/{id}/kill.
 func (c *Client) Kill(ctx context.Context, taskID string) (KillResponse, error) {
 	if err := ValidateTaskID(taskID); err != nil {
@@ -210,5 +231,18 @@ func (c *Client) Delete(ctx context.Context, taskID string) (DeleteResponse, err
 	}
 	var out DeleteResponse
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID), nil, &out)
+	return out, err
+}
+
+// DeleteIfCurrent removes only the sandbox observed in the runner inventory.
+func (c *Client) DeleteIfCurrent(ctx context.Context, taskID, generation string) (DeleteResponse, error) {
+	if err := ValidateTaskID(taskID); err != nil {
+		return DeleteResponse{}, err
+	}
+	if generation == "" {
+		return DeleteResponse{}, ErrBadRequest
+	}
+	var out DeleteResponse
+	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID)+"/idle?generation="+url.QueryEscape(generation), nil, &out)
 	return out, err
 }

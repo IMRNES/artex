@@ -278,12 +278,12 @@ export default function AssetsPage() {
 
   return (
     <div className="flex h-[calc(100vh-6rem)] min-h-0 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-semibold text-xl tracking-tight">{t("Assets")}</h1>
         </div>
-        <div className="flex items-center gap-3">
-          <span className="text-muted-foreground text-sm tabular-nums">
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          <span className="whitespace-nowrap text-sm text-muted-foreground tabular-nums">
             {t("{count} assets in total", { count: totalAssets })}
           </span>
           {selected.size > 0 && (
@@ -318,7 +318,7 @@ export default function AssetsPage() {
               <TabsTrigger key={t.key} value={t.key}>
                 <t.icon className="size-3.5" />
                 {t.label}
-                <span className="ml-1 text-muted-foreground tabular-nums">{tabCounts[t.key]}</span>
+                <span className="ms-1 tabular-nums text-muted-foreground">{tabCounts[t.key]}</span>
               </TabsTrigger>
             ))}
           </TabsList>
@@ -332,9 +332,9 @@ export default function AssetsPage() {
                 <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
                     <TableHead>{t("Company")}</TableHead>
-                    <TableHead className="w-24 text-right">{t("Assets")}</TableHead>
+                    <TableHead className="w-24 text-end">{t("Assets")}</TableHead>
                     <TableHead>{t("Asset scope")}</TableHead>
-                    <TableHead className="w-36 text-right">{t("Actions")}</TableHead>
+                    <TableHead className="w-36 text-end">{t("Actions")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -346,7 +346,7 @@ export default function AssetsPage() {
                           <span className="font-medium">{c.name}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="text-right text-sm tabular-nums">{c.asset_count}</TableCell>
+                      <TableCell className="text-end tabular-nums text-sm">{c.asset_count}</TableCell>
                       <TableCell>
                         {c.scope?.length ? (
                           <div className="flex flex-wrap gap-1">
@@ -360,7 +360,7 @@ export default function AssetsPage() {
                           <span className="text-muted-foreground text-xs">{t("No scope set")}</span>
                         )}
                       </TableCell>
-                      <TableCell className="text-right">
+                      <TableCell className="text-end">
                         <div className="flex items-center justify-end gap-1.5">
                           <EditScopeDialog company={c} onSaved={refresh} />
                           <AppendScopeDialog company={c} onSaved={refresh} />
@@ -411,7 +411,7 @@ export default function AssetsPage() {
           >
             {slice(tabData("root_domain")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                <TableCell className="w-8 pr-0">
+                <TableCell className="w-8 pe-0">
                   <Checkbox
                     checked={selected.has(a.id)}
                     onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
@@ -422,7 +422,7 @@ export default function AssetsPage() {
                 <TableCell className="text-xs">
                   {companyName(a.company_id) || <span className="text-muted-foreground">{t("Unassigned")}</span>}
                 </TableCell>
-                <TableCell className="w-8 pl-0">
+                <TableCell className="w-8 ps-0">
                   <Button
                     variant="ghost"
                     size="icon"
@@ -455,7 +455,7 @@ export default function AssetsPage() {
           >
             {slice(tabData("ip")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                <TableCell className="w-8 pr-0">
+                <TableCell className="w-8 pe-0">
                   <Checkbox
                     checked={selected.has(a.id)}
                     onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
@@ -472,7 +472,7 @@ export default function AssetsPage() {
                     mono
                   />
                 </TableCell>
-                <TableCell className="w-8 pl-0">
+                <TableCell className="w-8 ps-0">
                   <Button
                     variant="ghost"
                     size="icon"
@@ -505,7 +505,7 @@ export default function AssetsPage() {
           >
             {slice(tabData("subdomain")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                <TableCell className="w-8 pr-0">
+                <TableCell className="w-8 pe-0">
                   <Checkbox
                     checked={selected.has(a.id)}
                     onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
@@ -517,7 +517,7 @@ export default function AssetsPage() {
                 <TableCell className="max-w-xs truncate font-mono text-xs">
                   {(Array.isArray(a.record_value) ? a.record_value.join(", ") : a.record_value) || "—"}
                 </TableCell>
-                <TableCell className="w-8 pl-0">
+                <TableCell className="w-8 ps-0">
                   <Button
                     variant="ghost"
                     size="icon"
@@ -550,7 +550,7 @@ export default function AssetsPage() {
           >
             {slice(tabData("app")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                <TableCell className="w-8 pr-0">
+                <TableCell className="w-8 pe-0">
                   <Checkbox
                     checked={selected.has(a.id)}
                     onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
@@ -560,7 +560,7 @@ export default function AssetsPage() {
                 <TableCell className="font-mono text-xs">{a.bundle_id || "—"}</TableCell>
                 <TableCell className="text-xs">{a.category || "—"}</TableCell>
                 <TableCell className="text-xs">{a.app_icp || "—"}</TableCell>
-                <TableCell className="w-8 pl-0">
+                <TableCell className="w-8 ps-0">
                   <Button
                     variant="ghost"
                     size="icon"
@@ -612,7 +612,7 @@ export default function AssetsPage() {
               }
               return (
                 <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                  <TableCell className="w-8 pr-0">
+                  <TableCell className="w-8 pe-0">
                     <Checkbox
                       checked={selected.has(a.id)}
                       onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
@@ -664,7 +664,7 @@ export default function AssetsPage() {
                       })
                     )}
                   </TableCell>
-                  <TableCell className="w-8 pl-0">
+                  <TableCell className="w-8 ps-0">
                     <Button
                       variant="ghost"
                       size="icon"
@@ -698,7 +698,7 @@ export default function AssetsPage() {
           >
             {slice(tabData("endpoint")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
-                <TableCell className="w-8 pr-0">
+                <TableCell className="w-8 pe-0">
                   <Checkbox
                     checked={selected.has(a.id)}
                     onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
@@ -719,7 +719,7 @@ export default function AssetsPage() {
                     mono
                   />
                 </TableCell>
-                <TableCell className="w-8 pl-0">
+                <TableCell className="w-8 ps-0">
                   <Button
                     variant="ghost"
                     size="icon"
@@ -865,8 +865,11 @@ function AssetCard({
             <TableRow>
               {cols.map((c, i) =>
                 c === "" && i === 0 && onToggleAll ? (
-                  <TableHead key="select-all" className="w-8 pr-0">
-                    <Checkbox checked={headerChecked} onCheckedChange={() => onToggleAll(pageIds)} />
+                  <TableHead key={i} className="w-8 pe-0">
+                    <Checkbox
+                      checked={allSelected ? true : someSelected ? "indeterminate" : false}
+                      onCheckedChange={() => onToggleAll(pageIds)}
+                    />
                   </TableHead>
                 ) : (
                   <TableHead key={c || "actions"}>{c && t(c)}</TableHead>
@@ -914,6 +917,7 @@ function AssetCard({
                 className="size-7"
                 disabled={page <= 0}
                 onClick={() => onPage((p) => Math.max(0, p - 1))}
+                aria-label={t("Previous page")}
               >
                 <ChevronLeftIcon />
               </Button>
@@ -926,6 +930,7 @@ function AssetCard({
                 className="size-7"
                 disabled={page + 1 >= pageCount}
                 onClick={() => onPage((p) => Math.min(pageCount - 1, p + 1))}
+                aria-label={t("Next page")}
               >
                 <ChevronRightIcon />
               </Button>

@@ -128,7 +128,7 @@ func (s *Server) discoverEmptyMCPsOnStartup() {
 		return
 	}
 	for _, m := range servers {
-		if !m.Enabled {
+		if !m.Enabled || sandboxBlocksStdioMCP(m) {
 			continue
 		}
 		remote := m.Transport == "http" || m.Transport == "sse"

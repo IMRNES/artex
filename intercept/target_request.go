@@ -91,10 +91,10 @@ func (s TargetScope) ref() (db.TargetScopeRef, error) {
 	return ref, nil
 }
 
-// turbo returns the live Turbo flag of a task scope, and nil for a scope that
-// has no Turbo mode: a conversation, or a task scope built without the flag.
+// turbo returns the live Turbo flag of a task or conversation scope, and nil
+// when the scope names neither or carries no Turbo getter.
 func (s TargetScope) turbo() func() bool {
-	if s.TaskID == "" {
+	if s.TaskID == "" && s.ConversationID <= 0 {
 		return nil
 	}
 	return s.Turbo
@@ -298,6 +298,15 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	turbo := scope.turbo()
 	turboOn := turbo != nil && turbo()
 	if turboOn {
+		// The first request Turbo cannot accept blocks the call, but only after
+		// the others were decided too: returning at once would leave them open
+		// with no call waiting on them.
+		var refused *TargetResult
+		refuse := func(r TargetResult) {
+			if refused == nil {
+				refused = &r
+			}
+		}
 		for _, w := range waiters {
 			if w.id == 0 {
 				continue
@@ -308,14 +317,20 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			case errors.Is(err, ErrTargetAddressBlocked):
 				// Closed as denied by the system: an asset block rule refuses an
 				// address the name resolved to, in a Turbo task as in any other.
-				return blocked(w, TargetRuleBlocked, blockedAddressReason(w.target))
+				refuse(blocked(w, TargetRuleBlocked, blockedAddressReason(w.target)))
+			case errors.Is(err, db.ErrTargetPinEmpty):
+				// Before ErrAlreadyDecided: a name that does not exist closes the
+				// row as denied by the system and wraps both.
+				refuse(blocked(w, TargetResolveFailed, unresolvedNameReason(w.target)))
 			case errors.Is(err, ErrAlreadyDecided):
 				// Decided in between, or closed with the gate: the wait reads it.
-			case errors.Is(err, db.ErrTargetPinEmpty):
-				return blocked(w, TargetResolveFailed, err.Error())
 			default:
-				return blocked(w, TargetGateUnavailable, err.Error())
+				refuse(blocked(w, TargetGateUnavailable, err.Error()))
+				return *refused
 			}
+		}
+		if refused != nil {
+			return *refused
 		}
 	}
 	if scope.WaitBound <= 0 {
@@ -363,8 +378,10 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			return blocked(merged, TargetGateUnavailable, "the approval request no longer exists")
 		case waitRuleBlocked:
 			return blocked(merged, TargetRuleBlocked, blockedAddressReason(merged.target))
+		case waitResolveFailed:
+			return blocked(merged, TargetResolveFailed, unresolvedNameReason(merged.target))
 		default:
-			return blocked(merged, TargetDenied, "the request was denied")
+			return blocked(merged, TargetDenied, "the approval for this target was denied")
 		}
 		// A human decision that lands while the call is leaving still counts.
 		if status != "" && (i.settleMerged(merged.id, status, reason) || !i.targetAllowed(merged.id)) {
@@ -410,8 +427,10 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			return blocked(w, TargetGateUnavailable, "the approval request no longer exists")
 		case waitRuleBlocked:
 			return blocked(w, TargetRuleBlocked, blockedAddressReason(w.target))
+		case waitResolveFailed:
+			return blocked(w, TargetResolveFailed, unresolvedNameReason(w.target))
 		default:
-			return blocked(w, TargetDenied, "the request was denied")
+			return blocked(w, TargetDenied, "the approval for this target was denied")
 		}
 	}
 	return res
@@ -430,7 +449,7 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	if ask != nil {
 		dec = *ask
 	}
-	dec.Message = targetReason(scope, t, ask, nameOnly)
+	dec.Message = targetReasonForCall(scope, toolName, input, t, ask, nameOnly)
 	audit := auditFor(ctx, dec, input, "pending")
 	audit.MergedAsk = ask != nil
 	target := db.InterceptTarget{
@@ -490,6 +509,10 @@ const (
 	// call waited, and an asset block rule refuses an address its name resolved
 	// to: the row is closed as denied by the system.
 	waitRuleBlocked = "wait_rule_blocked"
+	// waitResolveFailed means Turbo asked for the acceptance of the row while
+	// the call waited, and its name does not exist: the row is closed as
+	// denied by the system.
+	waitResolveFailed = "wait_resolve_failed"
 )
 
 // awaitTarget waits for the decision on one request row and returns its status
@@ -539,6 +562,10 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTime
 				continue // decided: the next read returns it
 			case errors.Is(err, ErrTargetAddressBlocked):
 				return waitRuleBlocked
+			case errors.Is(err, ErrAlreadyDecided) && errors.Is(err, db.ErrTargetPinEmpty):
+				// The name does not exist and the row was closed. Any other
+				// lookup failure leaves the row open for a human.
+				return waitResolveFailed
 			}
 		}
 		select {
@@ -597,6 +624,12 @@ func blockedAddressReason(t TargetRequest) string {
 	return targetName(t) + " resolved to an address an asset rule blocks; nothing was pinned"
 }
 
+// unresolvedNameReason is the model-facing reason of a request Turbo could not
+// accept because its name did not resolve.
+func unresolvedNameReason(t TargetRequest) string {
+	return targetName(t) + " did not resolve on approval; nothing was pinned"
+}
+
 // targetsAllowed reports whether every request the call holds is allowed. A
 // waiter without a row was decided in between and is left to the next check.
 func (i *Interceptor) targetsAllowed(waiters []*targetWaiter) bool {
@@ -622,15 +655,27 @@ func targetName(t TargetRequest) string {
 
 // targetReason is the text a human reads before deciding: host, port, the
 // addresses an approval pins, and what the approval is bound to.
+// targetReason keeps the focused formatter used by older internal callers and
+// tests. Requests use targetReasonForCall so their action and argument location
+// are available to the operator.
 func targetReason(scope TargetScope, t TargetRequest, ask *Decision, nameOnly bool) string {
+	return targetReasonForCall(scope, "tool", nil, t, ask, nameOnly)
+}
+
+func targetReasonForCall(scope TargetScope, toolName string, input []byte, t TargetRequest, ask *Decision, nameOnly bool) string {
 	var b strings.Builder
+	prompt := targetPromptFor(toolName, input, t)
+	fmt.Fprintf(&b, "Title: %s\nAction: %s\nDestination: %s\nFlagged value: %s\nLocation: %s\n",
+		prompt.title, prompt.action, prompt.destination, prompt.flagged, prompt.location)
 	if ask != nil && ask.Message != "" {
-		b.WriteString(ask.Message)
-		b.WriteString("\nThis call also names a target that needs approval. ")
+		fmt.Fprintf(&b, "Reason: %s This call also names a target that needs approval.\n", ask.Message)
+	} else {
+		b.WriteString("Reason: The target gate requires approval because no current pin or exemption covers the flagged value.\n")
 	}
 	if t.RedirectFrom != "" {
-		fmt.Fprintf(&b, "A redirect from %s leads to this target; the redirect was not followed. ", t.RedirectFrom)
+		fmt.Fprintf(&b, "Redirect: A redirect from %s leads to this target; the redirect was not followed.\n", t.RedirectFrom)
 	}
+	fmt.Fprintf(&b, "Risk: %s\nPermission scope: ", prompt.risk)
 	name, bound := targetName(t), scope.scopeName()
 	if t.Port == 0 {
 		name += " (port not declared: every port)"
@@ -654,5 +699,10 @@ func targetReason(scope TargetScope, t TargetRequest, ask *Decision, nameOnly bo
 			" the platform does not bind that connection to these addresses." +
 			" A connection the platform opens itself, without a proxy, still goes only to the addresses listed.")
 	}
+	if t.Port == 0 {
+		b.WriteString(" No port was associated with the flagged value, so the pin covers every port; this permission scope is not evidence that the command will connect on every port.")
+	}
+	b.WriteString("\nRemaining restrictions: Approval satisfies the target gate only; sandbox network policy, asset block rules, and other controls still apply.\n")
+	b.WriteString("Technical details: The resolution and pinning details above describe enforcement; inspect the full tool arguments before deciding.")
 	return b.String()
 }

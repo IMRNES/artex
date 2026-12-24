@@ -143,3 +143,18 @@ func TestGateFixtureStillWorks(t *testing.T) {
 	g := newGate(t)
 	g.passes("empty call", g.check("Bash", `{"command":"true"}`))
 }
+
+func TestDecodeShellHex(t *testing.T) {
+	for _, c := range []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"0x69", "0X64", " 0a "}, "id\n"},
+		{[]string{"0x1b", "zz", "0x5b", "", "0x41"}, "\x1b[A"},
+	} {
+		if got := DecodeShellHex(c.in); got != c.want {
+			t.Fatalf("DecodeShellHex(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

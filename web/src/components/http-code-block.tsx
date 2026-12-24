@@ -108,23 +108,33 @@ function HighlightedBody({ body, format }: { body: string; format: BodyFormat })
 
 export function HttpCodeBlock({ raw }: { raw: string }) {
   const [wrapLines, setWrapLines] = React.useState(true);
-  const [copied, setCopied] = React.useState(false);
+  const [copiedValue, setCopiedValue] = React.useState<string | null>(null);
+  const attempt = React.useRef(0);
+  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const value = raw || t("(empty)");
+  const copied = copiedValue !== null && copiedValue === value;
   const lines = value.replaceAll("\r\n", "\n").split("\n");
   const separator = lines.indexOf("");
   const body = separator >= 0 ? lines.slice(separator + 1).join("\n") : "";
   const bodyFormat = detectBodyFormat(body);
 
   React.useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1500);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
+    return () => {
+      attempt.current++;
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, []);
 
   const copyPacket = async () => {
-    const ok = await copyText(value);
+    const id = ++attempt.current;
+    const text = value;
+    const ok = await copyText(text);
+    // A slower clipboard write must not replace feedback from a newer click.
+    if (id !== attempt.current) return;
+    if (timer.current) clearTimeout(timer.current);
+    setCopiedValue(ok ? text : null);
     if (ok) {
-      setCopied(true);
+      timer.current = setTimeout(() => setCopiedValue(null), 1500);
       return;
     }
     toast.error(t("Copy failed; use Ctrl/Cmd+A then copy"));
@@ -138,8 +148,8 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
   };
 
   return (
-    <div className="relative mx-3 my-4 overflow-hidden rounded-md border bg-background shadow-xs">
-      <div className="absolute top-2 right-2 flex items-center gap-0.5 rounded-md border bg-background/95 p-0.5 shadow-xs">
+    <div dir="ltr" className="relative mx-3 my-4 overflow-hidden rounded-md border bg-background shadow-xs">
+      <div className="absolute top-2 end-2 flex items-center gap-0.5 rounded-md border bg-background/95 p-0.5 shadow-xs">
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -177,7 +187,7 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
         aria-multiline="true"
         aria-readonly="true"
         tabIndex={0}
-        className="max-h-[calc(100vh-15rem)] min-w-0 overflow-auto bg-background py-3 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="max-h-[calc(100vh-15rem)] min-w-0 overflow-auto bg-background py-3 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         onKeyDown={(event) => {
           if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "a") return;
           event.preventDefault();
@@ -189,24 +199,22 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
           selection.addRange(range);
         }}
       >
-        {lines
-          .map((line, index) => ({ line, lineNumber: index + 1, rawIndex: index }))
-          .map(({ line, lineNumber, rawIndex }) => (
-            <div
-              key={`${lineNumber}-${line}`}
-              data-line={lineNumber}
-              className="grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-muted/20 before:px-1 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
+        {lines.map((line, index) => (
+          <div
+            key={`${index}-${line}`}
+            data-line={index + 1}
+            className="grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)] leading-relaxed before:sticky before:start-0 before:self-stretch before:border-e before:bg-muted/20 before:px-1 before:text-end before:text-muted-foreground/60 before:content-[attr(data-line)]"
+          >
+            <code
+              className={cn(
+                "min-h-[1lh] min-w-0 pe-16 ps-1.5 [tab-size:4]",
+                wrapLines ? "break-words whitespace-pre-wrap" : "whitespace-pre",
+              )}
             >
-              <code
-                className={cn(
-                  "min-h-[1lh] min-w-0 pr-16 pl-1.5 [tab-size:4]",
-                  wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre",
-                )}
-              >
-                {renderLine(line, rawIndex)}
-              </code>
-            </div>
-          ))}
+              {renderLine(line, index)}
+            </code>
+          </div>
+        ))}
       </div>
     </div>
   );
