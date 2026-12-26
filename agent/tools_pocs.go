@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -90,9 +91,6 @@ func (t *ToolSet) runPocVerifyTool() actool.CoreTool {
 			"target": str("the full target URL, e.g. https://example.com"),
 		}, "poc_id", "target"),
 		t.needPocs("run_poc_verify", func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			if SandboxRequired() {
-				return actool.Errorf("run_poc_verify cannot run host nuclei in ARTEX_SANDBOX=required mode; execute nuclei inside the task sandbox via Bash"), nil
-			}
 			var a struct {
 				PocID  int64  `json:"poc_id"`
 				Target string `json:"target"`
@@ -112,6 +110,9 @@ func (t *ToolSet) runPocVerifyTool() actool.CoreTool {
 			}
 			if strings.TrimSpace(p.Template) == "" {
 				return actool.Text("ERROR: that POC template is empty"), nil
+			}
+			if SandboxRequired() {
+				return t.runPocVerifySandbox(ctx, p, a.Target)
 			}
 			nuclei, err := exec.LookPath("nuclei")
 			if err != nil {
@@ -148,6 +149,64 @@ func (t *ToolSet) runPocVerifyTool() actool.CoreTool {
 			_ = t.pocs.RecordVerifyResult(p.ID, a.Target, "not_matched", false)
 			return actool.Text(fmt.Sprintf("NOT_MATCHED: POC #%d did not hit %s. Analyse why (path/parameter variation, or patched), retry at most 3 variants; if it still fails, record the reason and move on — do not keep hammering without evidence.", p.ID, a.Target)), nil
 		}))
+}
+
+// runPocVerifySandbox runs nuclei inside the task sandbox (ARTEX_SANDBOX=required:
+// the panel host has no route to the target). The template is written into the
+// task workspace (mirrored to /workspace by the runner) and nuclei runs there
+// through the task egress proxy, so the target gate and egress scope apply.
+func (t *ToolSet) runPocVerifySandbox(ctx context.Context, p *pgdb.Poc, target string) (actool.Result, error) {
+	if SandboxContextMissing(ctx) {
+		return actool.Errorf("run_poc_verify needs a task sandbox in ARTEX_SANDBOX=required mode, but this conversation has no sandbox context (no local fallback). Run it as a task."), nil
+	}
+	info, err := CurrentSandboxRunInfo(ctx)
+	if err != nil {
+		return actool.Errorf("run_poc_verify: " + err.Error()), nil
+	}
+	if strings.TrimSpace(info.TaskDir) == "" {
+		return actool.Errorf("run_poc_verify: the task sandbox has no workspace directory"), nil
+	}
+	name := "poc-verify-" + newBashExecID() + ".yaml"
+	if err := os.MkdirAll(info.TaskDir, 0o700); err != nil {
+		return actool.Errorf(fmt.Sprintf("failed to prepare the workspace: %v", err)), nil
+	}
+	tplPath := filepath.Join(info.TaskDir, name)
+	if err := os.WriteFile(tplPath, []byte(ensureNucleiAuthor(p.Template)), 0o600); err != nil {
+		return actool.Errorf(fmt.Sprintf("failed to write the template into the workspace: %v", err)), nil
+	}
+	defer os.Remove(tplPath)
+
+	// Positional args avoid shell quoting of the target: `bash -c 'script' _ target template`
+	script := `nuclei -u "$1" -t "$2" -silent -duc`
+	resp, err := ExecInSandbox(ctx, []string{"bash", "-c", script, "_", target, name}, "", 120000+15000, nil)
+	if err != nil {
+		return actool.Text(fmt.Sprintf("NOT_MATCHED (run error): nuclei could not run inside the task sandbox: %v", err)), nil
+	}
+	if resp.TimedOut {
+		_ = t.pocs.RecordVerifyResult(p.ID, target, "error: nuclei timed out inside the sandbox", false)
+		return actool.Text(fmt.Sprintf("NOT_MATCHED (run error): nuclei timed out inside the task sandbox for %s", target)), nil
+	}
+	output := strings.TrimSpace(resp.Stdout)
+	stderr := strings.TrimSpace(resp.Stderr)
+	if output != "" && strings.Contains(output, "flag provided but not defined") {
+		_ = t.pocs.RecordVerifyResult(p.ID, target, "error: nuclei flags are incompatible: "+truncateRunes(output, 200), false)
+		return actool.Text("ERROR: the sandbox nuclei version is too old and its flags are incompatible. Upgrade nuclei and retry."), nil
+	}
+	if output != "" {
+		_ = t.pocs.RecordVerifyResult(p.ID, target, truncateRunes("matched: "+output, 4000), true)
+		return actool.Text(fmt.Sprintf("MATCHED: POC #%d hit %s. Call report_finding now (attach the output below as evidence; do not fabricate it):\n%s",
+			p.ID, target, truncateRunes(output, 3000))), nil
+	}
+	if resp.ExitCode != 0 {
+		if stderr == "" {
+			stderr = fmt.Sprintf("exit code %d", resp.ExitCode)
+		}
+		res := fmt.Sprintf("error: nuclei failed to run: %s", truncateRunes(stderr, 300))
+		_ = t.pocs.RecordVerifyResult(p.ID, target, res, false)
+		return actool.Text("NOT_MATCHED (run error): " + res), nil
+	}
+	_ = t.pocs.RecordVerifyResult(p.ID, target, "not_matched", false)
+	return actool.Text(fmt.Sprintf("NOT_MATCHED: POC #%d did not hit %s. Analyse why (path/parameter variation, or patched), retry at most 3 variants; if it still fails, record the reason and move on — do not keep hammering without evidence.", p.ID, target)), nil
 }
 
 func (t *ToolSet) savePocTool() actool.CoreTool {

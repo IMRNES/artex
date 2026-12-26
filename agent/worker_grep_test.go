@@ -46,7 +46,7 @@ func TestWorkerDefaultToolsIncludeBoundedGrep(t *testing.T) {
 
 func TestWorkerPromptPrefersGrep(t *testing.T) {
 	tools := workerDefaultTools(t.TempDir())
-	body, _ := workerSystemParts("", "", "/data", "/work")
+	body, _ := workerSystemParts("", "", "/data", "/work", "")
 	note := workerSearchNotice(body, tools)
 	for _, want := range []string{
 		"Prefer the confined Grep tool over Bash", "intent directory", "head_limit/offset",

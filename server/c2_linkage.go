@@ -8,8 +8,10 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	neturl "net/url"
@@ -205,20 +207,26 @@ func (s *Server) doFingerprint(ctx context.Context, url string) (*FingerPrint, e
 	}
 	defer resp.Body.Close()
 
-	fp := &FingerPrint{URL: url}
-	fp.Title = resp.Header.Get("Title")
-	fp.Server = resp.Header.Get("Server")
-	fp.XPower = resp.Header.Get("X-Powered-By")
-
 	// read the first 4KB of the body to detect framework/CMS
 	body := make([]byte, 4096)
 	n, _ := resp.Body.Read(body)
-	bodyStr := string(body[:n])
+	return fingerprintFromResponse(url, resp.Header, body[:n]), nil
+}
+
+// fingerprintFromResponse applies the fingerprint rules to an already-fetched
+// HTTP response (headers + first 4KB of body). Shared by doFingerprint (panel
+// fetch) and the sandbox probe endpoint (agent fetched inside the task sandbox).
+func fingerprintFromResponse(url string, header http.Header, body []byte) *FingerPrint {
+	fp := &FingerPrint{URL: url}
+	fp.Title = header.Get("Title")
+	fp.Server = header.Get("Server")
+	fp.XPower = header.Get("X-Powered-By")
+	bodyStr := string(body)
 
 	// match rules
 	var tags []string
 	for _, rule := range fingerprintRules {
-		headerVal := resp.Header.Get(rule.Header)
+		headerVal := header.Get(rule.Header)
 		if headerVal != "" && strings.Contains(strings.ToLower(headerVal), strings.ToLower(extractPattern(rule.Pattern))) {
 			tags = append(tags, rule.Tag)
 		}
@@ -244,7 +252,57 @@ func (s *Server) doFingerprint(ctx context.Context, url string) (*FingerPrint, e
 	if fp.Fingerprint == "" {
 		fp.Fingerprint = "Unknown"
 	}
-	return fp, nil
+	return fp
+}
+
+// POST /api/tools/fingerprint/probe — the agent fetched the target response
+// inside the task sandbox (ARTEX_SANDBOX=required: the panel host has no route
+// to the target) and posts the status/headers/body head here so the same
+// fingerprint rules, asset/dict stores, POC matching and KB lookup run.
+func (s *Server) fingerprintProbeAPI(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		URL     string            `json:"url"`
+		Status  int               `json:"status"`
+		Header  map[string]string `json:"headers"`
+		BodyB64 string            `json:"body_b64"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&b); err != nil || strings.TrimSpace(b.URL) == "" {
+		writeErr(w, 400, "url is required")
+		return
+	}
+	if err := validateFingerprintTargetURL(b.URL); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	body, err := base64.StdEncoding.DecodeString(b.BodyB64)
+	if err != nil {
+		writeErr(w, 400, "body_b64 is not valid base64")
+		return
+	}
+	if len(body) > 8192 {
+		body = body[:8192]
+	}
+	hdr := make(http.Header, len(b.Header))
+	for k, v := range b.Header {
+		if k != "" {
+			hdr.Set(k, v)
+		}
+	}
+	fp := fingerprintFromResponse(b.URL, hdr, body)
+
+	_, _ = s.m.PG().Exec(`INSERT INTO assets (type, value, source, metadata)
+		VALUES ('service', $1, 'fingerprint', $2)
+		ON CONFLICT DO NOTHING`,
+		b.URL, fp.Fingerprint)
+	s.fingerprintToDict(fp)
+	matches := s.matchPOCByFingerprint(fp)
+	kbHits := s.c2KBSearchCached(fp.Fingerprint)
+
+	writeJSON(w, 200, map[string]any{"data": map[string]any{
+		"fingerprint":   fp,
+		"poc_matches":   matches,
+		"kb_experience": kbHits,
+	}})
 }
 
 func extractPattern(p string) string {

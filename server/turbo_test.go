@@ -2,12 +2,9 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
-	"net/netip"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"

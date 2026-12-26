@@ -93,6 +93,10 @@ func (s *Server) wireAgentHooks() {
 		},
 		func(ctx context.Context, url, password, encoder, scriptType string) (bool, string, error) {
 			cli := &webshell.Client{URL: url, Password: password, Encoder: encoder, ScriptType: scriptType, Timeout: 15 * time.Second}
+			if agent.SandboxRequired() {
+				cli.Ctx = ctx
+				cli.SandboxSender = agent.WebshellSandboxSender()
+			}
 			res, err := cli.Test()
 			if err != nil {
 				return false, "", err

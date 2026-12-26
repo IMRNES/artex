@@ -1749,6 +1749,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/backup/restore", perm.Authenticated, s.backupRestore)
 	s.handle(mux, "GET /api/tools/c2/audit/verify", perm.Authenticated, s.c2AuditVerify)
 	s.handle(mux, "GET /api/tools/fingerprint", perm.Authenticated, s.fingerprintAPI)
+	s.handle(mux, "POST /api/tools/fingerprint/probe", perm.Authenticated, s.fingerprintProbeAPI)
 	s.handle(mux, "POST /api/tools/fingerprint/autotest", perm.Authenticated, s.fingerprintAutoTest)
 	s.handle(mux, "POST /api/batch/create", perm.Authenticated, s.batchCreate)
 	s.handle(mux, "GET /api/batch/{id}", perm.Authenticated, s.batchDetail)

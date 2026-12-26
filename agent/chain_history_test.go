@@ -238,7 +238,7 @@ func TestPlannerIsToldWhatUnlockedChainsIs(t *testing.T) {
 			t.Errorf("compact=%v: rule rendered %d times, want 1", compact, n)
 		}
 	}
-	if sys := workerSystem("", "", "/data", "/run"); strings.Contains(sys, plannerUnlockedChainsRule) {
+	if sys := workerSystem("", "", "/data", "/run", ""); strings.Contains(sys, plannerUnlockedChainsRule) {
 		t.Error("the worker prompt carries the planner's chain rule")
 	}
 	fields := map[string]bool{}

@@ -66,9 +66,9 @@ func TestEnrichDialIgnoresProxyNameOnly(t *testing.T) {
 func TestDirectDialLeavesNoRecordedExchange(t *testing.T) {
 	g := newGateServerWithProxy(t, recordingProxyTestAddr(t))
 	wasOn := g.m.TrafficEnabled()
-	t.Cleanup(func() { _ = g.m.SetTrafficEnabled(wasOn) })
+	t.Cleanup(func() { _, _ = g.m.SetTrafficEnabled(wasOn) })
 	t.Cleanup(g.m.Enrich().Close)
-	if err := g.m.SetTrafficEnabled(true); err != nil {
+	if _, err := g.m.SetTrafficEnabled(true); err != nil {
 		t.Fatal(err)
 	}
 	on := true

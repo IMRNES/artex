@@ -367,7 +367,7 @@ func TestPlannerIsToldToBatchReads(t *testing.T) {
 			t.Errorf("compact=%v: rule rendered %d times, want 1", compact, n)
 		}
 	}
-	if sys := workerSystem("", "", "/data", "/run"); strings.Contains(sys, plannerHistoryReadsRule) {
+	if sys := workerSystem("", "", "/data", "/run", ""); strings.Contains(sys, plannerHistoryReadsRule) {
 		t.Error("the worker prompt carries the planner's rule")
 	}
 	for _, want := range []string{

@@ -82,6 +82,10 @@ func (r *capturingInputRecorder) Record(_ context.Context, in db.RecordFindingIn
 	return &db.RecordedFinding{FindingID: 7, NodeID: 11, Traffic: &db.FindingTraffic{FindingID: 7}}, nil
 }
 
+func (r *capturingInputRecorder) AppendFindingEvidence(int64, db.FindingEvidence) error {
+	return nil
+}
+
 func TestReportFindingPopulatesEmptyName(t *testing.T) {
 	schema := NewToolSet(nil, "").addFinding().InputSchema()
 	required, _ := schema["required"].([]string)

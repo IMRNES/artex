@@ -183,7 +183,7 @@ func TestWorkerIsToldToGrantAndPlannerIsNot(t *testing.T) {
 	prev := PromptOverride()
 	t.Cleanup(func() { SetPromptOverride(prev) })
 	SetPromptOverride(func(string) (string, bool) { return "BARE BODY", true })
-	if n := strings.Count(workerSystem("", "", "/data", "/run"), workerGrantsRule); n != 1 {
+	if n := strings.Count(workerSystem("", "", "/data", "/run", ""), workerGrantsRule); n != 1 {
 		t.Errorf("worker: grants rule rendered %d times, want 1", n)
 	}
 	if strings.Contains(plannerSystemWithMode("goal", "/data", "/work", false), workerGrantsRule) {

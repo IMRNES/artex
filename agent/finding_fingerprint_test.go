@@ -430,6 +430,10 @@ func (r *duplicateBindRecorder) Record(context.Context, db.RecordFindingInput, [
 	return nil, errors.New("a duplicate report reached Record")
 }
 
+func (r *duplicateBindRecorder) AppendFindingEvidence(int64, db.FindingEvidence) error {
+	return nil
+}
+
 func (r *duplicateBindRecorder) BindForTask(_ context.Context, taskID, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, error) {
 	r.tasks, r.ids, r.refs = append(r.tasks, taskID), append(r.ids, findingID), append(r.refs, refs)
 	if r.bindErr != nil {

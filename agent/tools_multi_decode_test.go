@@ -21,8 +21,8 @@ func TestDecodeMultiToolCalls(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "plain array", raw: arr, want: 1},
-		{name: "json-encoded string", raw: string(mustJSON(t, arr)), want: 1},
-		{name: "string with surrounding space", raw: string(mustJSON(t, "  "+arr+"  ")), want: 1},
+		{name: "json-encoded string", raw: string(mustJSONString(t, arr)), want: 1},
+		{name: "string with surrounding space", raw: string(mustJSONString(t, "  "+arr+"  ")), want: 1},
 		{name: "empty array", raw: `[]`, want: 0},
 		{name: "null", raw: `null`, want: 0},
 		{name: "absent", raw: ``, want: 0},
@@ -59,7 +59,7 @@ func TestDecodeMultiToolCalls(t *testing.T) {
 	}
 }
 
-func mustJSON(t *testing.T, s string) []byte {
+func mustJSONString(t *testing.T, s string) []byte {
 	t.Helper()
 	b, err := json.Marshal(s)
 	if err != nil {
@@ -104,7 +104,7 @@ func TestDecodeMultiToolCalls_RepairsExtraBracesInString(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := json.RawMessage(mustJSON(t, tc.inner))
+			raw := json.RawMessage(mustJSONString(t, tc.inner))
 			got, err := decodeMultiToolCalls(raw)
 			if tc.wantErr {
 				if err == nil {
