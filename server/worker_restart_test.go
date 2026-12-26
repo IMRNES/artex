@@ -79,7 +79,7 @@ func TestRunIntentAbortShutdownResetsClaimAndWorkerTranscript(t *testing.T) {
 
 	done := make(chan bool, 1)
 	go func() {
-		done <- g.s.engine.runIntent(taskCtx, task, "work#1", wk, intent, token, "", "")
+		done <- g.s.engine.runIntent(taskCtx, task, "work#1", wk, intent, token, time.Time{}, "", "")
 	}()
 
 	select {
@@ -143,7 +143,7 @@ func TestRunIntentAbortShutdownPreservesChatTranscript(t *testing.T) {
 
 	done := make(chan bool, 1)
 	go func() {
-		done <- g.s.engine.runIntent(taskCtx, task, "chat", wk, intent, token, "req-1", "please check /admin")
+		done <- g.s.engine.runIntent(taskCtx, task, "chat", wk, intent, token, time.Time{}, "req-1", "please check /admin")
 	}()
 
 	select {

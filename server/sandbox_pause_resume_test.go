@@ -37,7 +37,7 @@ func TestSandboxPauseReasonSurvivesReload(t *testing.T) {
 
 	// An operator resume clears it: the next pause must record its own reason
 	// rather than inheriting a stale sandbox cause.
-	if err := g.m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false); err != nil {
+	if err := g.m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, false); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err = g.m.pg.GetTask(id.TaskID)

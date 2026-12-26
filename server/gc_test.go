@@ -34,7 +34,7 @@ func TestGCCollectsEvidenceAndTraffic(t *testing.T) {
 	ctx := context.Background()
 	// Bind an exchange, then remove the finding so the snapshot is unreferenced.
 	body := []byte("gc server evidence body")
-	seedServerEvidenceFlow(t, s, "gc-old", body)
+	seedServerEvidenceFlow(t, s, 0, "gc-old", body)
 	if _, err := s.evidenceStore().Bind(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "gc-old"}}); err != nil {
 		t.Fatal(err)
 	}

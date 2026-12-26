@@ -24,6 +24,8 @@ func (r *repeaterRunner) Exec(_ context.Context, _ string, req sandbox.ExecReque
 	return r.resp, r.err
 }
 
+func (r *repeaterRunner) CancelExec(context.Context, string, string) error { return nil }
+
 func TestSandboxRepeaterSendParsesResult(t *testing.T) {
 	const want = `{"scheme":"https","host":"example.com","port":443,"hops":[{"request_sent":"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n","status_line":"HTTP/1.1 200 OK","headers":"Server: x","body":"hi","elapsed_ms":12}],"final":{"request_sent":"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n","status_line":"HTTP/1.1 200 OK","headers":"Server: x","body":"hi","elapsed_ms":12},"total_ms":12}`
 	runner := &repeaterRunner{resp: sandbox.ExecResponse{Stdout: want + "\n"}}

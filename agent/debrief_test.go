@@ -22,6 +22,10 @@ func (f *fakeDebriefRecorder) Record(context.Context, db.RecordFindingInput, []d
 	return nil, errors.New("not used")
 }
 
+func (f *fakeDebriefRecorder) AppendFindingEvidence(int64, db.FindingEvidence) error {
+	return nil
+}
+
 func (f *fakeDebriefRecorder) TrafficExistsForTask(_ context.Context, taskID int64, id string) (bool, error) {
 	if f.checked == nil {
 		f.checked = map[string]bool{}
@@ -383,7 +387,7 @@ func TestWorkerAndPlannerPromptsCarryFalsificationAndDebrief(t *testing.T) {
 			t.Errorf("workerDebriefBlock missing %q", marker)
 		}
 	}
-	system := workerSystem("", "", t.TempDir(), t.TempDir())
+	system := workerSystem("", "", t.TempDir(), t.TempDir(), "")
 	if !strings.Contains(system, workerDebriefBlock()) {
 		t.Fatal("worker system prompt does not include the code-owned debrief contract")
 	}

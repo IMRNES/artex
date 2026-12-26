@@ -43,11 +43,11 @@ func TestTaskBriefReconCovered(t *testing.T) {
 }
 
 func TestReconFirstRuleIsCodeOwned(t *testing.T) {
-	recording := workerSystem("http://127.0.0.1:8788", "/ca.pem", t.TempDir(), t.TempDir())
+	recording := workerSystem("http://127.0.0.1:8788", "/ca.pem", t.TempDir(), t.TempDir(), "")
 	if strings.Count(recording, reconFirstRule) != 1 {
 		t.Fatal("the worker prompt does not carry the rule once")
 	}
-	if strings.Contains(workerSystem("", "", t.TempDir(), t.TempDir()), reconFirstRule) {
+	if strings.Contains(workerSystem("", "", t.TempDir(), t.TempDir(), ""), reconFirstRule) {
 		t.Fatal("the rule is sent without traffic capture, when recon_covered does not exist")
 	}
 	if strings.Contains(workerDefaultTmpl, "recon_covered") {

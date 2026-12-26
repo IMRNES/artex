@@ -172,6 +172,8 @@ func (f *fakeReconSandboxRunner) Exec(_ context.Context, _ string, req sandbox.E
 	return f.resp, f.err
 }
 
+func (f *fakeReconSandboxRunner) CancelExec(context.Context, string, string) error { return nil }
+
 func TestNativeNetworkToolsRouteThroughSandbox(t *testing.T) {
 	prev := CurrentSandboxExecutor()
 	t.Cleanup(func() { SetSandboxExecutor(prev) })

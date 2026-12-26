@@ -22,7 +22,7 @@ func (r *recordingRunner) Exec(_ context.Context, _ string, req sandbox.ExecRequ
 	return sandbox.ExecResponse{ExitCode: 0}, nil
 }
 
-func (r *recordingRunner) Kill(context.Context, string) error { return nil }
+func (r *recordingRunner) CancelExec(context.Context, string, string) error { return nil }
 
 func (r *recordingRunner) last(t *testing.T) sandbox.ExecRequest {
 	t.Helper()

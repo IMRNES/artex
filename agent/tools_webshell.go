@@ -42,9 +42,6 @@ func (t *ToolSet) webshellGen() actool.CoreTool {
 			"carrier":     str("Optional: ''/script = a plain script shell (default); java = Java dynamic payload carrier (jsp/jspx only, the target only needs JRE8+, no script engine required)"),
 		}, "script_type", "encoder", "password"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			if SandboxRequired() {
-				return actool.Errorf("webshell_gen is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); generate and deliver the payload inside the task sandbox via Bash"), nil
-			}
 			var a struct {
 				ScriptType string `json:"script_type"`
 				Encoder    string `json:"encoder"`
@@ -112,8 +109,8 @@ func (t *ToolSet) webshellExec() actool.CoreTool {
 			"timeout":     intp("Optional: HTTP timeout in seconds, default 30"),
 		}, "url", "password"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			if SandboxRequired() {
-				return actool.Errorf("webshell_exec is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run requests inside the task sandbox via Bash"), nil
+			if SandboxContextMissing(ctx) {
+				return actool.Errorf("webshell_exec needs a task sandbox in ARTEX_SANDBOX=required mode, but this conversation has no sandbox context (no local fallback). Run it as a task."), nil
 			}
 			var a struct {
 				URL        string `json:"url"`
@@ -145,12 +142,10 @@ func (t *ToolSet) webshellExec() actool.CoreTool {
 			if a.Op == "" {
 				a.Op = "exec"
 			}
-			cli := &webshell.Client{
+			cli := t.wsClientFrom(ctx, wsConn{
 				URL: a.URL, Password: a.Password, Encoder: a.Encoder, ScriptType: a.ScriptType,
-				Cwd: a.Cwd, Timeout: time.Duration(a.Timeout) * time.Second,
-				Carrier: a.Carrier, Disguise: a.Disguise,
-				Proxy: t.egressProxyFor(a.URL), // test-network egress: internal targets go out via socks5/http
-			}
+				Cwd: a.Cwd, Carrier: a.Carrier, Disguise: a.Disguise, Timeout: a.Timeout,
+			})
 			if a.Timeout <= 0 {
 				cli.Timeout = 30 * time.Second
 			}
@@ -231,17 +226,25 @@ func (t *ToolSet) webshellExec() actool.CoreTool {
 }
 
 // wsClientFrom builds a connection from tool input (exec/plugin/privesc share the same field semantics as gen).
-func (t *ToolSet) wsClientFrom(c wsConn) *webshell.Client {
+// In ARTEX_SANDBOX=required mode the client sends every request from inside
+// the task sandbox through its egress proxy (SandboxSender) instead of from
+// the panel host, which has no route to the target there.
+func (t *ToolSet) wsClientFrom(ctx context.Context, c wsConn) *webshell.Client {
 	timeout := time.Duration(c.Timeout) * time.Second
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	return &webshell.Client{
+	cli := &webshell.Client{
 		URL: c.URL, Password: c.Password, Encoder: c.Encoder, ScriptType: c.ScriptType,
 		Cwd: c.Cwd, Timeout: timeout,
 		Carrier: c.Carrier, Disguise: c.Disguise,
 		Proxy: t.egressProxyFor(c.URL), // test-network egress: internal targets go out via socks5/http
 	}
+	if SandboxRequired() {
+		cli.Ctx = ctx
+		cli.SandboxSender = WebshellSandboxSender()
+	}
+	return cli
 }
 
 // wsConn holds the connection fields shared by the tools.
@@ -282,8 +285,8 @@ func (t *ToolSet) webshellPrivesc() actool.CoreTool {
 			"timeout":     intp("Optional: per-command timeout in seconds, default 30"),
 		}, "url", "password"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			if SandboxRequired() {
-				return actool.Errorf("webshell_privesc is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run the checks inside the task sandbox via Bash"), nil
+			if SandboxContextMissing(ctx) {
+				return actool.Errorf("webshell_privesc needs a task sandbox in ARTEX_SANDBOX=required mode, but this conversation has no sandbox context (no local fallback). Run it as a task."), nil
 			}
 			var a wsConn
 			if err := json.Unmarshal(in, &a); err != nil {
@@ -293,7 +296,7 @@ func (t *ToolSet) webshellPrivesc() actool.CoreTool {
 				return actool.Errorf("url and password are required"), nil
 			}
 			a.normalize()
-			rep, err := webshell.RunPrivesc(t.wsClientFrom(a))
+			rep, err := webshell.RunPrivesc(t.wsClientFrom(ctx, a))
 			if err != nil {
 				t.recordAction("webshell_privesc", "privilege-escalation surface analysis failed", map[string]any{
 					"target": a.URL, "result": "fail", "error": truncateStr(err.Error(), 200),
@@ -349,8 +352,8 @@ func (t *ToolSet) webshellPlugin() actool.CoreTool {
 			"timeout":     intp("Optional: HTTP timeout in seconds, default 60 (databases/scans can be slow)"),
 		}, "url", "password", "op"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			if SandboxRequired() {
-				return actool.Errorf("webshell_plugin is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run requests inside the task sandbox via Bash"), nil
+			if SandboxContextMissing(ctx) {
+				return actool.Errorf("webshell_plugin needs a task sandbox in ARTEX_SANDBOX=required mode, but this conversation has no sandbox context (no local fallback). Run it as a task."), nil
 			}
 			var a struct {
 				wsConn
@@ -408,7 +411,7 @@ func (t *ToolSet) webshellPlugin() actool.CoreTool {
 					return actool.Errorf("op=memshell_add_filter requires gate_header and gate_value (without a gate you are effectively leaving a backdoor open on the target)"), nil
 				}
 			}
-			cli := t.wsClientFrom(a.wsConn)
+			cli := t.wsClientFrom(ctx, a.wsConn)
 			if cli.Timeout <= 30*time.Second {
 				cli.Timeout = 60 * time.Second // plugins are slower than exec: database connections and port scans take time
 			}

@@ -73,7 +73,7 @@ func TestLedgerOutlivesTheFactWindow(t *testing.T) {
 		"closed capability": {intentItem{Summary: "Drop a file", Gains: gains, Consumes: []json.RawMessage{raw(closed)}}, "closed capability"},
 		"gate constant":     {intentItem{Summary: "Forge a session for https://" + host + "/vault", Gains: gains}, "gate_constant fact"},
 	} {
-		if _, err := planner.addOneIntent(tc.item); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, _, err := planner.addOneIntent(tc.item); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: add_intent answered %v, want a refusal with %q", name, err, tc.want)
 		}
 	}

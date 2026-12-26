@@ -114,7 +114,7 @@ func TestPlatformVoiceRulesAreCodeOwned(t *testing.T) {
 	t.Cleanup(func() { SetPromptOverride(prev) })
 	SetPromptOverride(func(string) (string, bool) { return "BARE BODY", true })
 	for role, sys := range map[string]string{
-		"worker":    workerSystem("", "", "/data", "/run"),
+		"worker":    workerSystem("", "", "/data", "/run", ""),
 		"mainagent": mainAgentSystem("goal", "/data", "/work"),
 		"pentest":   chatSystem("pentest", "/data", "/work"),
 	} {

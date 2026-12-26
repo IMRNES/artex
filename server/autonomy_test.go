@@ -512,7 +512,7 @@ func TestFinalPlannerRoundWaitTimeoutDoesNotHangSettling(t *testing.T) {
 	task := &Task{ID: "88", Status: "running", TimeoutSeconds: 10}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if met := e.runFinalPlannerRound(ctx, task, false); met {
+	if met := e.runFinalPlannerRound(ctx, task, false, nil); met {
 		t.Fatal("expected met=false when planner unavailable and ctx expires")
 	}
 }
