@@ -284,7 +284,7 @@ func NewDaytonaBackend(cfg DaytonaConfig) (*DaytonaBackend, error) {
 	if cfg.EgressProxy != "" {
 		u, err := url.Parse(cfg.EgressProxy)
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
-			return nil, fmt.Errorf("daytona backend: invalid EgressProxy %q (want http/https/socks5 URL with host)", cfg.EgressProxy)
+			return nil, fmt.Errorf("daytona backend: invalid EgressProxy (want http/https/socks5 URL with host)")
 		}
 	}
 	if cfg.APIURL == "" {
@@ -364,6 +364,13 @@ func (b *DaytonaBackend) egressProxyAddr(ctx context.Context) string {
 	if err != nil || u.Hostname() == "" {
 		return raw
 	}
+	// An https proxy is addressed by name: the TLS certificate is issued for
+	// that name, so substituting a resolved address would fail verification.
+	// The name is instead allowed through Daytona's domainAllowList (see
+	// daytonaScopeDomainsWithProxy), so the sandbox can resolve it itself.
+	if strings.EqualFold(u.Scheme, "https") {
+		return raw
+	}
 	if net.ParseIP(u.Hostname()) != nil {
 		return raw
 	}
@@ -414,7 +421,11 @@ func (b *DaytonaBackend) pingEgressProxy(ctx context.Context) error {
 	}
 	host := u.Host
 	if u.Port() == "" {
-		host = net.JoinHostPort(u.Hostname(), "80")
+		port := "80"
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		}
+		host = net.JoinHostPort(u.Hostname(), port)
 	}
 	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -644,6 +655,7 @@ func (b *DaytonaBackend) Delete(ctx context.Context, taskID string) error {
 // and Daytona cannot update it in place, so the sandbox is replaced.
 func (b *DaytonaBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string) (*daytonaTask, error) {
 	proxyAddr := b.egressProxyAddr(ctx)
+	scopeDomains = daytonaScopeDomainsWithProxy(scopeDomains, scopeCIDRs, proxyAddr)
 	effectiveCIDRs := daytonaScopeCIDRsWithProxy(scopeDomains, scopeCIDRs, proxyAddr)
 	hash := daytonaScopeHash(scopeDomains, effectiveCIDRs)
 	unlock, _ := b.lockTask(taskID)
@@ -804,6 +816,33 @@ func daytonaExecEnvWithProxy(env map[string]string, egressProxy string) map[stri
 	if len(out) == 0 {
 		return nil
 	}
+	return out
+}
+
+// daytonaScopeDomainsWithProxy adds an https proxy's hostname to the task's
+// domain allow-list. The sandbox reaches an https proxy by name (its TLS
+// certificate is issued for that name), so Daytona must let the sandbox resolve
+// and connect to it; networkAllowList CIDRs cannot express a name.
+func daytonaScopeDomainsWithProxy(scopeDomains, scopeCIDRs []string, egressProxy string) []string {
+	if egressProxy == "" || (len(scopeDomains) == 0 && len(scopeCIDRs) == 0) {
+		return scopeDomains
+	}
+	u, err := url.Parse(egressProxy)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") {
+		return scopeDomains
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" || net.ParseIP(host) != nil {
+		return scopeDomains
+	}
+	for _, existing := range scopeDomains {
+		if strings.EqualFold(existing, host) {
+			return scopeDomains
+		}
+	}
+	out := make([]string, 0, len(scopeDomains)+1)
+	out = append(out, scopeDomains...)
+	out = append(out, host)
 	return out
 }
 

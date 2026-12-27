@@ -2773,11 +2773,16 @@ export interface VpnRotationRecord {
 export interface VpnWatchdogStatus {
   available: boolean;
   healthy?: boolean;
+  protocol?: string;
   profile?: string;
+  profiles_available?: number;
+  allowed_regions?: string[];
+  blocked_regions?: string[];
   exit_ip?: string;
   last_rotate_at?: number;
   proxy_failures?: number;
-  target_failures?: Record<string, number>;
+  auto_rotate?: boolean;
+  cooldown_secs?: number;
   rotations?: VpnRotationRecord[];
 }
 

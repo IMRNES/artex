@@ -1316,8 +1316,7 @@ export const api = {
       global_proxy,
     }),
   systemRuntime: () => get<SystemRuntimeStatus>("/system/runtime"),
-  rotateVpnProxy: (input?: { pattern?: string; reason?: string }) =>
-    post<VpnRotateResult>("/system/vpn/rotate", input ?? {}),
+  rotateVpnProxy: (input?: { reason?: string }) => post<VpnRotateResult>("/system/vpn/rotate", input ?? {}),
   createProxyPoolEntry: (input: { label: string; address: string; enabled?: boolean }) =>
     post<ProxyPoolEntry>("/proxy-pool", input),
   updateProxyPoolEntry: (id: number, input: { label?: string; address?: string; enabled?: boolean }) =>

@@ -52,10 +52,6 @@ type Compactor struct {
 	mu      sync.Mutex
 	running map[int64]bool
 	lastRun map[int64]time.Time
-	// memory resolves (task id, companies, host) for the task being compacted so
-	// a finished digest can be mirrored into the cross-task memory bank. nil =
-	// no mirroring. See agent/memory.go.
-	memory  func() (int64, []int64, string)
 	pending map[int64]int // exp id → off-threshold retries left for an incomplete pass
 }
 

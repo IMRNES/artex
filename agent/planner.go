@@ -53,10 +53,6 @@ type Planner struct {
 	// with a per-run data envelope (field=lessons) and appends it after the
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
-	// memoryScope resolves the tag scope (companies, host) this task's memory
-	// documents carry. nil = no scope, so nothing is written to the bank.
-	memoryScope func() ([]int64, string)
-
 	// egressDenials reports the hosts the sandbox egress proxy refused (nil = off).
 	egressDenials func(taskID int64) []EgressDeniedHost
 
@@ -98,10 +94,6 @@ func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
 func (p *Planner) RunTimeout() time.Duration { return p.runTimeout }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
-
-// SetMemoryScope wires the resolver that names the task a digest belongs to, so
-// a completed digest is mirrored into the cross-task memory bank. nil = off.
-func (c *Compactor) SetMemoryScope(fn func() (int64, []int64, string)) { c.memory = fn }
 
 // SetCompactor wires the cold-node compactor (cold-digest §7). Called each
 // planner wake-up to advance the round counter, maintain cold stamps, and
@@ -156,18 +148,6 @@ func (p *Planner) SetConstraintInject(fn func() bool) { p.injectConstraints = fn
 // frames it as data. The server renders it from outcome records; it is never
 // editable through the prompt UI.
 func (p *Planner) SetLessonsBlock(block string) { p.lessonsBlock = block }
-
-// SetMemoryScope wires the tag scope (companies, host) the planner's memory
-// documents carry. Read per round; nil = no scope, so nothing is written.
-func (p *Planner) SetMemoryScope(fn func() ([]int64, string)) { p.memoryScope = fn }
-
-// memoryScopeFor resolves the configured scope, tolerating a nil resolver.
-func memoryScopeFor(fn func() ([]int64, string)) ([]int64, string) {
-	if fn == nil {
-		return nil, ""
-	}
-	return fn()
-}
 
 // wantConstraints reports whether constraint injection is enabled (default yes).
 func (p *Planner) wantConstraints() bool { return p.injectConstraints == nil || p.injectConstraints() }
@@ -848,9 +828,6 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	tsx.SetProxy(p.proxyAddr, p.proxyCACert)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
-	if companies, host := memoryScopeFor(p.memoryScope); len(companies) > 0 || host != "" {
-		tsx.SetMemoryScope(companies, host)
-	}
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)
 	if origin, _ := ts.OriginFactID(); origin > 0 {

@@ -523,7 +523,6 @@ func (e *Engine) StopTask(taskID string) {
 
 	e.started.Delete(taskID)
 	e.lastAct.Delete(taskID)
-	agent.ForgetTaskPriorWork(taskID)
 	e.llmCalls.Delete(taskID)
 	e.paused.Delete(taskID)
 	e.dropCnt.Delete(taskID)
@@ -2346,16 +2345,6 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		e.checkpointExhausted(t, worker, name, intent.ID, stop)
 	}
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
-	// Cross-task memory: a finished direction (done, blocked, exhausted, stopped)
-	// is what a later task on this host should not have to re-walk. Fire and
-	// forget: the write is a side channel and never affects the task's outcome.
-	if e.m != nil && e.m.pg != nil {
-		if companies, host := e.taskMemoryScope(t); len(companies) > 0 || host != "" {
-			if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil && tid > 0 {
-				agent.NoteIntentTerminal(tid, companies, host, intent, state)
-			}
-		}
-	}
 	e.touch(t.ID)
 	resultID := lastResultActivityID.Load()
 	if resultID == 0 {
@@ -2479,53 +2468,6 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 	case <-time.After(d):
 		return false
 	}
-}
-
-// taskMemoryScope resolves the tag scope of a task's memory documents: its
-// companies and the host of its first scoped domain. The host tag is what makes
-// "what did we find on this host" work across tasks; a task with no scope gets
-// no host tag, and recall then scopes on company (or app:artex alone).
-func (e *Engine) taskMemoryScope(t *Task) ([]int64, string) {
-	if e.m == nil {
-		return nil, ""
-	}
-	return taskMemoryScope(e.m, t)
-}
-
-// taskMemoryScope is the one implementation: the engine's intent-settle hook and
-// the planner/worker scope resolvers must agree, or a document written by one
-// would be invisible to a recall issued by the other.
-func taskMemoryScope(m *Manager, t *Task) ([]int64, string) {
-	if m == nil || m.pg == nil || t == nil {
-		return nil, ""
-	}
-	tid, err := strconv.ParseInt(t.ID, 10, 64)
-	if err != nil || tid <= 0 {
-		return nil, ""
-	}
-	companies := append([]int64(nil), t.CompanyIDs...)
-	// The host tag is the task's declared target domain. `task_scope` has no
-	// 'domain' kind (its CHECK allows company/root_domain/subdomain/ip/cidr/icp/
-	// keyword), so the earlier `kind='domain'` matched nothing and every document
-	// went out without a host tag — invisible to a host-filtered recall.
-	//
-	// Three rules, in order: an operator-approved row beats one the agent
-	// declared (the operator's statement of the target is the authoritative one);
-	// a root_domain beats a subdomain (a task on api.example.com is a task on
-	// example.com); and an auto row never counts, because an auto row is a host
-	// the workers happened to touch, not the task's target.
-	host := ""
-	if rows, err := m.pg.Query(`SELECT COALESCE(domain,'') FROM task_scope
-		WHERE task_id=$1 AND kind IN ('root_domain','subdomain') AND source <> 'auto'
-		  AND COALESCE(domain,'') <> ''
-		ORDER BY COALESCE(approved_by_operator,false) DESC,
-		         CASE kind WHEN 'root_domain' THEN 0 ELSE 1 END, id LIMIT 1`, tid); err == nil {
-		defer rows.Close()
-		if rows.Next() {
-			_ = rows.Scan(&host)
-		}
-	}
-	return companies, strings.ToLower(strings.TrimSpace(host))
 }
 
 func (e *Engine) resetWorkerSessionForRestart(t *Task, intentID int64) {

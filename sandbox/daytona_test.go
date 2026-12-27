@@ -1252,3 +1252,30 @@ func TestDaytonaPullSkipsUnchangedRemoteFiles(t *testing.T) {
 		t.Fatalf("local file = %q (%v), want remote-new", got, err)
 	}
 }
+
+func TestDaytonaScopeDomainsWithProxyAddsHTTPSProxyHost(t *testing.T) {
+	got := daytonaScopeDomainsWithProxy([]string{"target.example"}, nil, "https://relay.asepharyana.my.id:18443")
+	if len(got) != 2 || got[0] != "target.example" || got[1] != "relay.asepharyana.my.id" {
+		t.Fatalf("scope domains = %v", got)
+	}
+	// already present → no duplicate
+	got = daytonaScopeDomainsWithProxy([]string{"relay.asepharyana.my.id"}, nil, "https://RELAY.asepharyana.my.id:18443")
+	if len(got) != 1 {
+		t.Fatalf("duplicate proxy host added: %v", got)
+	}
+	// http proxy keeps its old CIDR-based behaviour, no domain added
+	if got := daytonaScopeDomainsWithProxy([]string{"target.example"}, nil, "http://192.168.96.7:8888"); len(got) != 1 {
+		t.Fatalf("http proxy changed domains: %v", got)
+	}
+	// empty scope stays empty: open-scope tasks keep their allow-list untouched
+	if got := daytonaScopeDomainsWithProxy(nil, nil, "https://relay.asepharyana.my.id:18443"); len(got) != 0 {
+		t.Fatalf("empty scope got domains: %v", got)
+	}
+}
+
+func TestDaytonaEgressProxyAddrKeepsHTTPSHostname(t *testing.T) {
+	b := &DaytonaBackend{cfg: DaytonaConfig{EgressProxy: "https://relay.asepharyana.my.id:18443"}}
+	if got := b.egressProxyAddr(context.Background()); got != "https://relay.asepharyana.my.id:18443" {
+		t.Fatalf("https proxy must keep its hostname, got %q", got)
+	}
+}

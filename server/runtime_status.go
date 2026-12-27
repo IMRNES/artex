@@ -12,43 +12,125 @@ import (
 	"time"
 )
 
-const defaultVPNWatchdogURL = "http://127.0.0.1:18889"
+// vpnRelayConfig is the fastvpnrelay endpoint the panel reads status from and
+// asks for a rotation. It replaces the old local vpn-watchdog (a Python process
+// on 127.0.0.1:18889 that rotated a Gluetun container). The relay is a public
+// HTTPS endpoint (e.g. https://relay.asepharyana.my.id) that owns the VPN
+// tunnel; ARTEX only calls its JSON API, never proxies through it directly.
+//
+// ARTEX_VPN_RELAY_URL unset / "off" disables the card. ARTEX_VPN_RELAY_TOKEN is
+// optional: when the relay runs with public_no_auth=false it is sent as a
+// bearer token.
+type vpnRelayConfig struct {
+	Base  string
+	Token string
+}
 
-func vpnWatchdogBaseURL() string {
-	raw := strings.TrimSpace(os.Getenv("ARTEX_VPN_WATCHDOG_URL"))
+func vpnRelayFromEnv() vpnRelayConfig {
+	raw := strings.TrimSpace(os.Getenv("ARTEX_VPN_RELAY_URL"))
 	if raw == "" {
-		raw = defaultVPNWatchdogURL
+		return vpnRelayConfig{}
 	}
 	switch strings.ToLower(raw) {
 	case "off", "disabled", "none":
-		return ""
+		return vpnRelayConfig{}
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return ""
+		return vpnRelayConfig{}
 	}
-	host := strings.ToLower(u.Hostname())
-	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-		return ""
+	return vpnRelayConfig{
+		Base:  strings.TrimRight(u.String(), "/"),
+		Token: strings.TrimSpace(os.Getenv("ARTEX_VPN_RELAY_TOKEN")),
 	}
-	return strings.TrimRight(u.String(), "/")
 }
 
-func validVPNPattern(s string) bool {
-	if len(s) > 64 {
-		return false
+func (c vpnRelayConfig) request(ctx context.Context, method, path string, body []byte, timeout time.Duration) (*http.Response, error) {
+	qctx, cancel := context.WithTimeout(ctx, timeout)
+	req, err := http.NewRequestWithContext(qctx, method, c.Base+path, bytes.NewReader(body))
+	if err != nil {
+		cancel()
+		return nil, err
 	}
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z',
-			r >= 'A' && r <= 'Z',
-			r >= '0' && r <= '9',
-			r == '.', r == '_', r == '-', r == ' ':
-		default:
-			return false
-		}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
-	return true
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	// The body is small; read it now so the context can be released with it.
+	defer cancel()
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(data))
+	return resp, nil
+}
+
+// vpnRelayWatchdog is the `watchdog` object inside GET /api/vpn. local_ip and
+// host_ip are deliberately not carried into the panel response: the panel shows
+// the exit IP only, and the relay's own address is not the operator's business.
+type vpnRelayWatchdog struct {
+	Healthy           bool             `json:"healthy"`
+	Protocol          string           `json:"protocol"`
+	Profile           string           `json:"profile"`
+	ProfilesAvailable int              `json:"profiles_available"`
+	AllowedRegions    []string         `json:"allowed_regions"`
+	BlockedRegions    []string         `json:"blocked_regions"`
+	ExitIP            string           `json:"exit_ip"`
+	ProxyFailures     int              `json:"proxy_failures"`
+	LastRotateAt      float64          `json:"last_rotate_at"`
+	Rotations         []map[string]any `json:"rotations"`
+}
+
+type vpnRelayStatus struct {
+	OK           bool              `json:"ok"`
+	Protocol     string            `json:"protocol"`
+	CooldownSecs int               `json:"cooldown_secs"`
+	AutoRotate   bool              `json:"auto_rotate"`
+	Watchdog     *vpnRelayWatchdog `json:"watchdog"`
+	Error        string            `json:"error"`
+}
+
+func fetchVPNRelayStatus(ctx context.Context, cfg vpnRelayConfig) map[string]any {
+	resp, err := cfg.request(ctx, http.MethodGet, "/api/vpn", nil, 3*time.Second)
+	if err != nil {
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil
+	}
+	var st vpnRelayStatus
+	if err := json.Unmarshal(raw, &st); err != nil || !st.OK || st.Watchdog == nil {
+		return nil
+	}
+	wd := st.Watchdog
+	return map[string]any{
+		"available":          true,
+		"healthy":            wd.Healthy,
+		"protocol":           wd.Protocol,
+		"profile":            wd.Profile,
+		"profiles_available": wd.ProfilesAvailable,
+		"allowed_regions":    wd.AllowedRegions,
+		"blocked_regions":    wd.BlockedRegions,
+		"exit_ip":            wd.ExitIP,
+		"proxy_failures":     wd.ProxyFailures,
+		"last_rotate_at":     wd.LastRotateAt,
+		"rotations":          wd.Rotations,
+		"auto_rotate":        st.AutoRotate,
+		"cooldown_secs":      st.CooldownSecs,
+	}
 }
 
 func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
@@ -78,8 +160,8 @@ func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
 	}
 
 	vpnInfo := map[string]any{"available": false}
-	if base := vpnWatchdogBaseURL(); base != "" {
-		if fetched := fetchSanitizedVPNStatus(r.Context(), base); fetched != nil {
+	if cfg := vpnRelayFromEnv(); cfg.Base != "" {
+		if fetched := fetchVPNRelayStatus(r.Context(), cfg); fetched != nil {
 			vpnInfo = fetched
 		}
 	}
@@ -139,69 +221,20 @@ func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func fetchSanitizedVPNStatus(ctx context.Context, base string) map[string]any {
-	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(qctx, http.MethodGet, base+"/status", nil)
-	if err != nil {
-		return nil
-	}
-	resp, err := (&http.Client{}).Do(req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil
-	}
-	var raw struct {
-		Profile        string           `json:"profile"`
-		ExitIP         string           `json:"exit_ip"`
-		Healthy        bool             `json:"healthy"`
-		LastRotateAt   float64          `json:"last_rotate_at"`
-		ProxyFailures  int              `json:"proxy_failures"`
-		TargetFailures map[string]int   `json:"target_failures"`
-		Rotations      []map[string]any `json:"rotations"`
-	}
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil
-	}
-	return map[string]any{
-		"available":       true,
-		"healthy":         raw.Healthy,
-		"profile":         raw.Profile,
-		"exit_ip":         raw.ExitIP,
-		"last_rotate_at":  raw.LastRotateAt,
-		"proxy_failures":  raw.ProxyFailures,
-		"target_failures": raw.TargetFailures,
-		"rotations":       raw.Rotations,
-	}
-}
-
 func (s *Server) systemVPNRotate(w http.ResponseWriter, r *http.Request) {
-	base := vpnWatchdogBaseURL()
-	if base == "" {
-		writeErr(w, http.StatusServiceUnavailable, "VPN watchdog is not configured")
+	cfg := vpnRelayFromEnv()
+	if cfg.Base == "" {
+		writeErr(w, http.StatusServiceUnavailable, "VPN relay is not configured (set ARTEX_VPN_RELAY_URL)")
 		return
 	}
 	var reqBody struct {
-		Pattern string `json:"pattern"`
-		Reason  string `json:"reason"`
+		Reason string `json:"reason"`
 	}
 	if r.Body != nil {
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&reqBody); err != nil && err != io.EOF {
 			writeErr(w, http.StatusBadRequest, "bad json: "+err.Error())
 			return
 		}
-	}
-	pattern := strings.TrimSpace(reqBody.Pattern)
-	if !validVPNPattern(pattern) {
-		writeErr(w, http.StatusBadRequest, "invalid VPN profile pattern")
-		return
 	}
 	reason := strings.TrimSpace(reqBody.Reason)
 	if reason == "" {
@@ -211,33 +244,54 @@ func (s *Server) systemVPNRotate(w http.ResponseWriter, r *http.Request) {
 		reason = reason[:64]
 	}
 
-	payload, _ := json.Marshal(map[string]string{
-		"pattern": pattern,
-		"reason":  reason,
-	})
-	qctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	hreq, err := http.NewRequestWithContext(qctx, http.MethodPost, base+"/rotate", bytes.NewReader(payload))
+	// Capture the old exit before rotating so the UI can show old → new; the
+	// relay's rotate response only carries the post-rotation state.
+	old := fetchVPNRelayStatus(r.Context(), cfg)
+
+	payload, _ := json.Marshal(map[string]string{"reason": reason})
+	resp, err := cfg.request(r.Context(), http.MethodPost, "/api/rotate", payload, 40*time.Second)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "failed to build watchdog request")
+		writeErr(w, http.StatusBadGateway, "VPN relay unreachable: "+err.Error())
 		return
 	}
-	hreq.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{}).Do(hreq)
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "VPN watchdog unreachable: "+err.Error())
+		writeErr(w, http.StatusBadGateway, "failed to read relay response")
 		return
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, "failed to read watchdog response")
-		return
+	var out struct {
+		OK       bool   `json:"ok"`
+		Rotated  bool   `json:"rotated"`
+		Protocol string `json:"protocol"`
+		Profile  string `json:"profile"`
+		ExitIP   string `json:"exit_ip"`
+		Error    string `json:"error"`
 	}
-	var out map[string]any
 	if err := json.Unmarshal(body, &out); err != nil {
-		writeErr(w, http.StatusBadGateway, "invalid watchdog response")
+		writeErr(w, http.StatusBadGateway, "invalid relay response")
 		return
 	}
-	writeJSON(w, resp.StatusCode, out)
+	if resp.StatusCode != http.StatusOK || !out.OK {
+		msg := out.Error
+		if msg == "" {
+			msg = "relay rejected rotation"
+		}
+		writeErr(w, resp.StatusCode, msg)
+		return
+	}
+
+	result := map[string]any{
+		"ok":          true,
+		"rotated":     out.Rotated,
+		"reason":      reason,
+		"protocol":    out.Protocol,
+		"new_ip":      out.ExitIP,
+		"new_profile": out.Profile,
+		"ts":          time.Now().UTC().Format(time.RFC3339),
+	}
+	if old != nil {
+		result["old_ip"] = old["exit_ip"]
+		result["old_profile"] = old["profile"]
+	}
+	writeJSON(w, http.StatusOK, result)
 }

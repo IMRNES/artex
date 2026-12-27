@@ -164,6 +164,15 @@ A scope change replaces the sandbox: the allow-list cannot be updated in place,
 so reusing it would run the task under the old policy. The runner deletes the old
 sandbox and creates a new one before the exec.
 
+**Egress proxy.** `ARTEX_DAYTONA_EGRESS_PROXY` hands every sandbox `HTTP_PROXY` /
+`HTTPS_PROXY` / `ALL_PROXY`. An `http://` proxy given by container name is
+resolved to its address on every exec (the name survives a restart, the address
+does not). An `https://` proxy is different: its certificate is issued for the
+hostname, so the name is kept and added to the task's `domainAllowList`
+(`daytonaScopeDomainsWithProxy`), letting the sandbox resolve and reach it. With
+the fastvpnrelay relay this is `https://relay.asepharyana.my.id:18443`; the
+allow-list then also contains `relay.asepharyana.my.id` for every scoped task.
+
 **Recovery.** On startup the runner adopts every sandbox whose labels name this
 runner and whose task id is valid, so a restart does not leak sandboxes. A
 sandbox that reports no toolbox URL cannot be exec'd into and is deleted instead

@@ -389,15 +389,6 @@ func run() int {
 	}
 
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithFrameAncestors(frameAncestors), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserAutoStart(*sharedBrowser), server.WithSharedBrowserHeaded(*sharedBrowserHeaded), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSharedBrowserTabIdleTimeout(*sharedBrowserTabIdle), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
-	// Cross-task memory (docs/hindsight-memory-plan.md). Off unless
-	// ARTEX_HINDSIGHT_URL is set and a stage flag turns it on; a bank that is
-	// down, unreachable or misconfigured never fails the start — memory is a
-	// side channel and the exploration graph remains the source of truth.
-	{
-		memCtx, memCancel := context.WithTimeout(ctx, 20*time.Second)
-		srv.InstallMemoryBank(memCtx)
-		memCancel()
-	}
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
@@ -451,10 +442,6 @@ func run() int {
 	// Close the shared browser before the process exits, so the Chromium child
 	// is not left writing into the profile directory after the server is gone.
 	srv.StopSharedBrowser()
-	// Push the last queued memory documents. The writer is fire-and-forget during
-	// a run, so a task that ends in the same second as a finding would otherwise
-	// lose that document. Failures are logged, never fatal.
-	srv.FlushMemory()
 	// Flush spans after the drain, so calls made by tasks that finished during
 	// it are exported too.
 	telemetryCtx, telemetryCancel := context.WithTimeout(context.Background(), 5*time.Second)
