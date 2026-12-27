@@ -355,6 +355,11 @@ func (b *DaytonaBackend) EgressProxyConfigured() bool {
 // name is resolved here and the address is passed instead. Resolution failure is
 // not fatal: the name is returned unchanged and the exec's own error names it,
 // which is more useful than refusing to run.
+//
+// An https proxy is the exception: its TLS certificate is issued for the name,
+// so the name is kept and allow-listed for the sandbox instead (see
+// daytonaScopeDomainsWithProxy) — e.g. the fastvpnrelay relay
+// https://relay.asepharyana.my.id:18443.
 func (b *DaytonaBackend) egressProxyAddr(ctx context.Context) string {
 	raw := b.cfg.EgressProxy
 	if raw == "" {
