@@ -2527,11 +2527,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       vpn_watchdog: {
         available: true,
         healthy: true,
+        protocol: "openvpn",
         profile: "NCVPN-SG-Singapore-TCP.ovpn",
+        profiles_available: 87,
         exit_ip: "108.171.108.70",
         last_rotate_at: 0,
         proxy_failures: 0,
-        target_failures: {},
+        auto_rotate: false,
+        cooldown_secs: 5,
         rotations: [],
       },
       supervisor: {

@@ -62,7 +62,6 @@ func envelopeOverview() map[string]any {
 		"finding_list":  []map[string]any{{"id": 7, "summary": envFindingSum}},
 		"cold_digests":  []map[string]any{{"id": 8, "body": envDigest, "member_count": 3}},
 		"related_tasks": []map[string]any{{"source_task_id": 9, "recent_facts": []map[string]any{{"id": 10, "summary": envRelated}}}},
-		"prior_work":    []map[string]any{{"text": envPrior, "type": "world", "source_task_id": "9", "kind": "fact"}},
 		"coverage":      map[string]any{"pct": 40},
 
 		"capabilities_held":     []map[string]any{{"id": 11, "verb": "read_file", "object": "config"}},

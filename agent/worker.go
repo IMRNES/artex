@@ -123,9 +123,6 @@ type Worker struct {
 	// it with a per-run data envelope (field=lessons) and appends it after the
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
-	// memoryScope resolves the tag scope (companies, host) this task's memory
-	// documents carry. nil = no scope, so nothing is written to the bank.
-	memoryScope func() ([]int64, string)
 	// mentorFn, when set (task MentorEnabled=true), wraps execution/discovery tool
 	// results with a mentor analysis; nil = off.
 	mentorFn func(ctx context.Context, toolName, output string) (string, error)
@@ -191,10 +188,6 @@ func (w *Worker) SetConstraintInject(fn func() bool) { w.injectConstraints = fn 
 // frames it as data. The server renders it from outcome records; it is never
 // editable through the prompt UI.
 func (w *Worker) SetLessonsBlock(block string) { w.lessonsBlock = block }
-
-// SetMemoryScope wires the tag scope (companies, host) the worker's memory
-// documents carry. Read per run; nil = no scope, so nothing is written.
-func (w *Worker) SetMemoryScope(fn func() ([]int64, string)) { w.memoryScope = fn }
 
 // wantConstraints reports whether constraint injection is enabled (default yes).
 func (w *Worker) wantConstraints() bool { return w.injectConstraints == nil || w.injectConstraints() }
@@ -817,10 +810,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	tsx.SetWorkBase(w.workDir)  // ingest_bbot reads its file under the same base as the file tools below
 	tsx.SetOwnerNode(intent.ID) // assets this worker discovers anchor to its intent → visible to the task
-	if companies, host := memoryScopeFor(w.memoryScope); len(companies) > 0 || host != "" {
-		tsx.SetMemoryScope(companies, host)
-	}
-	tsx.SetEnrich(enr) // async DNS/HTTP auto-completion for assets this worker writes
+	tsx.SetEnrich(enr)          // async DNS/HTTP auto-completion for assets this worker writes
 	tsx.SetNotifyFinding(notifyFinding)
 	if swn := seedWriteNotifyFrom(ctx); swn != nil {
 		tsx.SetNotify(swn)

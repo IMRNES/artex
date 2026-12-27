@@ -1608,3 +1608,12 @@ func (s *scanIngest) addFfuf(raw json.RawMessage) {
 	s.fact(summary,
 		map[string]any{"input": r.Input, "redirectlocation": stripUserinfo(r.Redirect)})
 }
+
+// orUnknown trims s and falls back to "unknown" for an empty value.
+func orUnknown(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "unknown"
+	}
+	return s
+}

@@ -125,36 +125,26 @@ Plan a short maintenance window for either rotation.
   the web static build; `--go-only` / `--web-only` narrow the run.
 - `./scripts/backup.sh --help` — backup options.
 
-### Cross-task memory (Hindsight)
+### VPN exit relay (fastvpnrelay)
 
-Memory is off unless `ARTEX_HINDSIGHT_URL` is set and a stage flag turns it on
-(`ARTEX_HINDSIGHT_WRITE`, `ARTEX_HINDSIGHT_RECALL`); `ARTEX_HINDSIGHT_OFF` stops
-both. It is a side channel: the exploration graph stays the source of truth, and
-a bank that is down or misconfigured changes nothing except that recall returns
-nothing.
-
-The bank must be configured with `retain_extraction_mode: chunks`, observations
-off, auto-consolidation off and reranking on. ARTEX refuses to write to a bank
-that is not. Prove a bank before pointing ARTEX at it — never on the production
-bank:
+The VPN card in System → Settings reads the relay's `GET /api/vpn` and rotates
+through `POST /api/rotate`. Point ARTEX at it with:
 
 ```bash
-ARTEX_HINDSIGHT_URL=http://127.0.0.1:8890 go run ./cmd/artex-memory-check -bank artex-probe -probe -delete
+ARTEX_VPN_RELAY_URL=https://relay.asepharyana.my.id
+ARTEX_VPN_RELAY_TOKEN=          # only when the relay sets public_no_auth=false
 ```
 
-The check proves the bank is zero-LLM (its model audit log holds only embedding
-and rerank calls), that imported facts become recallable units, that the stored
-text is unchanged, that a nonsense query abstains, and that a foreign tag matches
-nothing. A `gate PASSED` line is the only acceptable result.
+Empty or `off` disables the card. The relay's own `/api/vpn` response is reduced
+to the fields the panel needs: `local_ip` and `host_ip` are never forwarded.
 
-Rollback: set `ARTEX_HINDSIGHT_OFF=on` (or unset the URL) and restart. Nothing in
-ARTEX reads state back from the bank, so no data migration is involved; the bank
-itself can be removed with `DELETE /v1/default/banks/<id>`.
-
-When Postgres is not configured, database-dependent tests skip themselves; that is
-expected. Set `ARTEX_PG_DSN` to run them. CI runs no test suites: `ci.yml` is the
-deploy gate and only compiles and lints. Run the suites locally with
-`scripts/verify.sh`.
+Daytona sandboxes reach the same relay as their egress proxy via
+`ARTEX_DAYTONA_EGRESS_PROXY=https://relay.asepharyana.my.id:18443`. Because an
+https proxy is addressed by name (its certificate is issued for that name), the
+runner keeps the hostname and adds it to the task's Daytona `domainAllowList`
+instead of substituting an IP; the old `artex-vpn-proxy` container, the
+`artex-egress-hosts` `/etc/hosts` loop and `artex-vpn-watchdog` are no longer
+used.
 
 ## Rotating `jwt.key` and `secret.key`
 

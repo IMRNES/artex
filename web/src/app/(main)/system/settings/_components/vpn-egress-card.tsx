@@ -10,30 +10,13 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import type { ProxyPoolEntry, VpnWatchdogStatus } from "@/lib/types";
 
-const VPN_REGIONS = [
-  { value: "__auto__", label: "Auto (Next Region)" },
-  { value: "SG-Singapore", label: "Singapore (SG)" },
-  { value: "MY-Kuala Lumpur", label: "Kuala Lumpur (MY)" },
-  { value: "ID-Jakarta", label: "Jakarta (ID)" },
-  { value: "HK-Hong Kong", label: "Hong Kong (HK)" },
-  { value: "JP-Tokyo", label: "Tokyo (JP)" },
-  { value: "JP-Osaka", label: "Osaka (JP)" },
-  { value: "AU-Sydney", label: "Sydney (AU)" },
-  { value: "NL-Amsterdam", label: "Amsterdam (NL)" },
-  { value: "DE-Frankfurt", label: "Frankfurt (DE)" },
-  { value: "UK-London", label: "London (UK)" },
-  { value: "US-San Jose", label: "San Jose (US)" },
-];
-
 export function VpnEgressCard() {
   const [vpn, setVpn] = React.useState<VpnWatchdogStatus | null>(null);
   const [pool, setPool] = React.useState<ProxyPoolEntry[]>([]);
-  const [region, setRegion] = React.useState("__auto__");
   const [rotating, setRotating] = React.useState(false);
   const [label, setLabel] = React.useState("");
   const [address, setAddress] = React.useState("");
@@ -52,8 +35,7 @@ export function VpnEgressCard() {
   const rotateNow = async () => {
     setRotating(true);
     try {
-      const pattern = region === "__auto__" ? "" : region;
-      const res = await api.rotateVpnProxy({ pattern, reason: "ui_manual_rotate" });
+      const res = await api.rotateVpnProxy({ reason: "ui_manual_rotate" });
       if (!res.ok) {
         toast.error(`VPN rotation failed: ${res.error || "unknown error"}`);
       } else {
@@ -125,12 +107,12 @@ export function VpnEgressCard() {
               {vpn.healthy ? "Connected" : "Degraded"}
             </Badge>
           ) : (
-            <Badge variant="secondary">Watchdog Offline</Badge>
+            <Badge variant="secondary">Relay Offline</Badge>
           )}
         </div>
         <CardDescription>
-          In-place OpenVPN egress rotation for Daytona sandboxes, recording proxy, and Camoufox. Automatically rotates
-          on tunnel failure or target IP ban/429 without changing proxy endpoints.
+          Exit IP rotation through the fastvpnrelay relay for Daytona sandboxes, recording proxy, and Camoufox. The
+          relay owns the VPN tunnel and rotates to its next profile without changing proxy endpoints.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -145,20 +127,16 @@ export function VpnEgressCard() {
                 <span className="text-muted-foreground">Profile: </span>
                 <span className="font-mono">{vpn.profile || "—"}</span>
               </div>
+              <div>
+                <span className="text-muted-foreground">Protocol: </span>
+                <span className="font-mono">{vpn.protocol || "—"}</span>
+              </div>
+              <div>
+                <span className="text-muted-foreground">Profiles available: </span>
+                <span className="font-mono">{vpn.profiles_available ?? "—"}</span>
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Select value={region} onValueChange={setRegion} disabled={rotating}>
-                <SelectTrigger className="h-8 w-48 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {VPN_REGIONS.map((r) => (
-                    <SelectItem key={r.value} value={r.value}>
-                      {r.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
               <Button size="sm" onClick={() => void rotateNow()} disabled={rotating} className="h-8">
                 <RefreshCwIcon className={`mr-1.5 size-3.5 ${rotating ? "animate-spin" : ""}`} />
                 {rotating ? "Rotating…" : "Rotate IP now"}
@@ -186,8 +164,8 @@ export function VpnEgressCard() {
           </div>
         ) : (
           <p className="rounded-md border border-dashed p-3 text-muted-foreground text-xs">
-            VPN watchdog is not reachable on this host. Configure <code className="font-mono">artex-vpn-watchdog</code>{" "}
-            or use the proxy pool below.
+            VPN relay is not reachable. Set <code className="font-mono">ARTEX_VPN_RELAY_URL</code> to the fastvpnrelay
+            endpoint or use the proxy pool below.
           </p>
         )}
 

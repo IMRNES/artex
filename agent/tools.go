@@ -239,10 +239,6 @@ type ToolSet struct {
 	// Wired for the main agent + cross-task orchestration; nil elsewhere → falls back
 	// to the bare notify.
 	notifyHint func(origin string, texts []string)
-	// memoryScope is the tag scope this run's memory documents carry (task,
-	// company, host). Set once per run by the engine; the zero value disables
-	// writing (no task id → no document). See agent/memory.go.
-	memoryScope memoryScope
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -881,17 +877,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	openHyp, closedHyp := t.hypothesisOverview()
 	putLedger(out, "open_hypotheses", openHyp)
 	putLedger(out, "closed_hypotheses", closedHyp)
-	// Cross-task memory. With the bank's reader stage on, the recall REPLACES the
-	// built-in inheritance below: it reaches every task that ever wrote about this
-	// host or company rather than the direct sources only, ranks by meaning rather
-	// than by source, and returns a few sentences instead of a 48k-rune dump the
-	// planner has to read to find them. With no bank (the default) the old path is
-	// unchanged, so switching a side channel off never costs a task its memory.
-	if prior, used := t.priorWorkFromBank(ctx); used {
-		out["prior_work"] = prior
-	} else {
-		out["related_tasks"] = t.relatedTaskOverviews()
-	}
+	out["related_tasks"] = t.relatedTaskOverviews()
 	// coverage: a rough reference for asset test coverage — among the assets inside
 	// the scope (task_scope), the share touched by facts + by_type (total/tested per
 	// type). To see the concrete untested assets, the agent calls list_untested_assets
@@ -2326,9 +2312,6 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			t.notify()
 		}
 		t.writes.Findings++
-		// Cross-task memory: one document per finding, written off the tool path
-		// (agent/memory.go). A failure there never changes this result.
-		t.memoryRecordFinding(input, recorded.FindingID, recorded.NodeID)
 		// Keep the first line's node-ID contract for existing reporter triggers.
 		for i := range recorded.Traffic.Bindings {
 			recorded.Traffic.Bindings[i].Snapshot.ReqHead = ""
@@ -2697,10 +2680,6 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	if intent > 0 {
 		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
 	}
-	// Cross-task memory: the conclusion (positive or negative) is what a later
-	// task on this host needs, and it is the one node kind the graph writes most.
-	// Fire and forget, like every other memory hook.
-	t.memoryRecordFact(id, it.Summary, it.Detail, confidence, source, it.Outcome, intent)
 	t.writes.Facts++
 	return id, negAudit, nil
 }
@@ -3083,9 +3062,6 @@ func (t *ToolSet) addHint() actool.CoreTool {
 				}
 				ids[i] = id
 				addedTexts = append(addedTexts, strings.TrimSpace(it.Text))
-				// Cross-task memory: a hint (especially a blocked branch) is exactly
-				// what a later task must not have to rediscover.
-				t.memoryRecordHint(id, it.Text)
 			}
 			if len(addedTexts) > 0 {
 				// Wake the planner (once for the whole batch). Prefer notifyHint: one
@@ -3623,13 +3599,6 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.listUntestedAssets(),
 		// shared threat model & scratch notes
 		t.saveThreatModel(), t.getThreatModel(), t.createNote(), t.listNotes(),
-	}
-	// recall_memory: cross-task memory (findings, actions, hints, lessons from
-	// earlier tasks on this target), ranked by meaning. Read-only. Offered only
-	// when the reader stage is actually on: a tool that always answers "not
-	// configured" costs a turn and teaches the model the wrong lesson.
-	if MemoryRecallAvailable() {
-		tools = append(tools, t.recallMemory())
 	}
 	return tools
 }

@@ -135,14 +135,10 @@ services:
       ARTEX_TASK_BUDGET_USD: ${ARTEX_TASK_BUDGET_USD:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
-      # Cross-task memory (docs/hindsight-memory-plan.md). Unset URL = off. Both stages are
-      # off unless their flag is on; ARTEX_HINDSIGHT_OFF stops both without other changes.
-      ARTEX_HINDSIGHT_URL: ${ARTEX_HINDSIGHT_URL:-}
-      ARTEX_HINDSIGHT_BANK: ${ARTEX_HINDSIGHT_BANK:-}
-      ARTEX_HINDSIGHT_TOKEN: ${ARTEX_HINDSIGHT_TOKEN:-}
-      ARTEX_HINDSIGHT_WRITE: ${ARTEX_HINDSIGHT_WRITE:-}
-      ARTEX_HINDSIGHT_RECALL: ${ARTEX_HINDSIGHT_RECALL:-}
-      ARTEX_HINDSIGHT_OFF: ${ARTEX_HINDSIGHT_OFF:-}
+      # VPN exit relay (fastvpnrelay): the panel reads /api/vpn and asks /api/rotate
+      # for an exit rotation. Empty = the VPN card stays off.
+      ARTEX_VPN_RELAY_URL: ${ARTEX_VPN_RELAY_URL:-}
+      ARTEX_VPN_RELAY_TOKEN: ${ARTEX_VPN_RELAY_TOKEN:-}
       ARTEX_INTENT_BUDGET_COST: ${ARTEX_INTENT_BUDGET_COST:-}
       ARTEX_INTENT_BUDGET_USD: ${ARTEX_INTENT_BUDGET_USD:-}
       # Opt-in OpenTelemetry traces over OTLP/HTTP; empty = off. See docs/OPS.md.
