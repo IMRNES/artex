@@ -32,8 +32,8 @@ func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err := d.DreamerSettings(t.Context(), task.ID)
-	if err != nil || state.Enabled {
-		t.Fatal("background upgrade must default off", state, err)
+	if err != nil || !state.Enabled {
+		t.Fatal("background upgrade must default on", state, err)
 	}
 	if err := d.SetDreamerEnabled(t.Context(), task.ID, true); err != nil {
 		t.Fatal(err)
@@ -178,8 +178,11 @@ func TestDreamerLeaseBudgetAndPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err := d.DreamerSettings(ctx, task.ID)
-	if err != nil || state.Enabled {
-		t.Fatal("default must be off", state, err)
+	if err != nil || !state.Enabled {
+		t.Fatal("default must be on", state, err)
+	}
+	if err := d.SetDreamerEnabled(ctx, task.ID, false); err != nil {
+		t.Fatal(err)
 	}
 	if c, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || c != nil {
 		t.Fatal("disabled task claimed", c, err)

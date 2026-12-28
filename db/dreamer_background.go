@@ -56,7 +56,7 @@ OR EXISTS(SELECT 1 FROM task_llm_profiles c WHERE c.task_id=t.id AND c.profile_i
 	return &p, revision, err
 }
 
-const dreamerSettingsSQL = `SELECT COALESCE(s.enabled,false),COALESCE(s.revision,0),COALESCE(s.cursor_id,0),
+const dreamerSettingsSQL = `SELECT COALESCE(s.enabled,true),COALESCE(s.revision,0),COALESCE(s.cursor_id,0),
 CASE WHEN s.budget_day=CURRENT_DATE THEN s.passes_today ELSE 0 END,
 COALESCE(s.input_tokens,0),COALESCE(s.output_tokens,0),COALESCE(s.last_error,''),s.last_run_at
 FROM tasks t LEFT JOIN task_dreamer_state s ON s.task_id=t.id
