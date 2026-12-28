@@ -257,8 +257,11 @@ func leftFiles(base, runDir string) (files []string, more bool) {
 			return // no run directory, or one that is not safe to read
 		}
 		defer root.Close()
+		// In sandbox mode the root is the task's /workspace; only this run's
+		// directory belongs in the checkpoint.
+		walkBase := root.baseRel()
 		entries := 0
-		_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		_ = fs.WalkDir(root.FS(), walkBase, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return nil // unreadable: skip it, list the rest
 			}
@@ -266,8 +269,9 @@ func leftFiles(base, runDir string) (files []string, more bool) {
 				more = true
 				return fs.SkipAll
 			}
+			name := relUnder(walkBase, p)
 			if d.IsDir() {
-				if p != "." && (p == "cmd-output" || strings.HasPrefix(d.Name(), ".")) {
+				if name != "." && (name == "cmd-output" || strings.HasPrefix(d.Name(), ".")) {
 					return fs.SkipDir
 				}
 				return nil
@@ -276,7 +280,7 @@ func leftFiles(base, runDir string) (files []string, more bool) {
 				return nil
 			}
 			if info, err := d.Info(); err == nil && info.Size() > 0 {
-				found = append(found, left{p, info.Size(), info.ModTime()})
+				found = append(found, left{name, info.Size(), info.ModTime()})
 			}
 			return nil
 		})

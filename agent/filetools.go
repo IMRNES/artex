@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
@@ -110,6 +111,10 @@ func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *act
 			return
 		}
 		defer w.Close()
+		if w.auditSourceWriteRefused(t.Name(), in) {
+			res = actool.Errorf(fmt.Sprintf("Error: %s cannot modify the read-only audit source directory", t.Name()))
+			return
+		}
 		if ctx != nil {
 			w.ctx = ctx
 		}
@@ -229,13 +234,20 @@ func matchAuditSourcePath(absDir, srcDir, p string) (rel string, ok bool) {
 	return r, true
 }
 
-// workRoot is the run's working directory opened as an os.Root. dir is the path the
-// model knows it by: absolute paths inside it are accepted and outputs use it.
+// workRoot is an os.Root confining file access to a run's working directory, or
+// in sandbox mode to the whole task workspace that /workspace is mounted from.
+// dir is the panel host path of the working directory; relative paths and outputs
+// are anchored there.
 type workRoot struct {
 	*os.Root
 	dir        string
-	sandboxDir string
-	ctx        context.Context
+	sandboxDir string // container path of dir, e.g. /workspace/i34848
+	rootDir    string // host path of the os.Root (dir, or the task dir in sandbox mode)
+	runRel     string // dir relative to rootDir ("." when they are the same)
+	// taskSandbox marks rootDir as the task's /workspace mount: any absolute
+	// /workspace/... path is then reachable through the root, not just the run's.
+	taskSandbox bool
+	ctx         context.Context
 	// captured is set by capture: the result text still has to go through
 	// actool.Capture once the call has left the file tool identity.
 	captured bool
@@ -303,11 +315,29 @@ func openWorkRoot(base, dir string) (*workRoot, error) {
 	if got, err := filepath.EvalSymlinks(want); err != nil || got != want {
 		return nil, errors.New("the working directory path contains a symlink")
 	}
+	// In sandbox mode a worker's /workspace is the whole task directory
+	// (<base>/tasks/<id>), shared by the task's run directories. Open the root
+	// there so absolute /workspace/... paths — including sibling run dirs and
+	// /workspace itself — resolve through os.Root as they do in Bash, while
+	// relative paths stay anchored at this run's own directory.
+	rootRel := rel
+	rootDir := want
+	runRel := "."
+	taskSandbox := false
+	if SandboxRequired() {
+		parts := strings.Split(rel, string(filepath.Separator))
+		if len(parts) >= 3 && parts[0] == "tasks" && parts[1] != "" && parts[1] != "." && parts[1] != ".." {
+			rootRel = filepath.Join(parts[0], parts[1])
+			rootDir = filepath.Join(realBase, rootRel)
+			runRel = filepath.Join(parts[2:]...)
+			taskSandbox = true
+		}
+	}
 	r, err := os.OpenRoot(realBase)
 	if err != nil {
 		return nil, fmt.Errorf("data directory: %w", err)
 	}
-	for c := range strings.SplitSeq(rel, string(filepath.Separator)) {
+	for c := range strings.SplitSeq(rootRel, string(filepath.Separator)) {
 		next, err := r.OpenRoot(c)
 		r.Close()
 		if err != nil {
@@ -315,35 +345,82 @@ func openWorkRoot(base, dir string) (*workRoot, error) {
 		}
 		r = next
 	}
-	return &workRoot{Root: r, dir: absDir, sandboxDir: sandboxDirForHostDir(absDir), ctx: context.Background()}, nil
+	return &workRoot{
+		Root: r, dir: absDir, rootDir: rootDir, runRel: runRel,
+		taskSandbox: taskSandbox, sandboxDir: sandboxDirForHostDir(absDir),
+		ctx: context.Background(),
+	}, nil
+}
+
+func (w *workRoot) baseRel() string {
+	if w.runRel == "" {
+		return "."
+	}
+	return w.runRel
+}
+
+func (w *workRoot) rootPath() string {
+	if w.rootDir != "" {
+		return w.rootDir
+	}
+	return w.dir
+}
+
+// displayPath renders a path inside the root in the path space the model uses.
+func (w *workRoot) displayPath(rel string) string {
+	if w.taskSandbox {
+		return path.Join("/workspace", filepath.ToSlash(rel))
+	}
+	return filepath.Join(w.rootPath(), filepath.FromSlash(rel))
 }
 
 // rel maps a model-supplied path to a path relative to the root. Empty means the
-// working directory itself. An absolute path must lie inside the working directory;
-// ".." leading out of it is refused here, and os.Root refuses any symlink that does.
+// working directory itself. Absolute paths must lie inside the root (the run dir,
+// or the task's /workspace in sandbox mode); ".." leading out of it is refused
+// here, and os.Root refuses any symlink that does.
 func (w *workRoot) rel(p string) (string, error) {
 	if strings.ContainsRune(p, 0) {
 		return "", errOutsideWorkDir
 	}
+	base := w.baseRel()
 	if p == "" {
-		return ".", nil
+		return base, nil
 	}
 	if filepath.IsAbs(p) {
-		if w.sandboxDir != "" {
+		if w.taskSandbox {
 			cp := path.Clean(filepath.ToSlash(p))
-			if cp == w.sandboxDir {
+			if cp == "/workspace" {
 				return ".", nil
 			}
-			if sub, ok := strings.CutPrefix(cp, w.sandboxDir+"/"); ok {
+			if sub, ok := strings.CutPrefix(cp, "/workspace/"); ok {
 				sub = filepath.Clean(filepath.FromSlash(sub))
 				if filepath.IsLocal(sub) {
 					return sub, nil
 				}
 				return "", errOutsideWorkDir
 			}
+			// Panel host paths inside the task workspace map the same way.
+			r, err := filepath.Rel(w.rootDir, filepath.Clean(p))
+			if err != nil || !filepath.IsLocal(r) {
+				return "", errOutsideWorkDir
+			}
+			return r, nil
+		}
+		if w.sandboxDir != "" {
+			cp := path.Clean(filepath.ToSlash(p))
+			if cp == w.sandboxDir {
+				return base, nil
+			}
+			if sub, ok := strings.CutPrefix(cp, w.sandboxDir+"/"); ok {
+				sub = filepath.Clean(filepath.FromSlash(sub))
+				if filepath.IsLocal(sub) {
+					return filepath.Join(base, sub), nil
+				}
+				return "", errOutsideWorkDir
+			}
 		}
 		r, err := filepath.Rel(w.dir, filepath.Clean(p))
-		if err != nil {
+		if err != nil || !filepath.IsLocal(r) {
 			return "", errOutsideWorkDir
 		}
 		p = r
@@ -352,12 +429,49 @@ func (w *workRoot) rel(p string) (string, error) {
 	if !filepath.IsLocal(p) {
 		return "", errOutsideWorkDir
 	}
+	if base != "." {
+		return filepath.Join(base, p), nil
+	}
 	return p, nil
 }
 
 // refuse answers a path outside the working directory.
 func (w *workRoot) refuse(p string) actool.Result {
-	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. File tools only reach paths inside it (a symlink that leads out of it is refused too). To read a file elsewhere that your shell may access, use Bash.", p, w.dir))
+	scope := w.dir
+	if w.taskSandbox {
+		scope = "/workspace (your run directory is " + w.sandboxDir + ")"
+	}
+	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. File tools only reach paths inside it (a symlink that leads out of it is refused too). To read a file elsewhere that your shell may access, use Bash.", p, scope))
+}
+
+// auditSourceWriteRefused keeps tasks/<id>/source read-only for audit tasks.
+// auditSourceTarget redirects only read-only tools to that directory; with the
+// sandbox root opened at the task directory, /workspace/source would otherwise
+// be writable through Write/Edit/MultiEdit as well.
+func (w *workRoot) auditSourceWriteRefused(toolName string, in json.RawMessage) bool {
+	if !w.taskSandbox || (toolName != "Write" && toolName != "Edit" && toolName != "MultiEdit") {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(in, &fields); err != nil {
+		return false
+	}
+	var p string
+	if err := json.Unmarshal(fields["file_path"], &p); err != nil {
+		return false
+	}
+	rel, err := w.rel(p)
+	if err != nil || (rel != "source" && !strings.HasPrefix(rel, "source/")) {
+		return false
+	}
+	slash := filepath.ToSlash(filepath.Clean(w.rootDir))
+	idx := strings.LastIndex(slash, "/tasks/")
+	if idx < 0 {
+		return false
+	}
+	taskID, _, _ := strings.Cut(slash[idx+len("/tasks/"):], "/")
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	return err == nil && taskIsAudit(id)
 }
 
 // readFile reads a regular file inside the root. A file with more than one hard
@@ -785,7 +899,7 @@ func runConfinedGlob(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 			if info, e := w.Lstat(filepath.FromSlash(p)); e == nil {
 				mod = info.ModTime().UnixNano()
 			}
-			matches = append(matches, match{filepath.Join(w.dir, filepath.FromSlash(p)), mod})
+			matches = append(matches, match{w.displayPath(p), mod})
 		}
 		return nil
 	})

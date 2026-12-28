@@ -37,7 +37,7 @@ func TestWorkerArtifactSpecUsesContainerWorkdirInSandbox(t *testing.T) {
 	if !strings.Contains(got, "/workspace/i10") {
 		t.Fatalf("workerArtifactSpec = %q, want the container work dir", got)
 	}
-	if !strings.Contains(got, "container path for shell commands only") {
+	if !strings.Contains(got, "/workspace is the shared task root for both shell commands and file tools") {
 		t.Fatalf("workerArtifactSpec missing container-path caveat: %q", got)
 	}
 	if strings.Contains(got, "/app/data/tasks") {

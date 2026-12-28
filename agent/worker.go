@@ -437,7 +437,7 @@ func artifactSpec(dir string) string {
 	dir = promptWorkDir(dir)
 	containerNote := ""
 	if SandboxRequired() {
-		containerNote = "; the absolute path above is the container path for shell commands only"
+		containerNote = "; the absolute path above is the container work directory, and /workspace is the shared task root for both shell commands and file tools"
 	}
 	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this task's work directory " + dir + "** (it is your current working directory — use relative paths for shell commands and file tools" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**."
 }
@@ -449,7 +449,7 @@ func workerArtifactSpec(runDir string) string {
 	dir := promptWorkDir(runDir)
 	containerNote := ""
 	if SandboxRequired() {
-		containerNote = "; the absolute path above is the container path for shell commands only"
+		containerNote = "; the absolute path above is the container work directory, and /workspace is the shared task root for both shell commands and file tools"
 	}
 	return "\n\n**Intermediate artifact output rules**: all intermediate artifacts — scripts, payloads, captured response bodies, temporary data — **must be written to this intent's dedicated work directory " + dir + "** (already created automatically and set as your current working directory; just write with relative paths — no manual mkdir needed" + containerNote + ") — **do NOT write to /tmp, do NOT use other absolute paths, and do NOT invent paths under /app**."
 }

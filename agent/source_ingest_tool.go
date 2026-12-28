@@ -452,7 +452,7 @@ func extractSourceDirInBase(base, workingDir, rel string, opts sourceintel.Extra
 				err = fmt.Errorf("open working directory: %w", oerr)
 				return
 			}
-			w = &workRoot{Root: r, dir: absRoot}
+			w = &workRoot{Root: r, dir: absRoot, rootDir: absRoot}
 		}
 		defer w.Close()
 
