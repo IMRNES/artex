@@ -252,6 +252,17 @@ func parseCamoufoxSessions(text string) []sbPage {
 	return out
 }
 
+func camoufoxSessionCreateArgs(sid string, headed bool) map[string]any {
+	args := map[string]any{
+		"session_id":      sid,
+		"reuse_if_exists": true,
+	}
+	if headed {
+		args["headful"] = true
+	}
+	return args
+}
+
 // EnsureCamoufox connects the shared browser to the Camoufox/gomoufox HTTP/SSE
 // MCP sidecar, discovers or creates the default shared session, and starts
 // the live-view screenshot loop.
@@ -286,10 +297,7 @@ func (b *sharedBrowser) EnsureCamoufox(ctx context.Context, m *db.MCPServer) err
 		}
 	}
 	if len(pages) == 0 && cb.hasTool("session_create") {
-		_, _ = cb.callTool(ctx, "session_create", map[string]any{
-			"session_id":      "shared-browser",
-			"reuse_if_exists": true,
-		})
+		_, _ = cb.callTool(ctx, "session_create", camoufoxSessionCreateArgs("shared-browser", b.cfg.Headed))
 		pages = []sbPage{{
 			ID:      "shared-browser",
 			URL:     "about:blank",
@@ -509,7 +517,7 @@ func (b *sharedBrowser) camoufoxNavigate(ctx context.Context, action, target str
 	case "new_tab":
 		sid := fmt.Sprintf("shared-tab-%d", time.Now().Unix()%100000)
 		if cb.hasTool("session_create") {
-			if _, err := cb.callTool(ctx, "session_create", map[string]any{"session_id": sid, "reuse_if_exists": true}); err != nil {
+			if _, err := cb.callTool(ctx, "session_create", camoufoxSessionCreateArgs(sid, b.cfg.Headed)); err != nil {
 				return err
 			}
 		}
@@ -734,10 +742,7 @@ func (b *sharedBrowser) EnsureCamoufoxSessionForHolder(ctx context.Context, sess
 		return errors.New("camoufox browser is not connected")
 	}
 	if cb.hasTool("session_create") {
-		_, err := cb.callTool(ctx, "session_create", map[string]any{
-			"session_id":      sid,
-			"reuse_if_exists": true,
-		})
+		_, err := cb.callTool(ctx, "session_create", camoufoxSessionCreateArgs(sid, b.cfg.Headed))
 		if err != nil {
 			return err
 		}

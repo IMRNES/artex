@@ -61,8 +61,12 @@ GOMOUFOX_SESSIONS="${GOMOUFOX_SESSION_DIR:-/opt/gomoufox/sessions}"
 gomoufox_pid=0
 if [ -n "${CAMOUFOX_AGENT_TOKEN:-}" ] && command -v gomoufox >/dev/null 2>&1; then
 	install -d -m 0700 "$GOMOUFOX_SESSIONS" 2>/dev/null || true
+	GOMOUFOX_MODE=""
+	if [ "${ARTEX_BROWSER_HEADED:-}" = "true" ] && [ -n "${DISPLAY:-}" ]; then
+		GOMOUFOX_MODE="--headful"
+	fi
 	HOME=/opt/gomoufox XDG_CACHE_HOME=/opt/gomoufox/.cache \
-		gomoufox mcp \
+		gomoufox $GOMOUFOX_MODE mcp \
 		--transport http \
 		--port "$GOMOUFOX_PORT" \
 		--auth-token "$CAMOUFOX_AGENT_TOKEN" \
