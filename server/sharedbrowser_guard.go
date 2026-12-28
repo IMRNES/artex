@@ -265,7 +265,8 @@ func bareBrowserToolName(name string) string {
 
 func blockedSharedBrowserTool(name string) bool {
 	switch bareBrowserToolName(name) {
-	case "browser_run_code_unsafe", "browser_file_upload", "browser_drop",
+	case "browser_run_code_unsafe", "browser_file_upload", "browser_upload_file",
+		"browser_download", "browser_drop",
 		"browser_pdf_save", "browser_start_tracing", "browser_stop_tracing":
 		return true
 	}

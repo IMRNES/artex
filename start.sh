@@ -70,6 +70,10 @@ if [ -n "${CAMOUFOX_AGENT_TOKEN:-}" ] && command -v gomoufox >/dev/null 2>&1; th
 		--toolset full \
 		--allow-localhost \
 		--enable-eval \
+		--allow-browser-fetch \
+		--allow-cookie-values \
+		--allow-cookie-mutation \
+		--allow-snapshot-values \
 		--allow-session-proxy &
 	gomoufox_pid=$!
 	# Wait for the port to answer before artex starts: the console connects to
