@@ -1401,13 +1401,17 @@ func (b *sharedBrowser) AgentGate(ctx context.Context, holder, label, tool strin
 	return b.AgentGateSession(ctx, holder, label, tool, "")
 }
 
+func (b *sharedBrowser) camoufoxOnlyLocked() bool {
+	return b.conn == nil && b.camoufox != nil && b.camoufox.Active()
+}
+
 // AgentGateSession decides whether an agent run (holder) may call a browser
 // tool on sessionID now. For Chromium (CDP), all runs share one global lease;
 // for Camoufox, each session_id has its own independent lease and operator
 // take-over only blocks the viewed tab.
 func (b *sharedBrowser) AgentGateSession(ctx context.Context, holder, label, tool, sessionID string) string {
 	b.mu.Lock()
-	camoufoxOnly := b.conn == nil && b.camoufox != nil && b.camoufox.Active()
+	camoufoxOnly := b.camoufoxOnlyLocked()
 	running := b.conn != nil || camoufoxOnly
 	if !running {
 		b.mu.Unlock()
@@ -1518,7 +1522,7 @@ func (b *sharedBrowser) CloseTabsForHolder(holder string) []string {
 		b.mu.Unlock()
 		return nil
 	}
-	camoufoxOnly := b.conn == nil && b.camoufox != nil && b.camoufox.Active()
+	camoufoxOnly := b.camoufoxOnlyLocked()
 	if !camoufoxOnly && b.operatorActiveLocked(now) {
 		b.mu.Unlock()
 		return nil
@@ -1595,11 +1599,7 @@ func (b *sharedBrowser) UsedRecentlyBy(holder string) bool {
 // browserToolIsReadOnly lists the Playwright MCP tools that only observe. Anything
 // else (click, type, navigate, evaluate, run_code, file upload, …) acts on the page.
 func browserToolIsReadOnly(tool string) bool {
-	name := tool
-	if i := strings.LastIndex(name, "__"); i >= 0 {
-		name = name[i+2:]
-	}
-	switch name {
+	switch bareBrowserToolName(tool) {
 	case "browser_snapshot", "browser_take_screenshot", "browser_console_messages",
 		"browser_network_requests", "browser_wait_for", "browser_tabs":
 		return true

@@ -56,7 +56,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # tree. `go install` is the only form that accepts pkg@version; `go build
 # pkg@version` is rejected in module mode. GOBIN is set (rather than relying on
 # a GOPATH/bin) because cross-compiling to TARGETARCH needs it.
-ARG GOMOUFOX_VERSION=v0.1.34
+ARG GOMOUFOX_VERSION=v0.1.35
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/root/go/pkg/mod \
     CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \

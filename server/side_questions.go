@@ -92,6 +92,8 @@ func (s *Server) initSideQuestions() {
 	}()
 }
 
+const sideSnapshotSaveTimeout = 10 * time.Second
+
 func (s *Server) flushSideSnapshots() {
 	if s.side == nil || s.m.pg == nil {
 		return
@@ -103,7 +105,7 @@ func (s *Server) flushSideSnapshots() {
 	s.side.pending = map[string]sidequestion.Snapshot{}
 	s.side.mu.Unlock()
 	for key, snap := range pending {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), sideSnapshotSaveTimeout)
 		err := s.m.pg.SaveSideSnapshot(ctx, snap)
 		cancel()
 		s.side.mu.Lock()

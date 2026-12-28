@@ -255,11 +255,16 @@ func sanitizeProfileScope(in string) string {
 	return out
 }
 
-func blockedSharedBrowserTool(name string) bool {
+func bareBrowserToolName(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
 	if i := strings.LastIndex(name, "__"); i >= 0 {
-		name = name[i+2:]
+		return name[i+2:]
 	}
-	switch name {
+	return name
+}
+
+func blockedSharedBrowserTool(name string) bool {
+	switch bareBrowserToolName(name) {
 	case "browser_run_code_unsafe", "browser_file_upload", "browser_drop",
 		"browser_pdf_save", "browser_start_tracing", "browser_stop_tracing":
 		return true
@@ -289,39 +294,7 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 		return actool.Errorf(err.Error()), nil
 	}
 	if t.camoufox && t.b != nil {
-		runSID := camoufoxSessionIDForHolder(t.holder)
-		defaultSID := t.b.CamoufoxSessionIDForHolder(t.holder)
-		preparedIn, sid, needsSession := prepareCamoufoxCallInput(defaultSID, t.Name(), in)
-		if needsSession && runSID != "" && sid == "default" {
-			preparedIn, sid, needsSession = rewriteCamoufoxSessionID(preparedIn, runSID, t.Name())
-		}
-		in = preparedIn
-		if agent.SandboxRequired() {
-			if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
-				return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
-			}
-		}
-		if refusal := t.b.AgentGateSession(ctx, t.holder, t.label, t.Name(), sid); refusal != "" {
-			return actool.Errorf(refusal), nil
-		}
-		if needsSession && sid != "" && !t.b.HasCamoufoxSession(sid) {
-			sctx, scancel := context.WithTimeout(ctx, 20*time.Second)
-			_ = t.b.EnsureCamoufoxSessionForHolder(sctx, sid, t.holder)
-			scancel()
-		}
-		res, err := t.CoreTool.Call(ctx, in, tc)
-		if err == nil && needsSession && sid != "" && isCamoufoxSessionMissingError(res) {
-			sctx, scancel := context.WithTimeout(ctx, 20*time.Second)
-			serr := t.b.EnsureCamoufoxSessionForHolder(sctx, sid, t.holder)
-			scancel()
-			if serr == nil {
-				res, err = t.CoreTool.Call(ctx, in, tc)
-			}
-		}
-		if err == nil {
-			t.b.ObserveCamoufoxTool(ctx, t.holder, t.Name(), in, res)
-		}
-		return res, err
+		return t.callCamoufox(ctx, in, tc)
 	}
 	if agent.SandboxRequired() {
 		if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
@@ -333,9 +306,37 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 			return actool.Errorf(refusal), nil
 		}
 	}
-	res, err := t.CoreTool.Call(ctx, in, tc)
-	if err == nil && t.camoufox && t.b != nil {
-		t.b.ObserveCamoufoxTool(ctx, t.holder, t.Name(), in, res)
+	return t.CoreTool.Call(ctx, in, tc)
+}
+
+func (t *sharedBrowserTool) callCamoufox(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	runSID := camoufoxSessionIDForHolder(t.holder)
+	defaultSID := t.b.CamoufoxSessionIDForHolder(t.holder)
+	preparedIn, sid, needsSession := prepareCamoufoxCallInputForHolder(defaultSID, runSID, t.Name(), in)
+	if agent.SandboxRequired() {
+		if err := sandboxCheckBrowserInput(ctx, t.Name(), preparedIn); err != nil {
+			return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
+		}
+	}
+	if refusal := t.b.AgentGateSession(ctx, t.holder, t.label, t.Name(), sid); refusal != "" {
+		return actool.Errorf(refusal), nil
+	}
+	ensureSession := func() error {
+		sctx, scancel := context.WithTimeout(ctx, 20*time.Second)
+		defer scancel()
+		return t.b.EnsureCamoufoxSessionForHolder(sctx, sid, t.holder)
+	}
+	if needsSession && sid != "" && !t.b.HasCamoufoxSession(sid) {
+		_ = ensureSession()
+	}
+	res, err := t.CoreTool.Call(ctx, preparedIn, tc)
+	if err == nil && needsSession && sid != "" && isCamoufoxSessionMissingError(res) {
+		if ensureSession() == nil {
+			res, err = t.CoreTool.Call(ctx, preparedIn, tc)
+		}
+	}
+	if err == nil {
+		t.b.ObserveCamoufoxTool(ctx, t.holder, t.Name(), preparedIn, res)
 	}
 	return res, err
 }
@@ -524,7 +525,7 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 	if ri.TaskID != 0 {
 		taskID = fmt.Sprint(ri.TaskID)
 	}
-	if err := b.EnsureTask(ctx, scope, proxy, caCertPath, holder, taskID); err != nil {
+	fail := func(err error) (*db.MCPServer, bool, func()) {
 		if b.cfg.Headed {
 			// Explicit headed mode must not silently run the stock private
 			// headless browser when the shared display/browser is unavailable.
@@ -534,14 +535,12 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 		logSharedBrowserFallback(err)
 		return m, false, nil
 	}
+	if err := b.EnsureTask(ctx, scope, proxy, caCertPath, holder, taskID); err != nil {
+		return fail(err)
+	}
 	endpoint, revoke, err := b.IssueMCPEndpoint(holder)
 	if err != nil {
-		if b.cfg.Headed {
-			logExecOnce("[browser] shared browser unavailable in headed mode, browser tools disabled: %v", err)
-			return nil, false, nil
-		}
-		logSharedBrowserFallback(err)
-		return m, false, nil
+		return fail(err)
 	}
 	cp := *m
 	cp.Args = encodeJSON(sharedBrowserMCPArgs(args, endpoint))

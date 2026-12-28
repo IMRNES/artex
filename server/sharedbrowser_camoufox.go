@@ -400,6 +400,35 @@ func (b *sharedBrowser) camoufoxFrameLoop(cb *camoufoxBridge) {
 	}
 }
 
+func (b *sharedBrowser) upsertCamoufoxPageLocked(sid, holder, pageURL string, now time.Time) bool {
+	if sid == "" {
+		return false
+	}
+	if b.pages == nil {
+		b.pages = map[string]*sbPage{}
+	}
+	changed := false
+	p, ok := b.pages[sid]
+	if !ok {
+		p = &sbPage{ID: sid, URL: "about:blank", Title: sid, created: now, changed: now, lastUsed: now, owner: holder}
+		b.pages[sid] = p
+		changed = true
+	} else if p.owner == "" && holder != "" {
+		p.owner = holder
+	}
+	if pageURL != "" {
+		p.URL = pageURL
+		p.changed = now
+		p.lastUsed = now
+		changed = true
+	}
+	if !b.pinned || b.viewed == "" {
+		b.viewed = sid
+		changed = true
+	}
+	return changed
+}
+
 // ObserveCamoufoxTool keeps sharedBrowser's tab/session state and live view in
 // sync with agent calls to gomoufox MCP tools. holder is the agent run that
 // made the call; tabs it opens are recorded so they can be closed when the run
@@ -408,10 +437,7 @@ func (b *sharedBrowser) ObserveCamoufoxTool(_ context.Context, holder, fullToolN
 	if b == nil {
 		return
 	}
-	bare := fullToolName
-	if idx := strings.LastIndex(fullToolName, "__"); idx >= 0 {
-		bare = fullToolName[idx+2:]
-	}
+	bare := bareBrowserToolName(fullToolName)
 	var args struct {
 		SessionID string `json:"session_id"`
 		URL       string `json:"url"`
@@ -435,19 +461,7 @@ func (b *sharedBrowser) ObserveCamoufoxTool(_ context.Context, holder, fullToolN
 	statusChanged := false
 	switch bare {
 	case "session_create":
-		if sid != "" {
-			if b.pages == nil {
-				b.pages = map[string]*sbPage{}
-			}
-			if _, ok := b.pages[sid]; !ok {
-				b.pages[sid] = &sbPage{ID: sid, URL: "about:blank", Title: sid, created: now, changed: now, lastUsed: now, owner: holder}
-				statusChanged = true
-			}
-			if !b.pinned || b.viewed == "" {
-				b.viewed = sid
-				statusChanged = true
-			}
-		}
+		statusChanged = b.upsertCamoufoxPageLocked(sid, holder, "", now)
 	case "session_destroy":
 		if sid != "" {
 			if _, ok := b.pages[sid]; ok {
@@ -463,25 +477,8 @@ func (b *sharedBrowser) ObserveCamoufoxTool(_ context.Context, holder, fullToolN
 			}
 		}
 	case "browser_navigate":
-		if sid != "" && strings.TrimSpace(args.URL) != "" {
-			if b.pages == nil {
-				b.pages = map[string]*sbPage{}
-			}
-			p, ok := b.pages[sid]
-			if !ok {
-				p = &sbPage{ID: sid, Title: sid, created: now, owner: holder}
-				b.pages[sid] = p
-			}
-			if p.owner == "" {
-				p.owner = holder
-			}
-			p.URL = strings.TrimSpace(args.URL)
-			p.changed = now
-			p.lastUsed = now
-			if !b.pinned || b.viewed == "" {
-				b.viewed = sid
-			}
-			statusChanged = true
+		if pageURL := strings.TrimSpace(args.URL); sid != "" && pageURL != "" {
+			statusChanged = b.upsertCamoufoxPageLocked(sid, holder, pageURL, now)
 		}
 	}
 	b.mu.Unlock()
@@ -746,76 +743,58 @@ func (b *sharedBrowser) EnsureCamoufoxSessionForHolder(ctx context.Context, sess
 		}
 	}
 	b.mu.Lock()
-	if b.pages == nil {
-		b.pages = map[string]*sbPage{}
-	}
-	if p, ok := b.pages[sid]; !ok {
-		now := b.now()
-		b.pages[sid] = &sbPage{ID: sid, URL: "about:blank", Title: sid, created: now, changed: now, lastUsed: now, owner: holder}
-	} else if p.owner == "" && holder != "" {
-		p.owner = holder
-	}
-	if !b.pinned || b.viewed == "" {
-		b.viewed = sid
-	}
+	b.upsertCamoufoxPageLocked(sid, holder, "", b.now())
 	b.mu.Unlock()
 	b.broadcastStatus()
 	return nil
 }
 
+// prepareCamoufoxCallInput normalizes arguments for a Camoufox MCP tool call,
+// filling session_id with defaultSessionID when omitted and setting
+// require_existing=false on browser_navigate so Turn-1 navigation auto-creates
+// its session.
 func prepareCamoufoxCallInput(defaultSessionID, fullToolName string, raw json.RawMessage) (json.RawMessage, string, bool) {
-	bare := strings.ToLower(strings.TrimSpace(fullToolName))
-	if idx := strings.LastIndex(bare, "__"); idx >= 0 {
-		bare = bare[idx+2:]
-	}
+	return prepareCamoufoxCallInputForHolder(defaultSessionID, "", fullToolName, raw)
+}
+
+// prepareCamoufoxCallInputForHolder behaves like prepareCamoufoxCallInput and
+// additionally rewrites gomoufox's shared "default" session to runSessionID
+// when runSessionID is known, keeping concurrent worker runs isolated.
+func prepareCamoufoxCallInputForHolder(defaultSessionID, runSessionID, fullToolName string, raw json.RawMessage) (json.RawMessage, string, bool) {
+	bare := bareBrowserToolName(fullToolName)
 	if bare == "session_list" || bare == "browser_capabilities" {
 		return raw, "", false
 	}
 	if strings.TrimSpace(defaultSessionID) == "" {
 		defaultSessionID = defaultCamoufoxSessionID
 	}
+	needsSession := bare != "session_create"
 	args := map[string]any{}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil || args == nil {
-			return raw, defaultSessionID, bare != "session_create"
+			if runSessionID != "" && defaultSessionID == "default" {
+				return raw, runSessionID, needsSession
+			}
+			return raw, defaultSessionID, needsSession
 		}
 	}
 	sid, _ := args["session_id"].(string)
 	sid = strings.TrimSpace(sid)
 	if sid == "" {
 		sid = defaultSessionID
-		args["session_id"] = sid
 	}
+	if needsSession && runSessionID != "" && sid == "default" {
+		sid = runSessionID
+	}
+	args["session_id"] = sid
 	if bare == "browser_navigate" {
 		args["require_existing"] = false
 	}
 	encoded, err := json.Marshal(args)
 	if err != nil {
-		return raw, sid, bare != "session_create"
+		return raw, sid, needsSession
 	}
-	return encoded, sid, bare != "session_create"
-}
-
-func rewriteCamoufoxSessionID(raw json.RawMessage, sessionID, fullToolName string) (json.RawMessage, string, bool) {
-	bare := strings.ToLower(strings.TrimSpace(fullToolName))
-	if idx := strings.LastIndex(bare, "__"); idx >= 0 {
-		bare = bare[idx+2:]
-	}
-	args := map[string]any{}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &args); err != nil || args == nil {
-			return raw, sessionID, bare != "session_create"
-		}
-	}
-	args["session_id"] = sessionID
-	if bare == "browser_navigate" {
-		args["require_existing"] = false
-	}
-	encoded, err := json.Marshal(args)
-	if err != nil {
-		return raw, sessionID, bare != "session_create"
-	}
-	return encoded, sessionID, bare != "session_create"
+	return encoded, sid, needsSession
 }
 
 func isCamoufoxSessionMissingError(res actool.Result) bool {
