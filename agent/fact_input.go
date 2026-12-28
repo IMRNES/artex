@@ -273,8 +273,27 @@ func repairJSONArrayExtraBraces(src []byte) ([]byte, bool) {
 				return nil, false
 			}
 		case ']':
-			if len(stack) == 0 || stack[len(stack)-1] != '[' {
+			if len(stack) == 0 {
 				return nil, false
+			}
+			// If one or more '{' were left open before ']' (e.g. "...\"priority\":7}]}]}"),
+			// close them up to the matching '[' so valid outer batches are recovered.
+			if stack[len(stack)-1] != '[' {
+				openBracket := -1
+				for j := len(stack) - 1; j >= 0; j-- {
+					if stack[j] == '[' {
+						openBracket = j
+						break
+					}
+				}
+				if openBracket < 0 {
+					return nil, false
+				}
+				for len(stack)-1 > openBracket {
+					stack = stack[:len(stack)-1]
+					out = append(out, '}')
+					dropped = true
+				}
 			}
 			stack = stack[:len(stack)-1]
 			out = append(out, c)

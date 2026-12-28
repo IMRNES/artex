@@ -96,6 +96,21 @@ func TestDecodeMultiToolCalls_RepairsExtraBracesInString(t *testing.T) {
 			want:  1,
 		},
 		{
+			name:  "missing_brace_before_closing_bracket_prod_955844",
+			inner: `[{"tool":"get_worker_output","input":{"intent_id":34837}},{"tool":"add_intent","input":{"intents":[{"summary":"follow up","priority":7}]}]}`,
+			want:  2,
+		},
+		{
+			name:  "missing_brace_inside_nested_array",
+			inner: `[{"tool":"a","input":{"items":[{"k":"v"]}}]`,
+			want:  1,
+		},
+		{
+			name:  "markdown_fenced_json_string",
+			inner: "```json\n[{\"tool\":\"a\",\"input\":{\"x\":1}}]\n```",
+			want:  1,
+		},
+		{
 			name:    "truncated_array_still_rejected",
 			inner:   `[{"tool":"a","input":{"x":1`,
 			wantErr: true,

@@ -50,6 +50,23 @@ type multiToolCallItem struct {
 // schema declares and the JSON-encoded string the model often sends instead
 // ("calls": "[{\"tool\":...}]"). A string that does not decode to an array is
 // refused with the expected shape; null and absent mean "no calls".
+func stripJSONCodeFence(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+		s = s[nl+1:]
+	} else {
+		return s
+	}
+	s = strings.TrimSpace(s)
+	if strings.HasSuffix(s, "```") {
+		s = strings.TrimSpace(strings.TrimSuffix(s, "```"))
+	}
+	return s
+}
+
 func decodeMultiToolCalls(raw json.RawMessage) ([]multiToolCallItem, error) {
 	t := bytes.TrimSpace(raw)
 	if len(t) == 0 || string(t) == "null" {
@@ -59,6 +76,11 @@ func decodeMultiToolCalls(raw json.RawMessage) ([]multiToolCallItem, error) {
 	case '[':
 		var calls []multiToolCallItem
 		if err := json.Unmarshal(t, &calls); err != nil {
+			if repaired, ok := repairJSONArrayExtraBraces(t); ok {
+				if rerr := json.Unmarshal(repaired, &calls); rerr == nil {
+					return calls, nil
+				}
+			}
 			return nil, err
 		}
 		return calls, nil
@@ -67,7 +89,7 @@ func decodeMultiToolCalls(raw json.RawMessage) ([]multiToolCallItem, error) {
 		if err := json.Unmarshal(t, &inner); err != nil {
 			return nil, err
 		}
-		inner = strings.TrimSpace(inner)
+		inner = stripJSONCodeFence(inner)
 		if inner == "" {
 			return nil, nil
 		}
