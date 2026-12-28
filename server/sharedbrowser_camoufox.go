@@ -796,6 +796,28 @@ func prepareCamoufoxCallInput(defaultSessionID, fullToolName string, raw json.Ra
 	return encoded, sid, bare != "session_create"
 }
 
+func rewriteCamoufoxSessionID(raw json.RawMessage, sessionID, fullToolName string) (json.RawMessage, string, bool) {
+	bare := strings.ToLower(strings.TrimSpace(fullToolName))
+	if idx := strings.LastIndex(bare, "__"); idx >= 0 {
+		bare = bare[idx+2:]
+	}
+	args := map[string]any{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &args); err != nil || args == nil {
+			return raw, sessionID, bare != "session_create"
+		}
+	}
+	args["session_id"] = sessionID
+	if bare == "browser_navigate" {
+		args["require_existing"] = false
+	}
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		return raw, sessionID, bare != "session_create"
+	}
+	return encoded, sessionID, bare != "session_create"
+}
+
 func isCamoufoxSessionMissingError(res actool.Result) bool {
 	if !res.IsError {
 		return false

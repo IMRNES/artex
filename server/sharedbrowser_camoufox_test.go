@@ -759,3 +759,109 @@ func TestCamoufoxMultipleAskOperatorHolds(t *testing.T) {
 		t.Fatalf("expected t2/i2 tab kept on ask_operator hold, closed %v", got)
 	}
 }
+
+func TestCamoufoxWorkerDefaultSessionIsolatedAndAutoClosed(t *testing.T) {
+	t.Setenv("ARTEX_MCP_ALLOW_LOCAL", "1")
+	var destroyed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string         `json:"jsonrpc"`
+			ID      int            `json:"id"`
+			Method  string         `json:"method"`
+			Params  map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			resp["result"] = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			resp["result"] = map[string]any{
+				"tools": []map[string]any{
+					{"name": "session_list", "description": "list", "inputSchema": map[string]any{"type": "object"}},
+					{"name": "session_create", "description": "create", "inputSchema": map[string]any{"type": "object"}},
+					{"name": "session_destroy", "description": "destroy", "inputSchema": map[string]any{"type": "object"}},
+					{"name": "browser_navigate", "description": "nav", "inputSchema": map[string]any{"type": "object"}},
+				},
+			}
+		case "tools/call":
+			name, _ := req.Params["name"].(string)
+			args, _ := req.Params["arguments"].(map[string]any)
+			switch name {
+			case "session_list":
+				resp["result"] = map[string]any{"content": []map[string]any{{"type": "text", "text": `{"sessions":[{"session_id":"default"}]}`}}}
+				_ = json.NewEncoder(w).Encode(resp)
+				return
+			case "session_destroy":
+				if sid, _ := args["session_id"].(string); sid != "" {
+					destroyed = append(destroyed, sid)
+				}
+			}
+			resp["result"] = map[string]any{"content": []map[string]any{{"type": "text", "text": "[]"}}}
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := newSharedBrowser(ctx, sharedBrowserConfig{
+		TabIdleTimeout: 10 * time.Minute,
+		Now:            func() time.Time { return now },
+	})
+	defer b.Stop()
+	if err := b.EnsureCamoufox(ctx, &db.MCPServer{Name: "browser", Transport: "http", URL: srv.URL, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	var sids []string
+	inner := actool.Build(actool.Spec{
+		Name:   "mcp__browser__browser_navigate",
+		Schema: map[string]any{"type": "object"},
+		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var args struct {
+				SessionID string `json:"session_id"`
+			}
+			_ = json.Unmarshal(in, &args)
+			sids = append(sids, args.SessionID)
+			return actool.Text("ok"), nil
+		},
+	})
+	w1 := &sharedBrowserTool{CoreTool: inner, b: b, holder: "t74/i34766", label: "task 74 · intent 34766 (worker)", camoufox: true}
+	w2 := &sharedBrowserTool{CoreTool: inner, b: b, holder: "t74/i34767", label: "task 74 · intent 34767 (worker)", camoufox: true}
+
+	if res, err := w1.Call(ctx, json.RawMessage(`{"session_id":"default","url":"https://app.launchdarkly.com/login","wait_until":"domcontentloaded"}`), nil); err != nil || res.IsError {
+		t.Fatalf("worker 1 failed: res=%+v err=%v", res, err)
+	}
+	if res, err := w2.Call(ctx, json.RawMessage(`{"url":"https://app.launchdarkly.com/login","wait_until":"domcontentloaded"}`), nil); err != nil || res.IsError {
+		t.Fatalf("worker 2 failed: res=%+v err=%v", res, err)
+	}
+	if len(sids) != 2 || sids[0] != "t74-i34766" || sids[1] != "t74-i34767" {
+		t.Fatalf("session_ids = %v, want [t74-i34766 t74-i34767]", sids)
+	}
+
+	// Idle reaper closes both worker sessions after TabIdleTimeout and clears leases.
+	later := now.Add(11 * time.Minute)
+	closed := b.closeIdleTabs(later)
+	if len(closed) != 2 {
+		t.Fatalf("closeIdleTabs = %v, want 2 worker sessions closed", closed)
+	}
+	b.mu.Lock()
+	_, lease1 := b.sessionLeases["t74-i34766"]
+	_, lease2 := b.sessionLeases["t74-i34767"]
+	b.mu.Unlock()
+	if lease1 || lease2 {
+		t.Fatalf("expected leases cleared on closeTabs, got lease1=%v lease2=%v", lease1, lease2)
+	}
+	if !b.HasCamoufoxSession("default") {
+		t.Fatal("expected default session preserved")
+	}
+	if len(destroyed) != 2 {
+		t.Fatalf("destroyed = %v, want 2 sessions destroyed", destroyed)
+	}
+}

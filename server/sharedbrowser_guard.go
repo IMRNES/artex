@@ -289,8 +289,12 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 		return actool.Errorf(err.Error()), nil
 	}
 	if t.camoufox && t.b != nil {
+		runSID := camoufoxSessionIDForHolder(t.holder)
 		defaultSID := t.b.CamoufoxSessionIDForHolder(t.holder)
 		preparedIn, sid, needsSession := prepareCamoufoxCallInput(defaultSID, t.Name(), in)
+		if needsSession && runSID != "" && sid == "default" {
+			preparedIn, sid, needsSession = rewriteCamoufoxSessionID(preparedIn, runSID, t.Name())
+		}
 		in = preparedIn
 		if agent.SandboxRequired() {
 			if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {

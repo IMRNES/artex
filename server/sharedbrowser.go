@@ -253,6 +253,7 @@ func (b *sharedBrowser) closeTabs(ids []string) []string {
 		b.mu.Lock()
 		delete(b.pages, id)
 		delete(b.sessions, id)
+		delete(b.sessionLeases, id)
 		delete(b.captcha, id)
 		if b.viewed == id {
 			b.viewed = ""
