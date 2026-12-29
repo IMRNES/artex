@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -63,7 +64,7 @@ func TestDreamerGuardedProviderRequest(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if body["max_tokens"] != float64(4096) || body["stream"] == true || body["tools"] != nil {
+		if body["max_tokens"] != float64(agent.DreamerMaxTokens) || body["stream"] == true || body["tools"] != nil {
 			t.Errorf("unexpected request limits: %v", body)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -159,7 +160,7 @@ func TestDreamerBackgroundPublishesOnlyCurrentResults(t *testing.T) {
 			}
 			started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			provider := dreamerFixtureProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-				if len(req.Tools) != 0 || req.MaxTokens != 4096 {
+				if len(req.Tools) != 0 || req.MaxTokens != agent.DreamerMaxTokens {
 					t.Error("unexpected tools or budget")
 				}
 				close(started)
