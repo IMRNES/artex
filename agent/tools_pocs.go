@@ -171,7 +171,7 @@ func (t *ToolSet) runPocVerifySandbox(ctx context.Context, p *pgdb.Poc, target s
 		return actool.Errorf(fmt.Sprintf("failed to prepare the workspace: %v", err)), nil
 	}
 	tplPath := filepath.Join(info.TaskDir, name)
-	if err := os.WriteFile(tplPath, []byte(ensureNucleiAuthor(p.Template)), 0o600); err != nil {
+	if err := os.WriteFile(tplPath, []byte(ensureNucleiAuthor(p.Template)), 0o640); err != nil {
 		return actool.Errorf(fmt.Sprintf("failed to write the template into the workspace: %v", err)), nil
 	}
 	defer os.Remove(tplPath)

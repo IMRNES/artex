@@ -65,20 +65,17 @@ func renderSystem(agentKey, def string, vars any) string {
 			tmpl = t
 		}
 	}
-	out := def
+	var out string
 	if rendered, err := renderTmpl(tmpl, vars); err == nil {
 		out = rendered
 	} else if rendered, err := renderTmpl(def, vars); err == nil {
 		// DB template broke (e.g. references an out-of-catalog var) → code default.
-		out = rendered
-	}
-	// DB template broke (e.g. references an out-of-catalog var) → code default.
-	if out, err := renderTmpl(def, vars); err == nil {
 		slog.Warn("[agent] prompt override render failed for " + agentKey + "; fell back to built-in default")
-		return out
+		out = rendered
+	} else {
+		slog.Warn("[agent] both prompt templates failed to render for " + agentKey + "; using raw default")
+		out = def
 	}
-	slog.Warn("[agent] both prompt templates failed to render for " + agentKey + "; using raw default")
-	return def
 	if roleNeedsCVEResearchGuidance(agentKey) {
 		return AppendCVEResearchGuidance(out)
 	}

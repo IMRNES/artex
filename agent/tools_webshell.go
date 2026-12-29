@@ -79,7 +79,7 @@ func (t *ToolSet) webshellGen() actool.CoreTool {
 				return actool.Errorf("failed to create the output directory: " + err.Error()), nil
 			}
 			p := filepath.Join(dir, name)
-			if err := os.WriteFile(p, []byte(code), 0o600); err != nil {
+			if err := os.WriteFile(p, []byte(code), 0o640); err != nil {
 				return actool.Errorf("failed to write the file: " + err.Error()), nil
 			}
 			t.recordAction("webshell_gen", fmt.Sprintf("generated %s/%s webshell (%d bytes)", a.ScriptType, a.Encoder, len(code)), map[string]any{
@@ -202,7 +202,7 @@ func (t *ToolSet) webshellExec() actool.CoreTool {
 				if a.Path != "" {
 					local := filepath.Join(t.wsWorkDir(), "download_"+filepath.Base(strings.ReplaceAll(a.Path, "\\", "/")))
 					if err := os.MkdirAll(t.wsWorkDir(), 0o700); err == nil {
-						if err := os.WriteFile(local, res.Data, 0o600); err == nil {
+						if err := os.WriteFile(local, res.Data, 0o640); err == nil {
 							saved = "(saved locally: " + local + ")"
 						}
 					}

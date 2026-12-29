@@ -452,7 +452,7 @@ func (t *ToolSet) runPortScanSandbox(ctx context.Context, targets, portsSpec str
 	if err := os.MkdirAll(info.TaskDir, 0o700); err != nil {
 		return actool.Errorf("port_scan: cannot prepare workspace: " + err.Error()), nil
 	}
-	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o640); err != nil {
 		return actool.Errorf("port_scan: cannot write scan config: " + err.Error()), nil
 	}
 	defer os.Remove(cfgPath)
@@ -552,7 +552,7 @@ func (t *ToolSet) runDirScanSandbox(ctx context.Context, baseURL, wordlist, exte
 	if err := os.MkdirAll(info.TaskDir, 0o700); err != nil {
 		return actool.Errorf("dir_scan: cannot prepare workspace: " + err.Error()), nil
 	}
-	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o640); err != nil {
 		return actool.Errorf("dir_scan: cannot write scan config: " + err.Error()), nil
 	}
 	defer os.Remove(cfgPath)

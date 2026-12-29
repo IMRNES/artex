@@ -282,6 +282,9 @@ func (sv *Supervisor) loadConfig() SupervisorConfig {
 	if v, ok, err := sv.m.pg.GetSetting("supervisor.enabled"); err == nil && ok {
 		cfg.Enabled = v == "true" || v == "1"
 	}
+	if v, ok, err := sv.m.pg.GetSetting("supervisor.single_call"); err == nil && ok {
+		cfg.SingleCall = v == "true" || v == "1"
+	}
 	if v, ok, err := sv.m.pg.GetSetting("supervisor.profile_id"); err == nil && ok {
 		var id int64
 		if _, err := fmt.Sscanf(v, "%d", &id); err == nil {
@@ -343,6 +346,7 @@ func (sv *Supervisor) SetConfig(cfg SupervisorConfig) error {
 		}
 	}
 	w("supervisor.enabled", boolStr(cfg.Enabled))
+	w("supervisor.single_call", boolStr(cfg.SingleCall))
 	w("supervisor.profile_id", fmt.Sprintf("%d", cfg.ProfileID))
 	w("supervisor.interval_sec", fmt.Sprintf("%d", cfg.IntervalSec))
 	w("supervisor.min_actions", fmt.Sprintf("%d", cfg.MinActions))

@@ -122,7 +122,7 @@ func sandboxHTTPRequest(ctx context.Context, method, targetURL string, headers m
 		return nil, err
 	}
 	if len(body) > 0 {
-		if err := os.WriteFile(reqPath, body, 0o600); err != nil {
+		if err := os.WriteFile(reqPath, body, 0o640); err != nil {
 			return nil, fmt.Errorf("cannot write the request body into the task workspace: %w", err)
 		}
 		defer os.Remove(reqPath)
