@@ -3,6 +3,8 @@ package agent
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -45,40 +47,57 @@ func TestWebFetchProfileDoesNotCache(t *testing.T) {
 	}
 }
 
-// The factory's WebFetch is the governed one: under a profile, every call it
-// builds is paced by the governor. This is the wiring the audit found missing —
-// withWebFetch appended the plain tool, so the profile had no effect on it.
-func TestWebFetchFactoryIsGoverned(t *testing.T) {
-	pair := newRedirectPair(t)
-	balanced := egress.New(egress.Profiles["balanced"])
-	old := egressGovernor
-	egressGovernor = func() *egress.Governor { return balanced }
-	t.Cleanup(func() { egressGovernor = old })
-
-	tools := withWebFetch(t.Context(), nil, "", "")
-	if len(tools) != 1 {
-		t.Fatalf("withWebFetch built %d tools", len(tools))
-	}
-	if _, ok := tools[0].(governedFetch); !ok {
-		t.Fatalf("withWebFetch built %T; the egress governor cannot pace it", tools[0])
-	}
-	if got := NewWebFetchTool(t.Context(), "", ""); got == nil {
-		t.Fatal("NewWebFetchTool built no tool")
-	} else if _, ok := got.(governedFetch); !ok {
-		t.Fatalf("NewWebFetchTool built %T; the egress governor cannot pace it", got)
+// Even without sandbox mode or a target scope, an explicitly configured proxy
+// must fail closed on proxy errors rather than retrying directly.
+func TestWebFetchDoesNotBypassProxyWhenUnscoped(t *testing.T) {
+	pinNoiseOff(t)
+	prev := CurrentSandboxExecutor()
+	SetSandboxExecutor(nil)
+	t.Cleanup(func() { SetSandboxExecutor(prev) })
+	if SandboxRequired() {
+		t.Fatal("expected SandboxRequired() == false for this test")
 	}
 
-	// The governor's own state moves when the tool runs: a token is taken from
-	// the host's bucket.
-	res, err := tools[0].Call(t.Context(), json.RawMessage(fetchInputJSON(pair.start)), &actool.ToolContext{})
-	if err != nil || res.IsError {
-		t.Fatalf("WebFetch: err=%v result=%q", err, res.Flatten())
+	var targetHits atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("direct-target-hit"))
+	}))
+	t.Cleanup(target.Close)
+
+	// Stub proxy that refuses/fails requests (bad gateway) and a dead proxy address.
+	badProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		http.Error(w, "proxy failure", http.StatusBadGateway)
+	}))
+	t.Cleanup(badProxy.Close)
+
+	for _, tc := range []struct {
+		name  string
+		proxy string
+	}{
+		{"dead_proxy_port", "http://127.0.0.1:1"},
+		{"resetting_proxy_stub", badProxy.URL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := NewWebFetchTool(t.Context(), tc.proxy, "")
+			res, err := wf.Call(t.Context(), json.RawMessage(fetchInputJSON(target.URL+"/probe")), &actool.ToolContext{})
+			if err != nil {
+				t.Fatalf("WebFetch returned transport error instead of tool error: %v", err)
+			}
+			if !res.IsError || strings.Contains(res.Flatten(), "direct-target-hit") {
+				t.Fatalf("WebFetch bypassed explicit proxy %q: isErr=%v out=%q", tc.proxy, res.IsError, res.Flatten())
+			}
+		})
 	}
-	var sent int
-	for _, h := range balanced.Snapshot() {
-		sent += h.RPM
-	}
-	if sent != 1 {
-		t.Fatalf("the governor recorded %d send(s), want 1: %+v", sent, balanced.Snapshot())
+	if targetHits.Load() != 0 {
+		t.Fatalf("direct target was hit %d times despite explicit proxy, want 0", targetHits.Load())
 	}
 }

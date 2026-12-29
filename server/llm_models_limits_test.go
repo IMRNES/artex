@@ -47,6 +47,7 @@ func TestParseModelListPayloadExtractsLimits(t *testing.T) {
 }
 
 func TestLLMModelsTokenLimits(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, upstream, want string
 	}{

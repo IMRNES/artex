@@ -26,6 +26,7 @@ func dreamerUpgradeTask(t *testing.T, dsn string, through int) (*DB, *Task) {
 }
 
 func TestDreamerMigrationUpgradeReplayAndReopen(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "dreamer_upgrade")
 	// Dreamer upgrade fixtures start before the migration being tested. The
 	// upstream sync renumbered upstream's 0030-0035 to 0033-0038 behind the

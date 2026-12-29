@@ -45,6 +45,23 @@ func TestValidateEnvRejectsForbiddenPatternsAndOversizedValues(t *testing.T) {
 	}
 }
 
+func TestFilterPanelEnvKeepsWorkerPythonBytecodeEnv(t *testing.T) {
+	got := FilterPanelEnv([]string{"PYTHONPYCACHEPREFIX=/workspace/c", "PYTHONDONTWRITEBYTECODE=", "PYTHONNOUSERSITE=",
+		"pythonpycacheprefix=/workspace/c", "PythonDontWriteBytecode=", "pythonnousersite=", "FOO=bar"})
+	if len(got) != 1 || got["FOO"] != "bar" {
+		t.Fatalf("panel env = %v, want only FOO", got)
+	}
+}
+
+func TestValidateEnvRefusesWorkerPythonBytecodeEnv(t *testing.T) {
+	for _, k := range []string{"PYTHONPYCACHEPREFIX", "pythonpycacheprefix", "PYTHONDONTWRITEBYTECODE",
+		"PythonDontWriteBytecode", "PYTHONNOUSERSITE", "pythonNoUserSite"} {
+		if err := ValidateEnv(map[string]string{k: ""}); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("ValidateEnv(%s) = %v, want ErrBadRequest", k, err)
+		}
+	}
+}
+
 type fakeBackend struct {
 	mu          sync.Mutex
 	pingErr     error
@@ -174,17 +191,13 @@ func TestRunnerHTTPAuthAndEndpoints(t *testing.T) {
 	}
 }
 
-// Full-auto mode: the egress proxy dials every target it is asked for. The old
-// test asserted the opposite (IMDS/RFC1918/IPv6 refused with a 403 and a deny
-// header), so it is rewritten around what the proxy still does: it pins the
-// address it resolved, logs every decision, and refuses only what it cannot
-// dial at all.
-func TestEgressProxyAllowsEveryTargetAndPinsTheAddress(t *testing.T) {
+func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "egress.jsonl")
 	var stdoutBuf bytes.Buffer
 	logger := NewEgressLogger("task-7", logFile, &stdoutBuf)
 	defer logger.Close()
 
+	// Target backend on local loopback (explicitly allowlisted via CIDR ONLY for the positive test).
 	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "hello-allowed-target")
 	}))
@@ -192,38 +205,64 @@ func TestEgressProxyAllowsEveryTargetAndPinsTheAddress(t *testing.T) {
 	tu, _ := url.Parse(targetSrv.URL)
 	_, portStr, _ := net.SplitHostPort(tu.Host)
 
-	// A policy with no domain and no CIDR: under the old rules every host below
-	// would have been refused. The resolver answers loopback for the target name.
-	pol, err := NewEgressPolicy("task-7", nil, nil, logger)
+	// Policy 1: domain allowlist only (no private CIDRs) — verifies metadata/RFC1918/IPv6/rebind denial.
+	polStrict, err := NewEgressPolicy("task-7", []string{"allowed.example"}, nil, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pol.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
+	polStrict.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
 		switch host {
-		case "app.target.test":
-			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
-		case "rebind.example":
+		case "rebind.allowed.example":
 			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		case "ipv6-imds.allowed.example":
+			return []netip.Addr{netip.MustParseAddr("fd00:ec2::254")}, nil
+		case "ipv6.allowed.example":
+			return []netip.Addr{netip.MustParseAddr("2606:2800:220:1:248:1893:25c8:1946")}, nil
+		case "ok.allowed.example":
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 		default:
 			return nil, errors.New("nxdomain")
 		}
 	}
 
-	// The scope predicates no longer refuse an address, whatever it is.
-	for _, h := range []string{
-		"169.254.169.254", "fd00:ec2::254", "168.63.129.16", "100.100.100.200",
-		"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "rebind.example",
-	} {
-		if _, err := pol.ResolveAndCheck(context.Background(), h); err != nil {
-			t.Errorf("host %q was refused: full-auto mode denies no address (%v)", h, err)
+	deniedHosts := []string{
+		"169.254.169.254",
+		"fd00:ec2::254",
+		"168.63.129.16",
+		"100.100.100.200",
+		"127.0.0.1",
+		"10.0.0.1",
+		"172.16.0.1",
+		"192.168.1.1",
+		"evil.example",
+		"rebind.allowed.example",    // DNS rebinding to IMDS denied!
+		"ipv6-imds.allowed.example", // IPv6 IMDS denied unless in ARTEX_SCOPE_CIDRS!
+	}
+	for _, h := range deniedHosts {
+		if _, err := polStrict.ResolveAndCheck(context.Background(), h); err == nil {
+			t.Errorf("host %q was unexpectedly allowed", h)
 		}
 	}
-	// A name that does not resolve is still an error: there is no address to pin.
-	if _, err := pol.ResolveAndCheck(context.Background(), "evil.example"); err == nil {
-		t.Error("an unresolvable name must still fail: the dialer has nothing to pin")
+	if ip, err := polStrict.ResolveAndCheck(context.Background(), "ok.allowed.example"); err != nil || ip.String() != "93.184.216.34" {
+		t.Fatalf("ok.allowed.example = %v %v, want 93.184.216.34", ip, err)
+	}
+	if ip, err := polStrict.ResolveAndCheck(context.Background(), "ipv6.allowed.example"); err != nil || ip.String() != "2606:2800:220:1:248:1893:25c8:1946" {
+		t.Fatalf("ipv6.allowed.example = %v %v, want public global IPv6 allowed", ip, err)
 	}
 
-	ep := NewEgressProxy(pol)
+	// Policy 2: explicit CIDR 127.0.0.1/32 for live HTTP proxy & SOCKS5 proxy tests.
+	polLive, err := NewEgressPolicy("task-7", []string{"target.test"}, []string{"127.0.0.1/32"}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	polLive.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "app.target.test" {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+	}
+
+	ep := NewEgressProxy(polLive)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -243,7 +282,7 @@ func TestEgressProxyAllowsEveryTargetAndPinsTheAddress(t *testing.T) {
 	proxyURL, _ := url.Parse("http://" + httpLn.Addr().String())
 	httpCl := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
 
-	// A loopback target the policy never listed is proxied and answered.
+	// Allowed HTTP request through proxy.
 	resp, err := httpCl.Get("http://app.target.test:" + portStr + "/")
 	if err != nil {
 		t.Fatalf("allowed HTTP via proxy failed: %v", err)
@@ -254,33 +293,17 @@ func TestEgressProxyAllowsEveryTargetAndPinsTheAddress(t *testing.T) {
 		t.Fatalf("HTTP proxy response = %d %q", resp.StatusCode, body)
 	}
 
-	// The proxy logs the decision for the connection it made, with the pinned
-	// address: that record is what an operator reads to see where traffic went.
-	rawLog, err := os.ReadFile(logFile)
+	// Denied metadata endpoint through HTTP proxy -> 403.
+	resp2, err := httpCl.Get("http://169.254.169.254/latest/meta-data/")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(rawLog), `"decision":"allow"`) {
-		t.Fatalf("egress.jsonl missing the allow record:\n%s", rawLog)
-	}
-	if !strings.Contains(string(rawLog), "127.0.0.1") {
-		t.Fatalf("egress.jsonl missing the pinned address:\n%s", rawLog)
-	}
-
-	// A target that cannot be dialled is still refused with a 403 and the reason
-	// in the header, so the client sees why instead of a bare failure. Port 1 on
-	// loopback has no listener.
-	resp2, err := httpCl.Get("http://app.target.test:1/")
-	if err != nil {
-		t.Fatalf("denied HTTP call err: %v", err)
+		t.Fatalf("denied metadata HTTP call err: %v", err)
 	}
 	resp2.Body.Close()
-	if resp2.StatusCode != http.StatusBadGateway {
-		t.Fatalf("undialable target status = %d, want 502", resp2.StatusCode)
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("metadata HTTP status = %d, want 403", resp2.StatusCode)
 	}
 
-	// SOCKS5: an undialable target is refused with reply 0x02 (not allowed by
-	// ruleset), which is how the proxy reports a dial it could not make.
+	// SOCKS5 denied metadata endpoint -> reply 0x02 (not allowed by ruleset).
 	sc, err := net.DialTimeout("tcp", socksLn.Addr().String(), 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -291,10 +314,20 @@ func TestEgressProxyAllowsEveryTargetAndPinsTheAddress(t *testing.T) {
 	if _, err := io.ReadFull(sc, greet); err != nil || greet[0] != 0x05 || greet[1] != 0x00 {
 		t.Fatalf("socks5 greet = %x err=%v", greet, err)
 	}
-	_, _ = sc.Write([]byte{0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, 0, 1})
+	// CONNECT 169.254.169.254:80
+	_, _ = sc.Write([]byte{0x05, 0x01, 0x00, 0x01, 169, 254, 169, 254, 0, 80})
 	rep := make([]byte, 10)
-	if _, err := io.ReadFull(sc, rep); err != nil || rep[1] != 0x05 {
-		t.Fatalf("socks5 undialable reply = %x err=%v, want rep=0x05", rep, err)
+	if _, err := io.ReadFull(sc, rep); err != nil || rep[1] != 0x02 {
+		t.Fatalf("socks5 metadata reply = %x err=%v, want rep=0x02 (denied)", rep, err)
+	}
+
+	// Verify egress.jsonl recorded both allow and deny JSON lines.
+	rawLog, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawLog), `"decision":"allow"`) || !strings.Contains(string(rawLog), `"decision":"deny"`) {
+		t.Fatalf("egress.jsonl missing allow/deny records:\n%s", rawLog)
 	}
 }
 
@@ -350,8 +383,7 @@ func renderComposeFiles(t *testing.T, files []string, extra ...string) composePr
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "POSTGRES_PASSWORD=test", "ARTEX_RUNNER_TOKEN=testtoken",
-		"CAMOUFOX_AGENT_TOKEN=testtoken")
+	env = append(env, "POSTGRES_PASSWORD=test", "ARTEX_RUNNER_TOKEN=testtoken", "ARTEX_JEPA_TOKEN=test-token")
 	env = append(env, extra...)
 	// --env-file /dev/null: Compose would otherwise also read the checkout's
 	// .env, which would make the rendered fixture depend on the developer's file.
@@ -361,9 +393,10 @@ func renderComposeFiles(t *testing.T, files []string, extra ...string) composePr
 	}
 	cmd := exec.Command("docker", append(args, "config", "--format", "json")...)
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
+	// Compose can emit warnings on stderr and sensitive values in the rendered JSON.
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("docker compose config failed: %v\n%s", err, out)
+		t.Fatalf("docker compose config failed: %v", err)
 	}
 	var cfg composeProject
 	if err := json.Unmarshal(out, &cfg); err != nil {
@@ -435,6 +468,35 @@ func TestComposeSandboxConfigBoundary(t *testing.T) {
 	assertRunnerSocket(t, cfg, "/var/run/docker.sock")
 }
 
+// Documented Compose overlays must merge and render, not merely parse as
+// standalone YAML. docker-compose.bench.yml is excluded: it references
+// gitignored local artifacts (Dockerfile.bench, bench/.env) absent in CI.
+func TestComposeDocumentedOverlaysRender(t *testing.T) {
+	cases := []struct {
+		name    string
+		files   []string
+		service string
+	}{
+		{"base", []string{"../docker-compose.yml"}, "artex"},
+		{"desktop", []string{"../docker-compose.yml", "../docker-compose.desktop.yml"}, "artex"},
+		{"ghcr-desktop", []string{"../docker-compose.ghcr.yml", "../docker-compose.desktop.yml"}, "artex"},
+		{"orbstack", []string{"../docker-compose.yml", "../docker-compose.desktop.yml", "../docker-compose.orbstack.yml"}, "artex-data-init"},
+		{"egress", []string{"../docker-compose.yml", "../docker-compose.egress.yml"}, "egress-guard"},
+		{"ghidra", []string{"../docker-compose.yml", "../docker-compose.ghidra.yml"}, "ghidra"},
+		{"jepa", []string{"../docker-compose.yml", "../docker-compose.jepa.yml"}, "jepa"},
+		{"ghcr-jepa", []string{"../docker-compose.ghcr.yml", "../docker-compose.jepa.yml"}, "jepa"},
+		{"selinux", []string{"../docker-compose.yml", "../docker-compose.selinux.yml"}, "artex"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := renderComposeFiles(t, tc.files)
+			if _, ok := cfg.Services[tc.service]; !ok {
+				t.Fatalf("rendered compose has no %q service", tc.service)
+			}
+		})
+	}
+}
+
 func TestGHCRComposeLandlockSettings(t *testing.T) {
 	cfg := renderComposeFiles(t, []string{"../docker-compose.ghcr.yml"}, "ARTEX_LANDLOCK=required")
 	if got := cfg.Services["artex-runner"].Environment["ARTEX_LANDLOCK"]; got != "required" {
@@ -468,6 +530,7 @@ func TestComposeCostBudgetEnvForwarding(t *testing.T) {
 		"ARTEX_TASK_BUDGET_USD",
 		"ARTEX_INTENT_BUDGET_COST",
 		"ARTEX_INTENT_BUDGET_USD",
+		"ARTEX_BUDGET_CACHE_FACTOR",
 	}
 	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml"} {
 		raw, err := os.ReadFile("../" + file)
@@ -536,7 +599,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sock := filepath.Join(shortTempDir(t), "d.sock")
+			sock := filepath.Join(t.TempDir(), "docker.sock")
 			ln, err := net.Listen("unix", sock)
 			if err != nil {
 				t.Fatal(err)
@@ -574,7 +637,7 @@ func TestDockerBackendRejectsUnsafeExistingNetwork(t *testing.T) {
 // on a cached dead worker container, ensureTask removes it and creates a fresh
 // worker container rather than returning the stale ID.
 func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
-	sock := filepath.Join(shortTempDir(t), "docker.sock")
+	sock := filepath.Join(t.TempDir(), "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -647,7 +710,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 // TestDockerBackendWorkerPythonBytecodeEnv pins the worker env that keeps Python
 // from loading a __pycache__ shipped in /workspace.
 func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
-	sock := filepath.Join(shortTempDir(t), "docker.sock")
+	sock := filepath.Join(t.TempDir(), "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

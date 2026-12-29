@@ -583,7 +583,7 @@ func (s *Server) createAutoTaskHandler(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	s.launchTask(t, plan.Description+" "+plan.Goal, plan.SeedFirstIntent)
+	s.launchTask(t, plan.Description+" "+plan.Goal, plan.SeedFirstIntent, false)
 	if s.engine != nil {
 		s.engine.emitActivity(t, db.Activity{
 			Worker:  "autonomy",

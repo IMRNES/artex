@@ -13,6 +13,7 @@ import (
 // Pure: report_finding advertises counterevidence / confidence_rationale as
 // optional string properties.
 func TestReportFindingSchemaReasoningFieldsOptional(t *testing.T) {
+	t.Parallel()
 	schema := NewToolSet(nil, "").addFinding().InputSchema()
 	props, _ := schema["properties"].(map[string]any)
 	required, _ := schema["required"].([]string)
@@ -87,6 +88,7 @@ func (r *capturingInputRecorder) AppendFindingEvidence(int64, db.FindingEvidence
 }
 
 func TestReportFindingPopulatesEmptyName(t *testing.T) {
+	t.Parallel()
 	schema := NewToolSet(nil, "").addFinding().InputSchema()
 	required, _ := schema["required"].([]string)
 	if !slices.Contains(required, "name") {

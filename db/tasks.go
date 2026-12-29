@@ -6,10 +6,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 )
+
+const (
+	WorkerMemoryProfileStandard = "standard"
+	WorkerMemoryProfileHeavy    = "heavy"
+)
+
+// NormalizeWorkerMemoryProfile validates and defaults the task worker memory profile.
+func NormalizeWorkerMemoryProfile(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", WorkerMemoryProfileStandard:
+		return WorkerMemoryProfileStandard, nil
+	case WorkerMemoryProfileHeavy:
+		return WorkerMemoryProfileHeavy, nil
+	default:
+		return "", fmt.Errorf("invalid worker_memory_profile %q (want standard or heavy)", raw)
+	}
+}
 
 // Task is a row in the task registry (1:1 with an exploration).
 type Task struct {
@@ -79,7 +97,9 @@ type Task struct {
 	PauseReason string `json:"pause_reason,omitempty"`
 	// TaskMode selects existential goal completion ("goal", default) vs
 	// Active-SLAM exhaustive frontier coverage ("coverage").
-	TaskMode            string   `json:"task_mode"`
+	TaskMode string `json:"task_mode"`
+	// WorkerMemoryProfile is the immutable per-task worker memory profile.
+	WorkerMemoryProfile string   `json:"worker_memory_profile"`
 	CoverageProfile     string   `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
 }
@@ -110,10 +130,27 @@ func IsTerminal(status string) bool {
 // CreateTask creates an exploration + task in one transaction and returns the task.
 // timeoutSeconds is the task-level wall-clock budget (0 = no limit); deadline_at is
 // stamped later at first real run (see engine), not here.
-// MinPlanHeartbeatSeconds is the floor of the planner heartbeat interval = default = 10min.
-// Anything below it (including a missing 0 / negative / misconfigured small value) is
-// raised to 10min, to avoid hammering the planner.
-const MinPlanHeartbeatSeconds = 600
+
+// DefaultPlanHeartbeatSeconds is the planner heartbeat interval of a task that sets
+// none (10min), and the floor when MinPlanHeartbeatEnv is unset.
+const DefaultPlanHeartbeatSeconds = 600
+
+// MinPlanHeartbeatEnv lowers (or raises) the floor of the planner heartbeat for
+// tasks that need closer supervision. It never goes below lowestPlanHeartbeatFloor,
+// to avoid hammering the planner.
+const MinPlanHeartbeatEnv = "ARTEX_MIN_PLAN_HEARTBEAT_S"
+
+const lowestPlanHeartbeatFloor = 60
+
+// MinPlanHeartbeatSeconds is the floor of the planner heartbeat interval. A value
+// that is no number keeps the default.
+func MinPlanHeartbeatSeconds() int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(MinPlanHeartbeatEnv)))
+	if err != nil {
+		return DefaultPlanHeartbeatSeconds
+	}
+	return max(n, lowestPlanHeartbeatFloor)
+}
 
 // MaxTaskSourceCount bounds the amount of live inherited context one task can
 // pull into every planner/main-agent prompt. Inheritance is intentionally direct
@@ -157,11 +194,13 @@ func NormalizeTaskCompanyIDs(ids []int64) ([]int64, error) {
 	return normalized, nil
 }
 
-func normalizeHeartbeat(sec int) int {
-	if sec < MinPlanHeartbeatSeconds {
-		return MinPlanHeartbeatSeconds
+// NormalizePlanHeartbeat returns the heartbeat interval to use for sec: the default
+// when none is set, and never less than the floor.
+func NormalizePlanHeartbeat(sec int) int {
+	if sec <= 0 {
+		sec = DefaultPlanHeartbeatSeconds
 	}
-	return sec
+	return max(sec, MinPlanHeartbeatSeconds())
 }
 
 func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSeconds, planHeartbeatSeconds int) (*Task, error) {
@@ -184,14 +223,17 @@ type TaskCreateOptions struct {
 	LLMProfileIDs        []int64
 	TimeoutSeconds       int
 	PlanHeartbeatSeconds int
-	// PlanQuietMode is the per-task quiet-mode switch; nil = default on (#86).
+	// PlanQuietMode is the per-task quiet-mode switch; nil = default on (#86), off
+	// for a ctf task.
 	PlanQuietMode *bool
 	// CoverageEnabled is the "asset coverage" feature switch; nil=default on (true), letting
 	// creation paths that do not care about the switch (orchestration spawn, old API) keep the
 	// original behavior. Only web task creation can explicitly pass false to turn it off.
 	CoverageEnabled *bool
 	// TaskMode selects "goal" (default) or "coverage" (Active-SLAM frontier gating).
-	TaskMode            string
+	TaskMode string
+	// WorkerMemoryProfile selects the task worker memory profile (standard|heavy).
+	WorkerMemoryProfile string
 	CoverageProfile     string
 	CoverageRiskClasses []string
 	// InterceptRules are task-level asset interception rules, written into task_intercept_rules in the same transaction as the task at creation.
@@ -228,9 +270,9 @@ type TaskCreateOptions struct {
 	// caller task itself holds operator-approved links to; with no task caller
 	// nothing is auto-approved (#841, review 6154399166).
 	CompanyScopeCallerID int64
-	// Preset is the task's methodology preset id; the planner/worker inject its
-	// methodology block into the system prompt. Empty = none.
-	Preset string
+	Preset               string
+	// Launch holds the opt-in launch settings, stored with the origin node.
+	Launch TaskLaunchOptions
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -263,11 +305,12 @@ func (d *DB) CreateTaskWithContext(ctx context.Context, description, goal string
 	// it, and the seeded target asset is anchored to it as lineage (the asset graph
 	// is global and shared, not isolated per task). Being a fact (not a special 'begin' kind) lets every
 	// intent uniformly connect to a fact node, including the first ones.
-	originPayload, _ := json.Marshal(map[string]any{
-		"summary":     "Task origin: " + description + "; Goal: " + goal,
-		"description": description,
-		"goal":        goal,
-	})
+	originPayload, _ := json.Marshal(struct {
+		Summary     string `json:"summary"`
+		Description string `json:"description"`
+		Goal        string `json:"goal"`
+		TaskLaunchOptions
+	}{"Task origin: " + description + "; Goal: " + goal, description, goal, opts.Launch})
 	if _, err := tx.Exec(`
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
 VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); err != nil {
@@ -276,12 +319,20 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	if opts.TimeoutSeconds < 0 {
 		opts.TimeoutSeconds = 0
 	}
-	opts.PlanHeartbeatSeconds = normalizeHeartbeat(opts.PlanHeartbeatSeconds)
+	opts.PlanHeartbeatSeconds = NormalizePlanHeartbeat(opts.PlanHeartbeatSeconds)
+	workerMemoryProfile, err := NormalizeWorkerMemoryProfile(opts.WorkerMemoryProfile)
+	if err != nil {
+		return nil, err
+	}
+	opts.WorkerMemoryProfile = workerMemoryProfile
 	taskMode, coverageProfile, coverageRiskClasses, err := NormalizeTaskModeAndCoverage(opts.TaskMode, opts.CoverageProfile, opts.CoverageRiskClasses)
 	if err != nil {
 		return nil, err
 	}
-	coverageEnabled := opts.CoverageEnabled == nil || *opts.CoverageEnabled
+	coverageEnabled := taskMode != TaskModeCTF
+	if opts.CoverageEnabled != nil {
+		coverageEnabled = *opts.CoverageEnabled
+	}
 	if taskMode == TaskModeCoverage {
 		coverageEnabled = true
 	}
@@ -306,7 +357,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		id := opts.LLMProfileIDs[0]
 		active = &id
 	}
-	quietMode := true
+	quietMode := taskMode != TaskModeCTF
 	if opts.PlanQuietMode != nil {
 		quietMode = *opts.PlanQuietMode
 	}
@@ -321,6 +372,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		PlanQuietMode:       quietMode,
 		CoverageEnabled:     coverageEnabled,
 		TaskMode:            taskMode,
+		WorkerMemoryProfile: opts.WorkerMemoryProfile,
 		CoverageProfile:     coverageProfile,
 		CoverageRiskClasses: coverageRiskClasses,
 	}
@@ -337,10 +389,10 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	} else {
 		t.TargetGate = hasScope
 	}
-	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, preset, task_mode, coverage_profile, coverage_risk_classes, turbo)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, opts.Preset, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+	if err := tx.QueryRow(`INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, preset, task_mode, worker_memory_profile, coverage_profile, coverage_risk_classes, turbo)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19)
+RETURNING id, status, paused, created_at`,
+		opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, opts.Preset, taskMode, opts.WorkerMemoryProfile, coverageProfile, string(riskClassesJSON), opts.Turbo).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
@@ -602,12 +654,12 @@ func insertTaskLLMProfiles(tx scopeQuerier, taskID int64, profileIDs []int64) er
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(preset,''), COALESCE(pause_reason,''), COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(preset,''), COALESCE(pause_reason,''), COALESCE(task_mode,'goal'), COALESCE(worker_memory_profile,'standard'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.Preset, &t.PauseReason, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.Preset, &t.PauseReason, &t.TaskMode, &t.WorkerMemoryProfile, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {
@@ -615,6 +667,9 @@ func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	}
 	if t.TaskMode == "" {
 		t.TaskMode = TaskModeGoal
+	}
+	if t.WorkerMemoryProfile == "" {
+		t.WorkerMemoryProfile = WorkerMemoryProfileStandard
 	}
 	t.Pinned = t.PinnedAt != nil
 	return &t, nil
@@ -1210,6 +1265,9 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 		return result, err
 	}
 	if err := settleTaskTargetRequests(tx, id); err != nil {
+		return result, err
+	}
+	if err := deleteCoverageEpochs(tx, id); err != nil {
 		return result, err
 	}
 	if _, err := tx.Exec(`DELETE FROM tasks WHERE id=$1`, id); err != nil {

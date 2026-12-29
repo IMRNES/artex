@@ -7,6 +7,7 @@ package server
 // key nothing ever wrote, so every call reached the API without a credential.
 
 import (
+	"context"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +32,7 @@ func TestMintInternalTokenExportsEnv(t *testing.T) {
 		t.Fatal("mintInternalToken did not export FORANG_TOKEN")
 	}
 	// It must be the platform's own session token, not an arbitrary string.
-	if pr, err := s.principalForToken(tok); err != nil || pr.Username == "" {
+	if pr, err := s.principalForToken(context.Background(), tok); err != nil || pr.Username == "" {
 		t.Fatalf("minted token does not validate against the server: %v (%+v)", err, pr)
 	}
 }

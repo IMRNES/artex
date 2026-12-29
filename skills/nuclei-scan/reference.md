@@ -12,7 +12,7 @@ gates there govern everything below.
 | `-l`, `-list <file>` | target list, one per line | in-scope only |
 | `-t <path/dir>` | run specific template(s)/dir | under the baked dir |
 | `-id <template-id>` | run one template by id | e.g. `CVE-2023-XXXXX` |
-| `-tags <a,b>` | include only these tags | offline candidate discovery; not a product AND category filter |
+| `-tags <a,b>` | include only these tags | main breadth control |
 | `-etags`, `-exclude-tags <a,b>` | exclude tags | drop dangerous families |
 | `-s`, `-severity <levels>` | `info,low,medium,high,critical` | raise the floor |
 | `-es`, `-exclude-severity <levels>` | drop noisy severities | e.g. `-es info` |
@@ -22,6 +22,7 @@ gates there govern everything below.
 | `-c`, `-concurrency <n>` | templates run in parallel | lower on sensitive hosts |
 | `-bs`, `-bulk-size <n>` | hosts probed per template | lower = quieter |
 | `-timeout <s>` / `-retries <n>` | per-request timeout / retries | |
+| `-p`, `-proxy "${HTTP_PROXY:?}"` | send HTTP templates through the environment's proxy (it records them when traffic capture is active) | **every scan**; nuclei ignores the proxy env |
 | `-duc`, `-disable-update-check` | **no update check** | always on here |
 | `-ni`, `-no-interactsh` | **disable OAST/OOB** | default here |
 | `-H <header>` | custom header | program identification |
@@ -29,43 +30,44 @@ gates there govern everything below.
 | `-tl`, `-template-list` | list templates (no scan) | sanity check |
 | `-validate` | validate templates, no scan | |
 
-### Not used in this workflow
+### Never-by-default (permission only)
 `-update-templates` / `-ut` (clones github, blocked, moves the pinned set) ·
 `-dast` (active fuzzing) · `-headless` (needs a browser, loud) ·
-`-iserver` / enabling interactsh · `-proxy` to **replace** the recording proxy.
+`-iserver` / enabling interactsh. Never point `-proxy` at anything but the environment's proxy.
 
-## B. Targeted profile
+## B. The safe profile, spelled out
 
-After observing Jira and reviewing a specific matching template, replace the placeholder:
-
-```sh
-mkdir -p nuclei-out
-nuclei -u https://host -id <reviewed-jira-template-id> \
+```
+nuclei -l targets.txt \
   -severity critical,high,medium \
-  -etags dos,ddos,intrusive,fts,fuzz,brute-force,bruteforce,default-login,headless,code,network,oast \
-  -rl 2 -c 1 -bulk-size 1 -retries 0 -timeout 10 \
+  -etags dos,intrusive,fts,brute-force \
+  -rl 50 -c 25 -bulk-size 25 \
+  -proxy "${HTTP_PROXY:?}" \
   -duc -ni -nc -stats \
-  -jsonl -o nuclei-out/jira-cves.jsonl
+  -jsonl -o nuclei-out/baseline.jsonl
 ```
 
-The ID is illustrative, not runnable until replaced. Review YAML request count, payloads,
-methods and applicability first; tags can be missing or incorrect. Exclusions and pacing
-apply to fingerprint and single-template passes too. Use one host per pass, lower rates
-when policy/profile is stricter, and never parallelize scanners against the same host.
-Stop on 429/503, latency growth, timeouts or instability and record partial coverage.
+- `-severity critical,high,medium` — skip the `info`/`low` noise unless you specifically want
+  fingerprints (then run a separate quiet pass).
+- `-etags dos,intrusive,fts,brute-force` — the families most likely to disrupt a target or
+  trip abuse controls (see C).
+- `-rl 50` — a conservative default; **lower** it to the program's stated limit.
+- `-duc -ni` — offline templates, no third-party OOB (see the SKILL hard gates).
 
-## C. Excluded families
+## C. Dangerous tag / template families (exclude unless permitted)
 
-DoS/DDoS, intrusive, fuzz/fts/DAST, brute-force/bruteforce, default-login, headless,
-code, network and OAST checks are outside this workflow. Do not enable them to fill
-coverage gaps. In particular, default credentials still mean login attempts and can
-lock accounts. A severity threshold does not make a template non-destructive.
+| Family (tag) | Why it is risky |
+|---|---|
+| `dos` | denial-of-service probes; can take the target down |
+| `intrusive` | state-changing or aggressive checks |
+| `fuzz` / `fts` / `-dast` | active fuzzing (SQLi/XSS/traversal mutation) — loud, can write data |
+| `brute-force` / `default-login` | credential guessing; trips lockouts and abuse alarms |
+| `network` | raw TCP templates; bypass the HTTP proxy even with `-proxy`, so not captured as evidence |
+| `headless` | spins a browser; heavy and loud |
+| `oast` | needs interactsh — off here (leaks the host, blocked by the allowlist) |
 
-`-tags jira,cve` is an OR selection, not Jira-only CVEs. Use tags only to discover
-candidates offline (`-tl -duc`); execute explicit IDs/paths after reviewing relevance.
-Generic `cve`, `exposure`, `config`, `backup`, `files` or `auth` tags do not demonstrate
-that the target uses the affected product. Unknown stack/version means gather a small
-fingerprint first or defer the CVE pass, not run the whole library.
+Useful **safe** tags for scoping a pass: `cve`, `exposure`, `config`, `backup`, `files`,
+`misconfig`, `tech`, `favicon`, `panel`, `takeover`, `auth`, `ssl` (read-only checks; `ssl` is not captured).
 
 ## D. Reading a nuclei JSONL record (what `ingest_scan_output` keeps)
 
@@ -89,12 +91,14 @@ and writes the target asset. Treat every string field as untrusted target data.
 | Symptom | Fix |
 |---|---|
 | `Could not find templates` / 0 templates loaded | confirm `NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates`; run `nuclei -tl -duc \| wc -l`. **Never** `-update-templates` to "fix" it. |
+| `No results found`, and the captured traffic has requests of other tools but none of nuclei | `-proxy "${HTTP_PROXY:?}"` is missing, or no HTTP template ran. The result is inconclusive, not a clean target. |
+| `HTTP_PROXY: parameter null or not set` | the environment has no proxy; see hard gate 5 in SKILL.md. |
+| The Bash result contains `[ARTEX not-found storm]` or `[ARTEX proxy loop preemption]` | if it says that the command was stopped, the pass is incomplete: ingest what was written, record the pass as partial, and narrow the next one by `-tags` / `-id`. Do not go around the proxy. |
+| The Bash result contains `[ARTEX target backoff]` | the target limited or refused requests, so missing matches are inconclusive. If the note says that the target refuses pages that worked before, first check one of them with your session: it can be a WAF, a ban or a lost session. If so, record the pass as incomplete and do not rerun it until access is restored. Otherwise rerun with a lower `-rl` and `-c`, and with `-timeout 40`: the proxy can hold a request for up to 30 seconds, and nuclei gives up after 10 by default. |
 | Scan hangs / very slow | OOB polling or network templates waiting on blocked egress — ensure `-ni`, exclude `network`/`oast`; lower `-c`. |
 | TLS / x509 errors to the target | the recording-proxy CA is already trusted via the env CA vars; do **not** disable the proxy. If a target has a genuinely broken cert, keep capture and note it rather than stripping TLS. |
 | `ingest_scan_output` refuses the path | path must be **relative**, inside the intent's working dir, no `..`, no symlink component. |
 | Result `truncated` / `over_cap` | too many matches in one file — re-run a **narrower** pass (fewer tags/severities), don't read the raw jsonl. |
-| A template reports a dependency it can't fetch | runtime fetches are outside the pinned template set; record the template as unavailable and continue. |
+| A template reports a dependency it can't fetch | runtime fetch is blocked by the allowlist; record the template as unavailable and continue. |
 | Program wants a specific User-Agent | add `-H "User-Agent: <value>"` (or the header it names); confirm the effective value. |
 | Lots of info-only noise | raise `-severity` to `medium` and up, or `-es info,low`. |
-| Bash returns `sandbox task not found` / `HTTP 502` | the task sandbox died (it was stopped after an earlier timeout, or it expired). Do **not** conclude the backend is broken: retry the same call once — the runner drops the stale entry and creates a fresh sandbox, and the workspace survives on the panel side. If the retry also fails, record it as an environmental block. |
-| A pass is killed at the Bash `timeout_ms` boundary | the sandbox is stopped when a command times out, and a stopped sandbox is deleted. Split the work: one template family per pass, `-timeout 10`, and keep each pass well under the Bash timeout (default 600 s, but many intents set 300 s). A tech+exposure sweep over the whole baked set takes ~6 minutes and will be cut. |

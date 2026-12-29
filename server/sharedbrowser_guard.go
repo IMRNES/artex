@@ -13,7 +13,6 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/google/uuid"
 )
@@ -263,6 +262,14 @@ func bareBrowserToolName(name string) string {
 	return name
 }
 
+func sharedBrowserToolBaseName(name string) string {
+	return bareBrowserToolName(name)
+}
+
+func blockedSharedBrowserSandboxTool(name string) bool {
+	return blockedSharedBrowserTool(name)
+}
+
 func blockedSharedBrowserTool(name string) bool {
 	switch bareBrowserToolName(name) {
 	case "browser_run_code_unsafe", "browser_file_upload", "browser_upload_file",
@@ -289,6 +296,9 @@ type sharedBrowserTool struct {
 
 func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if blockedSharedBrowserTool(t.Name()) {
+		if agent.SandboxRequired() && blockedSharedBrowserSandboxTool(sharedBrowserToolBaseName(t.Name())) {
+			return actool.Errorf("tool is disabled for the shared browser in sandbox mode"), nil
+		}
 		return actool.Errorf("tool is disabled for the shared browser"), nil
 	}
 	if err := rejectSharedBrowserFilesystemArgs(t.Name(), in); err != nil {
@@ -444,11 +454,7 @@ func sharedBrowserArgNonEmpty(v any) bool {
 // gate, which refuses file://, chrome:// and the like, and the target gate that
 // the caller applies afterwards.
 func sandboxCheckBrowserInput(ctx context.Context, toolName string, raw json.RawMessage) error {
-	info, _ := agent.ResolveSandboxRunInfo(ctx)
-	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
-	if err != nil {
-		return fmt.Errorf("invalid task egress policy: %w", err)
-	}
+	policy := agent.SandboxEgressPolicy(ctx)
 	urls := extractBrowserInputURLs(toolName, raw)
 	for _, u := range urls {
 		if err := policy.CheckURL(ctx, u); err != nil {
@@ -519,11 +525,14 @@ func (t *sharedBrowserTool) AcceptsRawInput() bool {
 // and returns a copy of the MCP row pointed at that authenticated endpoint plus
 // a revoke callback for cleanup. ok is false when the browser could not start.
 func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPServer, ri agent.RunInfo, holder string) (*db.MCPServer, bool, func()) {
+	if b == nil || m == nil {
+		return nil, false, nil
+	}
 	args := jsonStrSlice(m.Args)
 	proxy, caCertPath := browserMCPProxy(args, jsonStrMap(m.Env))
 	scope := browserProfileScope(ri)
-	taskID := ""
-	if ri.TaskID != 0 {
+	taskID := strings.TrimSpace(agent.TrafficTaskIDFrom(ctx))
+	if taskID == "" && ri.TaskID != 0 {
 		taskID = fmt.Sprint(ri.TaskID)
 	}
 	fail := func(err error) (*db.MCPServer, bool, func()) {
@@ -531,6 +540,12 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 			// Explicit headed mode must not silently run the stock private
 			// headless browser when the shared display/browser is unavailable.
 			logExecOnce("[browser] shared browser unavailable in headed mode, browser tools disabled: %v", err)
+			return nil, false, nil
+		}
+		if agent.SandboxRequired() {
+			// Required sandbox mode must not fall back to an unguarded browser
+			// when the task-proxied shared browser cannot be prepared.
+			logExecOnce("[browser] shared browser unavailable in sandbox mode, browser tools disabled: %v", err)
 			return nil, false, nil
 		}
 		logSharedBrowserFallback(err)

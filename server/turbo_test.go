@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -149,11 +152,10 @@ func TestTargetGatePostureCountsTurbo(t *testing.T) {
 	}
 }
 
-// N. A Turbo task's accepted target still answers to the sandbox policy: an
-// operator block rule the task's policy carries refuses the URL and nothing
-// leaves. Full-auto mode removed the scope gate in f69ede45, so an out-of-scope
-// URL is no longer the refusal here; the block rule is what survives.
-func TestTurboDoesNotOpenSandboxEgress(t *testing.T) {
+// N1. Turbo mode auto-approves normal targets into task_scope (so sandbox
+// egress refreshes dynamically without repeated scope banners) while STILL
+// refusing loopback/IMDS/neverCIDRs and explicit global/task asset block rules.
+func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: true})
@@ -167,11 +169,14 @@ func TestTurboDoesNotOpenSandboxEgress(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Operator scope that covers loopback and IMDS. AddOperatorScope accepts these ranges, so Turbo's hard
-	// denies must hold inside the operator's scope (3b and 4).
+	// Operator scope that covers loopback and IMDS using permitted /16 prefixes,
+	// so Turbo's hard denies must still hold inside the operator's scope (3b and 4).
 	coverHardDenied := func(id int64) {
 		t.Helper()
-		for _, cidr := range []string{"127.0.0.0/8", "169.254.0.0/16"} {
+		if _, err := g.m.pg.Assets().AddOperatorScope(id, "cidr", "127.0.0.0/8", "operator"); err == nil || !strings.Contains(err.Error(), "network too broad") {
+			t.Fatalf("AddOperatorScope(cidr, 127.0.0.0/8) = %v, want network too broad error", err)
+		}
+		for _, cidr := range []string{"127.0.0.0/16", "169.254.0.0/16"} {
 			if _, err := g.m.pg.Assets().AddOperatorScope(id, "cidr", cidr, "operator"); err != nil {
 				t.Fatal(err)
 			}
@@ -207,7 +212,6 @@ func TestTurboDoesNotOpenSandboxEgress(t *testing.T) {
 	for _, bad := range []struct{ kind, val string }{
 		{"ip", "127.0.0.1"},
 		{"ip", "169.254.169.254"},
-		{"cidr", "0.0.0.0/0"},
 		{"subdomain", "portal.gov"},
 		{"subdomain", "blocked.example.com"},
 		{"subdomain", "api.other-company.example"},
@@ -215,6 +219,11 @@ func TestTurboDoesNotOpenSandboxEgress(t *testing.T) {
 	} {
 		if ts, err := g.m.pg.Assets().AddAgentScope(taskID, bad.kind, bad.val, "must stay blocked", "agent"); err != nil || ts.ApprovedByOperator {
 			t.Fatalf("AddAgentScope(%s, %s) should stay unapproved: %+v, %v", bad.kind, bad.val, ts, err)
+		}
+	}
+	for _, broad := range []string{"0.0.0.0/0", "127.0.0.0/8", "::/0"} {
+		if ts, err := g.m.pg.Assets().AddAgentScope(taskID, "cidr", broad, "too broad", "agent"); err == nil || !strings.Contains(err.Error(), "network too broad") {
+			t.Fatalf("AddAgentScope(cidr, %s) = (%+v, %v), want network too broad error", broad, ts, err)
 		}
 	}
 	// 3. Even if Turbo pins loopback at the target gate, loopback is NEVER promoted into task_scope.
@@ -261,13 +270,186 @@ func TestTurboDoesNotOpenSandboxEgress(t *testing.T) {
 	}
 
 	sandboxRequired(t)
-	sctx := agent.WithSandboxRunInfo(ctx, agent.SandboxRunInfo{TaskID: task.ID, ScopeDomains: []string{"allowed.example"},
-		DenyRules: []sandbox.DenyRule{{Kind: "exact_ip", Pattern: "127.0.0.1"}}})
+	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID)
+	sctx := agent.WithSandboxRunInfo(ctx, info)
+	sctx = sandbox.WithResolver(sctx, func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "app.example.com":
+			return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+		case "blocked.example.com":
+			return []netip.Addr{netip.MustParseAddr("203.0.113.11")}, nil
+		case "portal.gov":
+			return []netip.Addr{netip.MustParseAddr("203.0.113.12")}, nil
+		default:
+			return nil, fmt.Errorf("unknown test host %s", host)
+		}
+	})
+	pol := agent.SandboxEgressPolicy(sctx)
+	if addr, err := pol.ResolveAndCheck(sctx, "app.example.com"); err != nil || addr != netip.MustParseAddr("203.0.113.10") {
+		t.Fatalf("Turbo-promoted domain not allowed by sandbox egress: addr=%v err=%v", addr, err)
+	}
+	if addr, err := pol.ResolveAndCheck(sctx, "10.20.30.40"); err != nil || addr != netip.MustParseAddr("10.20.30.40") {
+		t.Fatalf("Turbo-promoted lab IP not allowed by sandbox egress: addr=%v err=%v", addr, err)
+	}
+	for _, denied := range []string{"127.0.0.1", "169.254.169.254", "blocked.example.com", "portal.gov"} {
+		if addr, err := pol.ResolveAndCheck(sctx, denied); err == nil {
+			t.Fatalf("hard-denied/blocked target %q was allowed by sandbox egress: %v", denied, addr)
+		}
+	}
 	out := runHTTPSpec(t, sctx, map[string]any{"method": "GET", "url": srv.URL + "/secret"})
 	if !out.IsError || !strings.Contains(out.Flatten(), "egress denied") {
-		t.Fatalf("rule-blocked URL of a Turbo task not refused: isError=%v text=%q", out.IsError, out.Flatten())
+		t.Fatalf("loopback URL of a Turbo task not refused: isError=%v text=%q", out.IsError, out.Flatten())
 	}
 	if n := hits.Load(); n != 0 {
-		t.Fatalf("blocked server received %d request(s)", n)
+		t.Fatalf("loopback canary server received %d request(s)", n)
+	}
+
+	// 4. Toggling turbo: true via PATCH /api/tasks/{id} promotes pending rows inside the operator's scope and keeps
+	// out-of-scope, blocked and loopback rows unapproved.
+	plain := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: false})
+	plainID, _ := strconv.ParseInt(plain.ID, 10, 64)
+	if _, err := g.m.pg.Assets().AddOperatorScope(plainID, "root_domain", "example.com", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	coverHardDenied(plainID)
+	if _, err := g.m.pg.Assets().AddAgentScope(plainID, "subdomain", "pending.example.com", "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.m.pg.Assets().AddAgentScope(plainID, "subdomain", "elsewhere.example.org", "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.m.pg.Assets().AddAgentScope(plainID, "subdomain", "agency.gov", "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.m.pg.Assets().AddAgentScope(plainID, "ip", "127.0.0.1", "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := g.do(t, "PATCH", "/api/tasks/"+plain.ID, `{"turbo":true}`); code != 200 || body["turbo"] != true {
+		t.Fatalf("PATCH turbo=true: %d %v", code, body)
+	}
+	plainInfo := taskSandboxRunInfo(g.m.pg, t.TempDir(), plain.ID)
+	gotDomains := append([]string(nil), plainInfo.ScopeDomains...)
+	sort.Strings(gotDomains)
+	if strings.Join(gotDomains, ",") != "example.com,pending.example.com" {
+		t.Fatalf("after PATCH turbo=true, sandbox scope domains = %v; want example.com and pending.example.com", plainInfo.ScopeDomains)
+	}
+	gotCIDRs := append([]string(nil), plainInfo.ScopeCIDRs...)
+	sort.Strings(gotCIDRs)
+	if strings.Join(gotCIDRs, ",") != "127.0.0.0/16,169.254.0.0/16" {
+		t.Fatalf("after PATCH turbo=true, sandbox scope cidrs = %v; want only the operator rows 127.0.0.0/16 and 169.254.0.0/16", plainInfo.ScopeCIDRs)
+	}
+	if found, approved := hostApproved(plainID, "127.0.0.1"); !found || approved {
+		t.Fatalf("after PATCH turbo=true, task_scope 127.0.0.1: found=%v approved=%v; want a pending row", found, approved)
+	}
+}
+
+// N2. Non-Turbo tasks preserve strict operator-only scope approval: agent and
+// auto scope rows stay unapproved and blocked by sandbox egress until an
+// operator explicitly approves them.
+func TestNonTurboStillRequiresOperatorScopeApproval(t *testing.T) {
+	g := newGateServer(t)
+	on := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: false})
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+
+	if ts, err := g.m.pg.Assets().AddAgentScope(taskID, "subdomain", "agent.example.com", "agent", "agent"); err != nil || ts.ApprovedByOperator {
+		t.Fatalf("non-turbo AddAgentScope = %+v, %v; want unapproved", ts, err)
+	}
+	if err := g.m.pg.Assets().AddAutoScope(taskID, "subdomain", "auto.example.com", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	sandboxRequired(t)
+	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID)
+	if len(info.ScopeDomains) != 0 || len(info.ScopeCIDRs) != 0 {
+		t.Fatalf("non-turbo task opened sandbox egress without operator approval: domains=%v cidrs=%v", info.ScopeDomains, info.ScopeCIDRs)
+	}
+	ctx := sandbox.WithResolver(agent.WithSandboxRunInfo(context.Background(), info), func(_ context.Context, host string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.50")}, nil
+	})
+	pol := agent.SandboxEgressPolicy(ctx)
+	if _, err := pol.ResolveAndCheck(ctx, "agent.example.com"); err == nil {
+		t.Fatal("non-turbo unapproved agent domain allowed by sandbox egress")
+	}
+
+	// Operator approval opens egress cleanly.
+	if _, err := g.m.pg.Assets().AddOperatorScope(taskID, "subdomain", "agent.example.com", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if addr, err := pol.ResolveAndCheck(ctx, "agent.example.com"); err != nil || addr != netip.MustParseAddr("203.0.113.50") {
+		t.Fatalf("operator-approved domain not allowed after reload: addr=%v err=%v", addr, err)
+	}
+}
+
+// O. Conversation Turbo API (POST/GET/PATCH) and spawn_task inheritance from
+// tasks and conversations.
+func TestConversationTurboHTTPAndSpawnInheritance(t *testing.T) {
+	g := newGateServer(t)
+
+	// POST /api/conversations defaults turbo=true when omitted, honours explicit false.
+	code, body := g.do(t, "POST", "/api/conversations", `{"agent_key":"auto","title":"default turbo"}`)
+	if code != 200 || body["turbo"] != true {
+		t.Fatalf("POST conversation default: %d %v", code, body)
+	}
+	convID := int64(body["id"].(float64))
+	t.Cleanup(func() { _ = g.m.pg.DeleteConversation(convID) })
+
+	code, body = g.do(t, "POST", "/api/conversations", `{"agent_key":"auto","title":"turbo off","turbo":false}`)
+	if code != 200 || body["turbo"] != false {
+		t.Fatalf("POST conversation turbo=false: %d %v", code, body)
+	}
+	convOffID := int64(body["id"].(float64))
+	t.Cleanup(func() { _ = g.m.pg.DeleteConversation(convOffID) })
+
+	// PATCH /api/conversations/{id} toggles turbo live.
+	code, body = g.do(t, "PATCH", fmt.Sprintf("/api/conversations/%d", convID), `{"turbo":false}`)
+	if code != 200 || body["turbo"] != false {
+		t.Fatalf("PATCH conversation turbo=false: %d %v", code, body)
+	}
+	if g.m.pg.ConversationTurbo(convID) {
+		t.Fatal("ConversationTurbo still true after PATCH false")
+	}
+	code, body = g.do(t, "PATCH", fmt.Sprintf("/api/conversations/%d", convID), `{"turbo":true}`)
+	if code != 200 || body["turbo"] != true {
+		t.Fatalf("PATCH conversation turbo=true: %d %v", code, body)
+	}
+	if !g.m.pg.ConversationTurbo(convID) {
+		t.Fatal("ConversationTurbo still false after PATCH true")
+	}
+
+	// spawn_task inherits caller Turbo setting (defaulting to true when unspecified).
+	turboOnTask := g.newTask(t, db.TaskCreateOptions{Turbo: true})
+	turboOffTask := g.newTask(t, db.TaskCreateOptions{Turbo: false})
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want bool
+	}{
+		{"turbo-on task", intercept.WithTargetScope(context.Background(), turboOnTask.targetScope(0)), true},
+		{"turbo-off task", intercept.WithTargetScope(context.Background(), turboOffTask.targetScope(0)), false},
+		{"turbo-on conversation", intercept.WithTargetScope(context.Background(), intercept.TargetScope{
+			ConversationID: convID, Turbo: func() bool { return g.m.pg.ConversationTurbo(convID) },
+		}), true},
+		{"turbo-off conversation", intercept.WithTargetScope(context.Background(), intercept.TargetScope{
+			ConversationID: convOffID, Turbo: func() bool { return g.m.pg.ConversationTurbo(convOffID) },
+		}), false},
+		{"no scope defaults true", context.Background(), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, _ := json.Marshal(map[string]any{"description": "spawn " + tc.name, "goal": gateTestGoal})
+			res, err := g.s.toolSpawnTask().Call(tc.ctx, in, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			childID, ok := strings.CutPrefix(res.Flatten(), "task created: ")
+			if !ok {
+				t.Fatalf("spawn_task result: %q", res.Flatten())
+			}
+			g.cleanupTask(t, childID)
+			child, found := g.m.Task(childID)
+			if !found || child.targetScope(0).Turbo() != tc.want {
+				t.Fatalf("spawned task turbo=%v, want %v", child.targetScope(0).Turbo(), tc.want)
+			}
+		})
 	}
 }

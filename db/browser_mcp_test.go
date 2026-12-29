@@ -8,6 +8,7 @@ import (
 )
 
 func TestRewriteStockNpxBrowserMCP(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		command     string
@@ -126,6 +127,7 @@ func TestRewriteStockNpxBrowserMCP(t *testing.T) {
 }
 
 func TestRewriteBrowserMCPRow(t *testing.T) {
+	t.Parallel()
 	cmd, args, ok := rewriteBrowserMCPRow("playwright-mcp", []string{"--headless"})
 	if !ok || cmd != browserMCPCommand || !slices.Equal(args, []string{"--headless", "--browser", "chromium"}) {
 		t.Fatalf("missing --browser: ok=%v %q %q", ok, cmd, args)
@@ -154,6 +156,7 @@ func TestRewriteBrowserMCPRow(t *testing.T) {
 }
 
 func TestRewriteStockNpxBrowserMCPDoesNotAliasInput(t *testing.T) {
+	t.Parallel()
 	in := []string{"@playwright/mcp", "--headless"}
 	orig := slices.Clone(in)
 	_, out, ok := rewriteStockNpxBrowserMCP("npx", in)

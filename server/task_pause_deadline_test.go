@@ -119,7 +119,7 @@ func TestPauseShiftsTaskDeadlineOnResume(t *testing.T) {
 	time.Sleep(paused)
 
 	// Admission out of the paused state (a paused task keeps its lifecycle status).
-	if err := m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, false); err != nil {
+	if err := m.ApplyTaskAdmission(task.ID, "running", "running", false, "resume", false, false, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -338,6 +338,7 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 // invalidates any predecessor token, and a stale exit cannot clear the
 // replacement marker.
 func TestDeadlineCoordinatorRearmedAfterDoneRevival(t *testing.T) {
+	t.Parallel()
 	task := newTestTaskHandle("41", "done")
 	task.updateLifecycle(func(s *taskLifecycleState) {
 		s.TimeoutSeconds = 600
@@ -399,6 +400,9 @@ func TestQueuedDoneRevivalSettlesAtDeadlineBeforeDequeue(t *testing.T) {
 	// context, so nothing dequeues the revived task during the test.
 	g.s.archiveWG.Wait()
 	<-g.s.side.done
+	// The bounded activity-replay retry reads s.ctx from its own goroutine and is
+	// tracked by startupWG; swapping the context under it is a data race.
+	g.s.startupWG.Wait()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	g.s.ctx = ctx

@@ -108,27 +108,8 @@ func (s *Server) startFindingRetestInternal(ctx context.Context, id int64, notes
 	if f == nil {
 		return nil, false, 404, errors.New("finding not found")
 	}
-	a, err := pg.GetAgentByKey(db.FindingRetestAgentKey)
-	if err != nil {
-		return nil, false, 500, err
-	}
-	if a == nil || !a.Enabled {
-		return nil, false, 409, errors.New("the vulnerability retest agent does not exist or is not enabled; configure retester under Agent management")
-	}
-	for _, key := range []string{"get_finding_retest_context", "record_finding_retest_result"} {
-		t, err := pg.GetTool(key)
-		if err != nil {
-			return nil, false, 500, err
-		}
-		if t == nil || !t.Enabled || !slices.Contains(t.Agents, a.Key) {
-			return nil, false, 409, errors.New("enable and bind the tool for the retest agent: " + key)
-		}
-	}
-	if s.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
-		return nil, false, 503, errors.New(s.chatUnavailableReason())
-	}
-	if s.ctx.Err() != nil {
-		return nil, false, 503, errors.New("server is shutting down")
+	if code, reason := s.retestUnavailable(); code != 0 {
+		return nil, false, code, errors.New(reason)
 	}
 	retest, conv, created, err := pg.CreateFindingRetest(ctx, id, notes)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -145,6 +126,35 @@ func (s *Server) startFindingRetestInternal(ctx context.Context, id int64, notes
 		s.runConversation(conv, retest.InitialMessage(), busyKey)
 	}
 	return retest, created, 200, nil
+}
+
+// retestUnavailable returns why no retest can start now, as an HTTP status and
+// its message, or 0.
+func (s *Server) retestUnavailable() (int, string) {
+	pg := s.m.pg
+	a, err := pg.GetAgentByKey(db.FindingRetestAgentKey)
+	if err != nil {
+		return 500, err.Error()
+	}
+	if a == nil || !a.Enabled {
+		return 409, "the vulnerability retest agent does not exist or is not enabled; configure retester under Agent management"
+	}
+	for _, key := range []string{"get_finding_retest_context", "record_finding_retest_result"} {
+		t, err := pg.GetTool(key)
+		if err != nil {
+			return 500, err.Error()
+		}
+		if t == nil || !t.Enabled || !slices.Contains(t.Agents, a.Key) {
+			return 409, "enable and bind the tool for the retest agent: " + key
+		}
+	}
+	if s.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
+		return 503, s.chatUnavailableReason()
+	}
+	if s.ctx.Err() != nil {
+		return 503, "server is shutting down"
+	}
+	return 0, ""
 }
 
 // Both tools derive the finding from server-owned conversation context. Tool
@@ -173,6 +183,9 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 						}
 					}
 				}
+				if room := r.CleanRoom(); room != nil && r.Active() {
+					return s.cleanRoomContext(ctx, r, *room, constraints)
+				}
 				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
 			}),
 		wrTool("record_finding_retest_result", "Save the single conclusion for the current retest session; the original vulnerability evidence and report stay unchanged. When the session ends successfully with a fixed verdict, the system automatically sets the vulnerability status to Fixed; other verdicts keep the original status. Evidence from this actual check is required; when it cannot be confirmed, state the blocking reason. negative_control is required for reproduced and fixed verdicts: record the equivalent benign/baseline check; without one the result is rejected, so use inconclusive when no control could be run.",
@@ -193,6 +206,9 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				}
 				if strings.TrimSpace(a.Evidence) == "" {
 					return actool.Errorf("evidence is required"), nil
+				}
+				if a.Verdict == "fixed" && cleanRoomFrom(ctx) != nil {
+					return actool.Errorf("a clean-room session records reproduced or inconclusive: one failed attempt does not show a fix"), nil
 				}
 				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, a.Evidence, a.NegativeControl); err != nil {
 					return actool.Errorf(err.Error()), nil

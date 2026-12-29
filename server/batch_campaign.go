@@ -158,7 +158,7 @@ Prioritise checking for unauthenticated access / default credentials / known vul
 		}
 		// seed + background goal decomposition + engine.Run, the same post-create flow as server.go createTask.
 		// admitTask enforces concurrency slots itself; tasks beyond the limit queue automatically.
-		s.launchTask(t, targets[i].URL+" "+goal, false)
+		s.launchTask(t, targets[i].URL+" "+goal, false, false)
 
 		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 		targets[i].TaskID = &taskID

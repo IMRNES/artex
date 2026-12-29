@@ -91,14 +91,31 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			emitted := false
 			var held []llm.StreamEvent // message_start events not yet passed on
 			var failed error
+			var refusedReason string // failover-eligible refusal still being drained
+			var refusalSeen bool     // a refusal stop reason arrived on this attempt
 			for ev, err := range m.Prov.Stream(ctx, req) {
-				if err != nil && !emitted && shouldFailover(ctx, err) {
+				if refusedReason != "" {
+					// Drain the refused turn so the per-profile recorder still sees
+					// message_stop and records the attempt before the chain moves on.
+					continue
+				}
+				if err != nil && !emitted && tryNext(ctx, lastErr, err) {
 					failed = err
 					break // safe window: nothing reached the caller yet
 				}
 				if err == nil && !emitted && ev.Type == llm.SEMessageStart {
 					held = append(held, ev)
 					continue
+				}
+				if err == nil && ev.Type == llm.SEMessageDelta && llmpolicy.IsRefusalStop(ev.StopReason) {
+					refusalSeen = true
+					if !emitted && i+1 < len(order) {
+						// A provider refusal on HTTP 200 is the same situation as a
+						// content-policy 400 error: another model may accept the
+						// request. Only fail over before any output reaches the caller.
+						refusedReason = ev.StopReason
+						continue
+					}
 				}
 				emitted = true
 				for _, h := range held {
@@ -114,30 +131,42 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 					return // terminal error already handed to the caller
 				}
 			}
+			if refusedReason != "" {
+				// The provider is healthy and declined the request, so leave its
+				// breaker state untouched (neither trip nor clear).
+				n := order[i+1]
+				slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
+					"to_profile", n.Name, "to_model", n.Model, "reason", refusalReason(refusedReason))
+				continue
+			}
 			if failed == nil {
 				for _, h := range held {
 					if !yield(h, nil) {
 						return
 					}
 				}
-				p.health.RecordCall(ctx, m.ID, true, false, nil) // completed: Pass
+				if !refusalSeen {
+					p.health.RecordCall(ctx, m.ID, true, false, nil) // completed: Pass
+				}
 				return
 			}
-			lastErr = failed
+			if !tooLarge(lastErr) {
+				lastErr = failed
+			}
 			if tripped, msg := p.health.RecordCall(ctx, m.ID, true, false, failed); tripped {
 				slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
 			}
 			if i+1 < len(order) {
 				n := order[i+1]
 				slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
-					"to_profile", n.Name, "to_model", n.Model, "reason", trimErr(failed))
+					"to_profile", n.Name, "to_model", n.Model, "reason", logReason(failed))
 			}
 		}
 		if lastErr == nil {
 			lastErr = ErrExhausted
 		}
-		slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", trimErr(lastErr))
-		yield(llm.StreamEvent{}, fmt.Errorf("%w: %v", ErrExhausted, lastErr))
+		slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", logReason(lastErr))
+		yield(llm.StreamEvent{}, exhausted(lastErr))
 	}
 }
 
@@ -174,31 +203,45 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 			err = llmpolicy.MarkThinkingCompatibilityRetried(err)
 		}
 		if err == nil {
+			if llmpolicy.IsRefusalStop(sr) {
+				// A provider refusal on HTTP 200 is the provider's policy, not an
+				// outage: do not touch breaker health. Retry on the next member
+				// when there is one; otherwise surface the refusal unchanged.
+				if i+1 < len(order) {
+					n := order[i+1]
+					slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
+						"to_profile", n.Name, "to_model", n.Model, "reason", refusalReason(sr))
+					continue
+				}
+				return msg, sr, total, nil
+			}
 			p.health.RecordCall(ctx, m.ID, false, false, nil) // Pass
 			return msg, sr, total, nil
 		}
-		if !shouldFailover(ctx, err) {
+		if !tryNext(ctx, lastErr, err) {
 			// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
 			// without tripping health. RecordCall clears state on provider 4xx
 			// responses while leaving breaker state untouched on ctx cancellation.
 			p.health.RecordCall(ctx, m.ID, false, false, err)
 			return llm.Message{}, "", total, err
 		}
-		lastErr = err
+		if !tooLarge(lastErr) {
+			lastErr = err
+		}
 		if tripped, msg := p.health.RecordCall(ctx, m.ID, false, false, err); tripped {
 			slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
 		}
 		if i+1 < len(order) {
 			n := order[i+1]
 			slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
-				"to_profile", n.Name, "to_model", n.Model, "reason", trimErr(err))
+				"to_profile", n.Name, "to_model", n.Model, "reason", logReason(err))
 		}
 	}
 	if lastErr == nil {
 		lastErr = ErrExhausted
 	}
-	slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", trimErr(lastErr))
-	return llm.Message{}, "", total, fmt.Errorf("%w: %w", ErrExhausted, lastErr)
+	slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", logReason(lastErr))
+	return llm.Message{}, "", total, exhausted(lastErr)
 }
 
 // order picks the members to try, in order: skip those in a cooling-off window
@@ -255,6 +298,31 @@ func statusOf(err error) int {
 	return llmpolicy.HTTPStatus(err.Error())
 }
 
+// tooLarge reports a 413 from the endpoint or its gateway.
+func tooLarge(err error) bool { return err != nil && statusOf(err) == 413 }
+
+// exhausted wraps the error of a chain in which every profile failed. The harness
+// recognizes a 413 only as "status 413", so the other spellings that statusOf
+// accepts ("HTTP/1.1 413") are reported in that form too.
+func exhausted(last error) error {
+	if tooLarge(last) {
+		return fmt.Errorf("%w: status 413: %w", ErrExhausted, last)
+	}
+	return fmt.Errorf("%w: %w", ErrExhausted, last)
+}
+
+// tryNext reports whether the chain moves on after err. Once a profile has
+// answered 413 (last), a later failure of any kind only ends that attempt: the
+// caller must still get the 413, because the harness compacts the context on it
+// and the smaller request may then fit the profile that sent it. A compatibility
+// rejection that was already retried ends the chain with or without a 413 before it.
+func tryNext(ctx context.Context, last, err error) bool {
+	if llmpolicy.IsThinkingCompatibilityRetried(err) {
+		return false
+	}
+	return shouldFailover(ctx, err) || tooLarge(last) && !isContextErr(ctx, err)
+}
+
 // shouldFailover reports whether err justifies trying the next profile.
 //
 // Never fails over on context cancellation — that's the user stopping a task or a
@@ -297,6 +365,8 @@ func shouldFailover(ctx context.Context, err error) bool {
 		return isContentPolicyRefusal(err) || llmpolicy.IsQuotaExhaustedMessage(err.Error())
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
+	case code == 413:
+		return true // the body limit belongs to this endpoint or its gateway; another profile may take the request
 	case code >= 500:
 		return true
 	}
@@ -344,6 +414,29 @@ func isHardFailure(err error) bool {
 		return true
 	}
 	return false
+}
+
+// refusalReason describes a provider refusal stop reason for failover logs.
+// IsRefusalStop only matches fixed provider values, so no request text is quoted.
+func refusalReason(stopReason string) string {
+	return "provider refused (stop_reason=" + stopReason + ")"
+}
+
+// logReason is trimErr for the logs of the chain, without the provider's text when
+// the request itself was rejected: that text can quote the request. These errors
+// are the 413, a content refusal and, once a 413 moved the chain on, the other
+// request errors.
+func logReason(err error) string {
+	if tooLarge(err) {
+		return "status 413: request too large"
+	}
+	if isContentPolicyRefusal(err) {
+		return "content refused by the provider"
+	}
+	if !shouldFailover(context.Background(), err) {
+		return fmt.Sprintf("status %d: request rejected", statusOf(err))
+	}
+	return trimErr(err)
 }
 
 // trimErr shortens an error for logs/UI — provider bodies can be long.

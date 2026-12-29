@@ -380,7 +380,7 @@ func (s *Server) caCreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[codeaudit] upload %s → audit task #%s (source %s)", b.UploadID, t.ID, rel)
-	s.launchTask(t, goal, false)
+	s.launchTask(t, goal, false, false)
 	writeJSON(w, 201, map[string]any{"task_id": t.ID, "name": taskName, "source": rel})
 }
 

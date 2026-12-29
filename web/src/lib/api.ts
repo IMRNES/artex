@@ -163,8 +163,12 @@ export { ApiError, ForbiddenError } from "@/lib/api-fetch";
 
 export const TARGET_GATE_POSTURE_REFRESH_EVENT = "artex:target-gate-posture-refresh";
 
+function isTaskCreation(method: string | undefined, path: string): boolean {
+  return method === "POST" && (path === "/tasks" || path === "/tasks-heavy");
+}
+
 function changesTargetGatePosture(method: string | undefined, path: string): boolean {
-  if (method === "POST" && path === "/tasks") return true;
+  if (isTaskCreation(method, path)) return true;
   if (method === "PATCH" && /^\/tasks\/[^/]+$/.test(path)) return true;
   if (method === "DELETE" && /^\/tasks\/[^/]+$/.test(path)) return true;
   if (method === "PATCH" && /^\/tasks\/[^/]+\/goals\/[^/]+$/.test(path)) return true;
@@ -200,7 +204,13 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
   }
   if (r.status === 204) return undefined as T;
-  return r.json();
+  try {
+    return await r.json();
+  } catch (error) {
+    // A task may already exist. Let createTask handle an unreadable 2xx like a 204.
+    if (isTaskCreation(init?.method, path)) return undefined as T;
+    throw error;
+  }
 }
 
 // sseUrl builds a URL for Server-Sent Events streams.
@@ -414,6 +424,8 @@ export type TaskJepaView = {
 
 type ProfileReload = { active_profile_reload?: "applied" | "inactive" | "failed" };
 
+export class UnconfirmedTaskCreationError extends Error {}
+
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
@@ -454,13 +466,19 @@ export const api = {
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 
   // ---- tasks ----
+  // A long goal is an excerpt here (goal_truncated); task() has the full text.
   tasks: (companyId: number | null = null) =>
-    get<{ tasks: Task[]; active: string }>(`/tasks${companyId ? `?company=${companyId}` : ""}`).then((r) => ({
-      tasks: arr(r.tasks),
-      active: r.active ?? "",
-    })),
+    get<{ tasks: Task[]; active: string }>(`/tasks?goal=excerpt${companyId ? `&company=${companyId}` : ""}`).then(
+      (r) => ({
+        tasks: arr(r.tasks),
+        active: r.active ?? "",
+      }),
+    ),
+  // IDs of the tasks whose full goal contains the query, ignoring case.
+  searchTaskGoals: (query: string, signal?: AbortSignal) =>
+    http<{ ids: string[] | null }>(`/tasks/search?q=${encodeURIComponent(query)}`, { signal }).then((r) => arr(r.ids)),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
-  createTask: (input: {
+  createTask: async (input: {
     name?: string;
     categoryId?: number;
     description: string;
@@ -473,14 +491,17 @@ export const api = {
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
-    taskMode?: "goal" | "coverage";
+    taskMode?: "goal" | "coverage" | "ctf";
+    workerMemoryProfile?: "standard" | "heavy";
     coverageProfile?: CoverageProfile;
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
-  }) =>
-    post<Task>("/tasks", {
+  }) => {
+    // A pre-profile panel would silently ignore an extra field on POST /tasks.
+    const heavy = input.workerMemoryProfile === "heavy";
+    const task = await post<Task>(heavy ? "/tasks-heavy" : "/tasks", {
       name: input.name ?? "",
       category_id: input.categoryId ?? null,
       description: input.description,
@@ -494,12 +515,29 @@ export const api = {
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
       task_mode: input.taskMode, // undefined is dropped by JSON.stringify: backend defaults to "goal"
+      worker_memory_profile: heavy ? "heavy" : undefined,
       coverage_profile: input.taskMode === "coverage" ? input.coverageProfile : undefined,
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
-    }),
+    });
+    const profile = task?.worker_memory_profile;
+    const confirmed = heavy ? profile === "heavy" : profile === undefined || profile === "standard";
+    if (typeof task?.id !== "string" || !task.id.trim() || !confirmed) {
+      throw new UnconfirmedTaskCreationError(
+        heavy
+          ? t("The server did not confirm the heavy profile. Check the task list before retrying.")
+          : t("Task creation could not be confirmed. Check the task list before retrying."),
+      );
+    }
+    return task;
+  },
+  workerMemoryProfiles: (signal?: AbortSignal) =>
+    http<{ standard_mib?: number; heavy_mib?: number; heavy_available?: boolean; sandbox_required?: boolean }>(
+      "/sandbox/worker-memory-profiles",
+      { signal },
+    ),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
@@ -574,7 +612,7 @@ export const api = {
       items: arr(response.items),
     }));
   },
-  taskArchive: (id: number) => get<TaskArchive>(`/task-archives/${id}`),
+  taskArchive: (id: number) => http<TaskArchive>(`/task-archives/${id}`, { cache: "no-store" }),
   archiveTask: (id: string) => post<TaskArchive>(`/tasks/${id}/archive`),
   archiveTasks: (taskIds: string[]) =>
     post<{ items: ArchiveBatchItem[] }>("/tasks/archive/batch", { task_ids: taskIds }),
@@ -1000,6 +1038,7 @@ export const api = {
       severity?: Severity;
       status?: FindingStatus;
       report_state?: FindingReportState;
+      cvss_vector?: string; // canonical CVSS v3.1 base vector; "" clears it
     },
   ) => patch<Finding>(`/exploration/findings/${id}`, fields),
   // Delete a vulnerability: removes the findings record + the source exploration node (gone from the findings list, the task findings tab, and the exploration graph together).
@@ -1051,10 +1090,11 @@ export const api = {
       assets: r.assets ?? {},
     }));
   },
-  activity: (task?: string, opts?: { intent?: string; since?: number; limit?: number }) => {
+  activity: (task?: string, opts?: { intent?: string; since?: number; latest?: boolean; limit?: number }) => {
     const q = new URLSearchParams();
     if (task) q.set("task", task);
     if (opts?.intent) q.set("intent", opts.intent);
+    if (opts?.latest) q.set("latest", "1");
     if (opts?.since) q.set("since", String(opts.since));
     if (opts?.limit) q.set("limit", String(opts.limit));
     return get<{ items: Activity[]; cursor: number }>(`/exploration/activity?${q.toString()}`).then((r) => ({
@@ -1113,6 +1153,7 @@ export const api = {
     method = "",
     q = "",
     opts: {
+      taskId?: string;
       body?: string;
       path?: string;
       status?: string;
@@ -1125,13 +1166,15 @@ export const api = {
       sort?: string;
       order?: string;
       company?: number | null;
+      signal?: AbortSignal;
     } = {},
   ) =>
-    get<TrafficResp>(
+    http<TrafficResp>(
       `/traffic?page=${page}&size=${size}` +
         (host ? `&host=${encodeURIComponent(host)}` : "") +
         (method && method !== "all" ? `&method=${encodeURIComponent(method)}` : "") +
         (q ? `&q=${encodeURIComponent(q)}` : "") +
+        (opts.taskId ? `&task_id=${encodeURIComponent(opts.taskId)}` : "") +
         (opts.body ? `&body=${encodeURIComponent(opts.body)}` : "") +
         (opts.path ? `&path=${encodeURIComponent(opts.path)}` : "") +
         (opts.status && opts.status !== "all" ? `&status=${encodeURIComponent(opts.status)}` : "") +
@@ -1143,6 +1186,7 @@ export const api = {
         (opts.sort ? `&sort=${encodeURIComponent(opts.sort)}` : "") +
         (opts.order ? `&order=${encodeURIComponent(opts.order)}` : "") +
         (opts.company ? `&company=${opts.company}` : ""),
+      { signal: opts.signal },
     ),
   trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
   // One page of a WebSocket/SSE exchange's messages, in order.
@@ -1185,6 +1229,7 @@ export const api = {
       host?: string;
       method?: string;
       q?: string;
+      taskId?: string;
       body?: string;
       path?: string;
       status?: string;
@@ -1202,6 +1247,7 @@ export const api = {
     if (opts.host) qs.set("host", opts.host);
     if (opts.method && opts.method !== "all") qs.set("method", opts.method);
     if (opts.q) qs.set("q", opts.q);
+    if (opts.taskId) qs.set("task_id", opts.taskId);
     if (opts.body) qs.set("body", opts.body);
     if (opts.path) qs.set("path", opts.path);
     if (opts.status && opts.status !== "all") qs.set("status", opts.status);
@@ -1238,7 +1284,7 @@ export const api = {
     URL.revokeObjectURL(objectUrl);
     return { exported, matched, truncated, truncatedReason };
   },
-  trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
+  trafficHosts: (signal?: AbortSignal) => http<{ hosts: TrafficHost[] }>(`/traffic/hosts`, { signal }),
   trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
   trafficDeleteHosts: (hosts: string[]) => del<{ deleted: number }>(`/traffic/hosts`, { hosts }),
   // Purges every exchange and compacts the index; `reclaimed` is the bytes of
@@ -1603,9 +1649,9 @@ export const api = {
     post<{ items: { id: number; ok: boolean; error?: string }[] }>("/conversations/delete/batch", { ids }),
   // Incremental tail: steps after `since` (id ASC) — live poll + post-send fetch.
   conversationMessages: (id: number, since = 0) =>
-    get<{ items: Activity[]; cursor: number; running: boolean }>(`/conversations/${id}/messages?since=${since}`).then(
-      (r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running }),
-    ),
+    get<{ items: Activity[]; cursor: number; running: boolean; hasMore: boolean }>(
+      `/conversations/${id}/messages?since=${since}`,
+    ).then((r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running, hasMore: !!r.hasMore })),
   // Reverse pagination: the latest `limit` steps (before=0) or the page of older
   // steps ending before id `before`. hasMore = still-older steps exist.
   conversationHistory: (id: number, before = 0, limit = 200) => {
@@ -1798,6 +1844,8 @@ export const api = {
 
   // ---- intercept pending (ask) ----
   interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
+  // How many approvals wait, without their (large) contents.
+  interceptPendingCount: () => get<{ count: number }>("/intercept/pending/count").then((r) => r.count),
   interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
   interceptDecide: (id: number, decision: "allowed" | "denied", allowEgress = false) =>
     post<{ ok: boolean; egress_granted?: string[]; egress_error?: string }>(`/intercept/pending/${id}/decide`, {

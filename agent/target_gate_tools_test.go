@@ -10,8 +10,10 @@ import (
 // graph, assets, findings, goals). The target gate must find no target in
 // their input: an intent or a finding that mentions a URL is not a connection.
 // The gate scans every tool it does not know, so a domain tool added here has
-// to be added to the gate's list of tools without a target.
+// to be added to the gate's list of tools without a target. py_exec is the
+// exception: its code connects to the targets it names, so the gate has to read it.
 func TestDomainToolsDeclareNoTarget(t *testing.T) {
+	t.Parallel()
 	seeds := BuiltinToolSeeds()
 	if len(seeds) < 20 {
 		t.Fatalf("only %d domain tools found", len(seeds))
@@ -21,17 +23,11 @@ func TestDomainToolsDeclareNoTarget(t *testing.T) {
 	if targets := intercept.ExtractTargets("a_tool_the_gate_does_not_know", input); len(targets) == 0 {
 		t.Fatal("control: the input names targets, and an unknown tool is scanned")
 	}
-	networkDomainTools := map[string]bool{
-		"dns_lookup": true, "tls_inspect": true, "waf_detect": true,
-		// FORANG network-facing tools (they connect to a declared target)
-		"port_scan": true, "dir_scan": true,
-		"repeater_send": true, "repeater_capture": true, "web_screenshot": true,
-		"webshell_exec": true, "webshell_privesc": true, "webshell_plugin": true,
-		"auto_escalate": true, "fingerprint": true, "run_poc_verify": true,
-		"c2_exec": true, "c2_tasks": true,
-	}
 	for _, seed := range seeds {
-		if networkDomainTools[seed.Key] {
+		if seed.Key == pyExecToolName {
+			if targets := intercept.ExtractTargets(seed.Key, []byte(`{"code":"urllib.request.urlopen('https://app.example.com:8443/')"}`)); len(targets) != 1 {
+				t.Errorf("%s: the gate reads targets %+v from its code, want one", seed.Key, targets)
+			}
 			continue
 		}
 		if targets := intercept.ExtractTargets(seed.Key, input); len(targets) != 0 {

@@ -22,6 +22,7 @@ func (g *gateFixture) ctx() context.Context {
 // rendered target is not even parsed: nothing is read, resolved or logged, and
 // a URL the gate could not read passes too, as it did before the gate.
 func TestRenderedGateOffTouchesNothing(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	for name, ctx := range map[string]context.Context{
@@ -47,6 +48,7 @@ func TestRenderedGateOffTouchesNothing(t *testing.T) {
 // The target of a rendered URL is read as net/http dials it: the host of the
 // parsed URL, the explicit port, else the default of the scheme.
 func TestRenderedURLTarget(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		raw  string
 		want Target
@@ -82,6 +84,7 @@ func TestRenderedURLTarget(t *testing.T) {
 // A rendered URL whose target cannot be read is blocked: no lookup, no
 // request, one decided row that records the URL.
 func TestRenderedURLWithoutTargetFailsClosed(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	for n, raw := range []string{"http://a b/", "http:///path", "app.example.com/path", "http://app.example.com:99999/"} {
 		res := GateRenderedURL(g.ctx(), "probe_http", raw)
@@ -103,30 +106,31 @@ func TestRenderedURLWithoutTargetFailsClosed(t *testing.T) {
 	}
 }
 
-// A scope without an interceptor is not a reason to block a readable target:
-// the rendered gate returns an empty result for it. A URL whose target cannot
-// be read is still refused with TARGET_GATE_UNAVAILABLE, and that check runs
-// before the interceptor is consulted, so it survives full-auto mode: the tool
-// must not run something the panel cannot even describe.
-func TestRenderedGateWithoutInterceptorPasses(t *testing.T) {
+// A gated scope without the interceptor that owns the gate cannot decide: the
+// call is blocked, never let through.
+func TestRenderedGateWithoutInterceptorFailsClosed(t *testing.T) {
+	t.Parallel()
 	ctx := WithTargetScope(context.Background(), TargetScope{TaskID: "7", Enabled: func() bool { return true }})
 	for name, res := range map[string]TargetResult{
-		"url":       GateRenderedURL(ctx, "probe", appURL),
-		"command":   GateRenderedCommand(ctx, "probe", "curl "+appURL),
-		"no target": GateRenderedCommand(ctx, "probe", "ls -la"),
+		"url":            GateRenderedURL(ctx, "probe", appURL),
+		"unreadable url": GateRenderedURL(ctx, "probe", "http://a b/"),
+		"command":        GateRenderedCommand(ctx, "probe", "curl "+appURL),
 	} {
-		if res != (TargetResult{}) {
-			t.Errorf("%s: %+v, want nothing", name, res)
+		if res.Code != TargetGateUnavailable {
+			t.Errorf("%s: %+v, want %s", name, res, TargetGateUnavailable)
 		}
 	}
-	if res := GateRenderedURL(ctx, "probe", "http://a b/"); res.Code != TargetGateUnavailable {
-		t.Errorf("unreadable url: %+v, want %s", res, TargetGateUnavailable)
+	// A command that names no target needs no gate.
+	if res := GateRenderedCommand(ctx, "probe", "ls -la"); res != (TargetResult{}) {
+		t.Errorf("no target: %+v, want nothing", res)
 	}
 }
 
-// The rendered target is not decided: no block rule, no resolution and no pin
-// affects it. The old test asserted the opposite for every one of them.
-func TestRenderedTargetIgnoresTheGateDecision(t *testing.T) {
+// The rendered target goes through the same decision as a target at the hook:
+// block rules, resolution, pins. A pinned target passes, a blocked one is
+// blocked without a request.
+func TestRenderedTargetUsesTheGateDecision(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.store.approve(TargetRequest{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"203.0.113.7"}})
@@ -144,43 +148,37 @@ func TestRenderedTargetIgnoresTheGateDecision(t *testing.T) {
 		}
 	}
 
-	// A name that does not resolve is not decided either: the rendered gate does
-	// not resolve anything, so a failure there cannot block the tool.
-	g.res.mu.Lock()
+	g.pin("down.example", 443, "203.0.113.20") // a name the gate resolves
 	g.res.errs["down.example"] = context.DeadlineExceeded
-	g.res.mu.Unlock()
-	if res := GateRenderedURL(g.ctx(), "probe", "https://down.example/"); res != (TargetResult{}) {
-		t.Fatalf("unresolvable: %+v, want nothing", res)
+	if res := GateRenderedURL(g.ctx(), "probe", "https://down.example/"); res.Code != TargetResolveFailed || res.Host != "down.example" {
+		t.Fatalf("unresolvable: %+v", res)
 	}
-	// A block rule that names the host does not block the rendered target.
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "app.example.com"}}
 	for name, res := range map[string]TargetResult{
 		"url":     GateRenderedURL(g.ctx(), "probe", appURL),
 		"command": GateRenderedCommand(g.ctx(), "probe", "curl "+appURL),
 	} {
-		if res != (TargetResult{}) {
-			t.Errorf("%s: %+v, want nothing", name, res)
+		if res.Code != TargetRuleBlocked || res.Host != "app.example.com" || res.Port != 443 {
+			t.Errorf("%s: %+v, want %s on the pinned host", name, res, TargetRuleBlocked)
 		}
 	}
-	// Nothing was resolved and nothing was logged: the decision is not run.
-	if g.res.total() != 0 || len(g.store.logged) != 0 {
-		t.Fatalf("%d lookups, %d rows; want none", g.res.total(), len(g.store.logged))
+	if !strings.Contains(strings.Join(g.store.outcomes(), " "), "denied/rule_blocked") {
+		t.Fatalf("rows = %v, want the block logged", g.store.outcomes())
 	}
 }
 
-// The unquoted rendering is still accepted as an argument, and it changes
-// nothing: neither spelling is blocked, because no rule is consulted.
-func TestRenderedCommandIgnoresExtraReadings(t *testing.T) {
+// The shell quoting of a parameter inside a host name hides the name from the
+// command-string rules; the reading without the quoting is read as well.
+func TestRenderedCommandReadsTheUnquotedRendering(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "api.example.com"}}
 	quoted := "curl http://'api'.example.com:8080/"
 	if res := GateRenderedCommand(g.ctx(), "probe", quoted); res != (TargetResult{}) {
-		t.Fatalf("quoted: %+v, want nothing", res)
+		t.Fatalf("quoted only: %+v; the rules were expected to miss the name", res)
 	}
-	if res := GateRenderedCommand(g.ctx(), "probe", quoted, "curl http://api.example.com:8080/"); res != (TargetResult{}) {
-		t.Fatalf("with the unquoted reading: %+v, want nothing", res)
-	}
-	if g.res.total() != 0 || len(g.store.logged) != 0 {
-		t.Fatalf("%d lookups, %d rows; want none", g.res.total(), len(g.store.logged))
+	res := GateRenderedCommand(g.ctx(), "probe", quoted, "curl http://api.example.com:8080/")
+	if res.Code != TargetRuleBlocked || res.Host != "api.example.com" || res.Port != 8080 {
+		t.Fatalf("with the unquoted reading: %+v, want %s on api.example.com:8080", res, TargetRuleBlocked)
 	}
 }

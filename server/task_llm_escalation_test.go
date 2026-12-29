@@ -26,6 +26,7 @@ func TestEscalationAdvancesAfterConsecutiveFailures(t *testing.T) {
 	sameProviderRetryBackoff = func(int) time.Duration { return 0 }
 	t.Cleanup(func() { sameProviderRetryBackoff = origBackoff })
 	resetLLMFailStreaksForTest()
+	defer withZeroRetryBackoff()()
 	prov := &failingProvider{err: errors.New("boom: upstream 500")}
 	profile := int64(7)
 	nextProfile := int64(8)

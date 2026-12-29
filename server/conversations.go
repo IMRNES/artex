@@ -334,12 +334,19 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	// whole transcript in one response.
 	if sv := q.Get("since"); sv != "" {
 		since, _ := strconv.ParseInt(sv, 10, 64)
-		items, cursor, err := pg.ConvActivityList(c.ID, since, 1000)
+		const limit = 1000
+		items, cursor, err := pg.ConvActivityList(c.ID, since, limit+1)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false})
+		// The lookahead belongs to the next page, even after the turn ends.
+		hasMore := len(items) > limit
+		if hasMore {
+			items = items[:limit]
+			cursor = items[limit-1].ID
+		}
+		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore})
 		return
 	}
 
@@ -516,8 +523,14 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, so
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
 	ctx = withTriggerMeta(ctx, meta.depth, meta.originAgent)
 	// A triggered chat turn acts on behalf of the task(s) that fired it. Attach
-	// them as a server-owned value (never from tool arguments) so finding tools
-	// can scope writes to the originating task; no source task = no task context.
+	// them as a server-owned value (never from tool arguments) so finding and
+	// orchestration tools can scope access to the originating task; no source
+	// task = no task context. Mark Triggered so triggered runs never inherit
+	// manual cross-task privileges even when sourceTaskIDs is empty.
+	ri := agent.RunInfoFrom(ctx)
+	ri.AgentKey = c.AgentKey
+	ri.Triggered = true
+	ctx = agent.WithRunInfo(ctx, ri)
 	ctx = agent.WithSourceTasks(ctx, sourceTaskIDs)
 	s.conversationWG.Add(1)
 	defer s.conversationWG.Done()
@@ -558,6 +571,9 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				log.Printf("[conv %d] seal retest: %v", c.ID, err)
 			}
 			return
+		}
+		if r != nil {
+			ctx = agent.WithTrafficTaskID(ctx, "retest-"+strconv.FormatInt(c.ID, 10))
 		}
 		if r != nil && r.Status == "pending" {
 			defer func() {
@@ -744,6 +760,10 @@ func (s *Server) StartTriggeredRunFrom(ctx context.Context, sourceAgent, agentKe
 	if a, err := s.m.pg.GetAgentByKey(agentKey); err == nil && a != nil && !a.Enabled {
 		log.Printf("[trigger] dropping %s: agent is disabled", agentKey)
 		return
+	}
+
+	if agentKey == "reporter" && s.m.ctfTask(strconv.FormatInt(taskID, 10)) {
+		return // no automatic report in ctf mode; the reporter can still be asked by hand
 	}
 	cfg := s.readTriggerBehavior(agentKey) // DB read BEFORE the lock (never under queueMu)
 	// A conversation triggered by a gated task is gated (the flag only, never pins).

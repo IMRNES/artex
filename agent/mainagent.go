@@ -110,7 +110,7 @@ Do not fabricate findings; answer only from real data returned by tools.`
 
 func mainAgentSystem(goal, dataDir, _ string) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + untrustedContentTail(body) + mainAgentWorkerLivenessRule
+	return body + untrustedContentTail(body) + mainAgentWorkerLivenessRule + delegatedModeRule + sandboxDNSBlock()
 }
 
 // mainAgentWorkerLivenessRule is code-owned so existing database-stored prompt

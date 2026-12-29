@@ -2,41 +2,58 @@ package agent
 
 import (
 	"database/sql"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-// execTraversable reports why the executor identity (testExecID) could not reach
-// dir, or nil when it can. The executor has no supplementary groups, so every
-// component from the filesystem root down has to grant execute to "other".
-func execTraversable(dir string) error {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	for p := abs; ; {
-		fi, err := os.Stat(p)
+var (
+	agentTestCAOnce sync.Once
+	agentTestCAPEM  []byte
+	agentTestCAErr  error
+)
+
+// openTestTraffic opens an isolated traffic.Traffic instance in dir using a
+// per-process cached 2048-bit RSA CA so tests avoid repeating RSA keygen on
+// every temporary traffic directory.
+func openTestTraffic(t *testing.T, dir, addr string) (*traffic.Traffic, error) {
+	t.Helper()
+	agentTestCAOnce.Do(func() {
+		seedDir, err := os.MkdirTemp("", "artex-agent-ca-seed-*")
 		if err != nil {
-			return fmt.Errorf("%s: %w", p, err)
+			agentTestCAErr = err
+			return
 		}
-		if !fi.IsDir() {
-			return fmt.Errorf("%s: not a directory", p)
+		defer os.RemoveAll(seedDir)
+		tr, err := traffic.Open(seedDir, "127.0.0.1:0")
+		if err != nil {
+			agentTestCAErr = err
+			return
 		}
-		if fi.Mode().Perm()&0o001 == 0 {
-			return fmt.Errorf("%s: mode %04o grants no execute to other", p, fi.Mode().Perm())
-		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			return nil
-		}
-		p = parent
+		_ = tr.Close()
+		agentTestCAPEM, agentTestCAErr = os.ReadFile(filepath.Join(seedDir, "_ca", "mitmproxy-ca.pem"))
+	})
+	if agentTestCAErr != nil {
+		return nil, agentTestCAErr
 	}
+	caDir := filepath.Join(dir, "_ca")
+	if err := os.MkdirAll(caDir, 0o700); err != nil {
+		return nil, err
+	}
+	pemPath := filepath.Join(caDir, "mitmproxy-ca.pem")
+	if err := os.WriteFile(pemPath, agentTestCAPEM, 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(pemPath, 0o600); err != nil {
+		return nil, err
+	}
+	return traffic.Open(dir, addr)
 }
 
 // TestMain acquires a PostgreSQL advisory lock (7337741002) for the entire
@@ -47,33 +64,13 @@ func TestMain(m *testing.M) {
 	// directory of their own, so a session they start never writes the host's
 	// <temp>/norma. It is world-writable and sticky like /tmp: MkdirTemp makes it
 	// 0700, which an executor process could not traverse.
-	//
-	// The executor runs as uid 10001, so every directory between the temp dir and
-	// the filesystem root must be traversable by "other". TMPDIR is inherited, and
-	// a TMPDIR below a 0700 home (a root shell with TMPDIR=/root/.hermes/cache/scratch
-	// is the usual case) leaves a component only root can pass, which shows up as
-	// a spurious EACCES in the executor tests. Fall back to /tmp in that case
-	// rather than running them against a directory the executor cannot reach.
-	tmpBase := ""
-	if dir := os.TempDir(); execTraversable(dir) == nil {
-		tmpBase = dir
-	} else if execTraversable("/tmp") == nil {
-		tmpBase = "/tmp"
-		log.Printf("test temp directory %s is unreachable by uid %d; using /tmp", dir, testExecID)
-	} else {
-		log.Fatalf("no temp directory reachable by uid %d: %s is not, /tmp is not", testExecID, os.TempDir())
-	}
-	tmp, err := os.MkdirTemp(tmpBase, "artex-test-tmp-")
+	tmp, err := os.MkdirTemp("", "artex-test-tmp-")
 	if err != nil {
 		log.Fatalf("test temp directory: %v", err)
 	}
 	if err := os.Chmod(tmp, 0o777|os.ModeSticky); err != nil {
 		os.RemoveAll(tmp)
 		log.Fatalf("test temp directory: %v", err)
-	}
-	if err := execTraversable(tmp); err != nil {
-		os.RemoveAll(tmp)
-		log.Fatalf("test temp directory %s is unreachable by uid %d: %v", tmp, testExecID, err)
 	}
 	os.Setenv("TMPDIR", tmp)
 	// run removes the temp directory on every exit path: os.Exit runs no defer.

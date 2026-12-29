@@ -273,7 +273,7 @@ func (s *Server) evaluateFollowUpForTask(ctx context.Context, taskID int64, desc
 		_ = s.m.pg.SetParentRef(cid, taskIDStr)
 	}
 	s.autonomy.SetTaskStrategy(child.ID, plan.SupervisorStrategy)
-	s.launchTask(child, plan.Description+" "+plan.Goal, plan.SeedFirstIntent)
+	s.launchTask(child, plan.Description+" "+plan.Goal, plan.SeedFirstIntent, false)
 
 	s.autonomy.RecordDecision(AutonomyDecision{
 		Kind:      "orchestrate",

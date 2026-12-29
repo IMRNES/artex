@@ -100,6 +100,7 @@ func TestSandboxHTTPTransportOpensRecordingProxyHop(t *testing.T) {
 // full-auto mode (f69ede45), so the metadata and loopback addresses are admitted
 // for their address; a block rule is the control that remains.
 func TestSandboxHTTPToolRecordingProxyRedirectStillChecked(t *testing.T) {
+	t.Parallel()
 	pol, err := sandbox.NewEgressPolicy("custom-http-recording", []string{"allowed.example"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)

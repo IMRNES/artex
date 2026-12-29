@@ -325,15 +325,37 @@ func (s *Server) interceptToggleRule(w http.ResponseWriter, r *http.Request) {
 
 // --- pending (ask) ---
 
-// interceptPendingDTO is a pending row plus its risk score. The embedded row
-// keeps every existing JSON field; the score is computed on read, never stored.
+// interceptPendingDTO is a pending row plus its risk score and canonical
+// effective command. The embedded row keeps every existing JSON field; derived
+// fields are computed on read, never stored.
 type interceptPendingDTO struct {
 	db.InterceptPending
-	Risk intercept.RiskReport `json:"risk"`
+	Risk             intercept.RiskReport `json:"risk"`
+	EffectiveCommand string               `json:"effective_command,omitempty"`
 }
 
 func pendingDTO(p db.InterceptPending) interceptPendingDTO {
-	return interceptPendingDTO{InterceptPending: p, Risk: intercept.ScoreRisk(p.ToolName, p.ToolInput)}
+	return interceptPendingDTO{
+		InterceptPending: p,
+		Risk:             intercept.ScoreRisk(p.ToolName, p.ToolInput),
+		EffectiveCommand: intercept.EffectiveCommand(p.ToolName, p.ToolInput),
+	}
+}
+
+type interceptApprovalRowDTO struct {
+	db.InterceptApprovalRow
+	EffectiveCommand string `json:"effective_command,omitempty"`
+}
+
+func approvalRowDTOs(rows []db.InterceptApprovalRow) []interceptApprovalRowDTO {
+	out := make([]interceptApprovalRowDTO, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, interceptApprovalRowDTO{
+			InterceptApprovalRow: row,
+			EffectiveCommand:     intercept.EffectiveCommand(row.ToolName, row.ToolInput),
+		})
+	}
+	return out
 }
 
 func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
@@ -351,6 +373,21 @@ func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
 		out = append(out, pendingDTO(p))
 	}
 	writeJSON(w, 200, map[string]any{"pending": out})
+}
+
+// interceptPendingCount answers how many approvals interceptListPending would
+// list, for the badge of the side menu.
+func (s *Server) interceptPendingCount(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	count, err := pg.CountPendingIntercepts(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"count": count})
 }
 
 func (s *Server) interceptGetOne(w http.ResponseWriter, r *http.Request) {
@@ -386,7 +423,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 		if items == nil {
 			items = []db.InterceptApprovalRow{}
 		}
-		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
+		writeJSON(w, 200, map[string]any{"items": approvalRowDTOs(items), "total": len(items)})
 		return
 	}
 	page, size := interceptPageParams(q)
@@ -398,7 +435,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 	if items == nil {
 		items = []db.InterceptApprovalRow{}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
+	writeJSON(w, 200, map[string]any{"items": approvalRowDTOs(items), "total": total, "page": page, "page_size": size})
 }
 
 func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
@@ -421,7 +458,7 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 		if items == nil {
 			items = []db.InterceptApprovalRow{}
 		}
-		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
+		writeJSON(w, 200, map[string]any{"items": approvalRowDTOs(items), "total": len(items)})
 		return
 	}
 	page, size := interceptPageParams(q)
@@ -433,7 +470,7 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []db.InterceptApprovalRow{}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
+	writeJSON(w, 200, map[string]any{"items": approvalRowDTOs(items), "total": total, "page": page, "page_size": size})
 }
 
 func interceptFilterParams(q url.Values) (db.InterceptApprovalFilter, error) {
@@ -495,6 +532,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	// On a target request "allowed" pins the addresses the request displayed.
 	// Every human decision records who took it and from where.
 	var granted []string
+	var grantedTaskID int64
 	var grantErr error
 	err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies), func(tx *sql.Tx, taskID int64, target db.InterceptTarget) error {
 		if !(req.AllowEgress && req.Decision == "allowed") || taskID <= 0 {
@@ -505,6 +543,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 			granted = nil
 			return fmt.Errorf("%s", egressGrantErrorLabel)
 		}
+		grantedTaskID = taskID
 		return nil
 	})
 	if err != nil {
@@ -519,6 +558,9 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if len(granted) > 0 && grantedTaskID > 0 {
+		s.resetTaskFrontierGate(strconv.FormatInt(grantedTaskID, 10))
 	}
 	resp := map[string]any{"ok": true}
 	if req.Decision == "allowed" && s.sandboxMode == sandbox.ModeRequired {
@@ -586,6 +628,7 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 	for _, id := range ids {
 		res := batchDecideResult{ID: id, OK: true}
 		var granted []string
+		var grantedTaskID int64
 		err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", approver, addr, func(tx *sql.Tx, taskID int64, target db.InterceptTarget) error {
 			if !(req.AllowEgress && req.Decision == "allowed") || taskID <= 0 {
 				return nil
@@ -596,6 +639,7 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 				granted = nil
 				return fmt.Errorf("%s", egressGrantErrorLabel)
 			}
+			grantedTaskID = taskID
 			return nil
 		})
 		if err != nil {
@@ -603,6 +647,9 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 		} else {
 			decided++
 			res.EgressGranted = granted
+			if len(granted) > 0 && grantedTaskID > 0 {
+				s.resetTaskFrontierGate(strconv.FormatInt(grantedTaskID, 10))
+			}
 		}
 		results = append(results, res)
 	}
@@ -994,12 +1041,16 @@ func (s *Server) interceptDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not found")
 		return
 	}
-	// The "always allow" button label: the prefix the endpoint would allow,
-	// derived here so the UI never parses the command.
+	// The "always allow" button label and effective command: derived here with
+	// Go struct decoding so the UI never parses the command or disagrees on key case.
 	out := struct {
 		*db.InterceptDetail
 		AlwaysAllowPrefix string `json:"always_allow_prefix,omitempty"`
-	}{InterceptDetail: detail}
+		EffectiveCommand  string `json:"effective_command,omitempty"`
+	}{
+		InterceptDetail:  detail,
+		EffectiveCommand: intercept.EffectiveCommand(detail.ToolName, detail.ToolInput),
+	}
 	if detail.Status == "pending" {
 		if prefix, err := intercept.AlwaysAllowPrefix(detail.ToolName, detail.ToolInput); err == nil {
 			out.AlwaysAllowPrefix = strings.Join(prefix, " ")

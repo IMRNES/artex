@@ -59,7 +59,7 @@ func (s *Server) spawnCleanupTask(originID int64, target string) (string, error)
 		`UPDATE tasks SET cleanup_mode=true WHERE id=$1`, parseI64(t.ID)); err != nil {
 		return "", err
 	}
-	s.launchTask(t, cleanupTaskGoal(originID, target), false)
+	s.launchTask(t, cleanupTaskGoal(originID, target), false, false)
 	log.Printf("[cleanup] task #%d -> cleanup task #%s started", originID, t.ID)
 	return t.ID, nil
 }

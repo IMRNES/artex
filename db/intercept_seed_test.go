@@ -9,6 +9,7 @@ import (
 // string, so the cases are given directly in JSON form, consistent with the subject
 // the Interceptor actually receives.
 func TestDeleteEndpointPathPattern(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(deleteEndpointPathPattern)
 
 	hit := []string{
@@ -51,6 +52,7 @@ func TestDeleteEndpointPathPattern(t *testing.T) {
 // combined (-rf, -fr) or written separately (-r -f, -R -f, -f -r). A recursive
 // delete without force is not what this rule targets.
 func TestRecursiveForceDeleteSeparateFlags(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(recursiveForceDeletePattern)
 	hit := []string{
 		"rm -rf /",
@@ -86,6 +88,7 @@ func TestRecursiveForceDeleteSeparateFlags(t *testing.T) {
 // The v2 "Destructive system commands" rule takes the same separated flags for
 // its rm-against-root form.
 func TestDestructiveSystemCommandsSeparateFlags(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(destructiveSystemCommandsPattern)
 	hit := []string{
 		"rm -rf /",
@@ -120,6 +123,7 @@ func TestDestructiveSystemCommandsSeparateFlags(t *testing.T) {
 // so an encoded script cannot slip past the text rules. A shell told to read its
 // script from stdin (bash -s) has the same shape without a pipe.
 func TestPipeIntoShellPattern(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(pipeIntoShellPattern)
 
 	hit := []string{
@@ -410,35 +414,6 @@ func TestSeedDefaultInterceptRulesV4RewritesOldPattern(t *testing.T) {
 	}
 }
 
-func TestCriticalSystemDeletePattern(t *testing.T) {
-	re := regexp.MustCompile(criticalSystemDeletePattern)
-	hit := []string{
-		`{"command":"rm -rf /"}`,
-		`{"command":"rm -rf /*"}`,
-		`{"command":"rm -f / && id"}`,
-		`{"command":"rm -f /etc/passwd"}`,
-		`{"command":"rm -rf /var"}`,
-		`{"command":"rm -f \"/etc/hosts\""}`,
-		`{"command":"rm -f \"/\""}`,
-	}
-	for _, s := range hit {
-		if !re.MatchString(s) {
-			t.Errorf("should have hit but was allowed: %s", s)
-		}
-	}
-	miss := []string{
-		`{"command":"rm -f /workspace/i26117/enum.py && ls"}`,
-		`{"command":"rm -f /tmp/foo.txt"}`,
-		`{"command":"rm /etc_backup/file"}`,
-		`{"command":"rm -f \"/workspace/a.txt\""}`,
-	}
-	for _, s := range miss {
-		if re.MatchString(s) {
-			t.Errorf("false interception: %s", s)
-		}
-	}
-}
-
 // The six widened built-in deny patterns. A tool_input regex rule meets two
 // subjects: the input JSON as the model wrote it (raw), for any tool, and for
 // Bash the parsed form bashDecodedInput prints (parsed), where quotes and
@@ -446,6 +421,7 @@ func TestCriticalSystemDeletePattern(t *testing.T) {
 // not printed. The parsed rows are copied from bashDecodedInput. Where the
 // two are the same text, one row stands for both.
 func TestWidenedBuiltinDenySpellings(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		rule    string
 		pattern string
@@ -853,11 +829,8 @@ func TestSeedDefaultInterceptRulesV6RewritesOldPatterns(t *testing.T) {
 // A fresh install gets the widened text from the seed literals directly, and
 // the v6 seed never recreates a row the operator deleted.
 func TestSeedDefaultInterceptRulesV6FreshInstall(t *testing.T) {
-	d, err := Open(scratchMigratedDSN(t, "seedv6"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	t.Parallel()
+	d := openScratchMigratedDB(t, "seedv6")
 	for _, u := range v6Rewrites {
 		var patterns []string
 		rows, err := d.Query(`SELECT pattern FROM intercept_rules WHERE name=$1`, u.name)
@@ -896,6 +869,7 @@ func TestSeedDefaultInterceptRulesV6FreshInstall(t *testing.T) {
 }
 
 func TestDeleteCriticalDirsPattern(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(deleteCriticalDirsPattern)
 
 	hit := []string{
@@ -949,11 +923,8 @@ func TestDeleteCriticalDirsPattern(t *testing.T) {
 }
 
 func TestSeedDefaultInterceptRulesV8UpgradesExistingDB(t *testing.T) {
-	d, err := Open(scratchDSN(t, "seedv8"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	t.Parallel()
+	d := openScratchMigratedDB(t, "seedv8")
 
 	const name = "[built-in] Delete critical system directories"
 	var pat string

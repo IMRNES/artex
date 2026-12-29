@@ -138,7 +138,7 @@ func (s *Server) bridgeNewTask(ctx context.Context, req chatbridge.Request) stri
 	if err != nil {
 		return "Failed to create task: " + err.Error()
 	}
-	s.launchTask(t, target+" "+goal, false)
+	s.launchTask(t, target+" "+goal, false, false)
 	if tid, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil && tid > 0 {
 		_ = s.m.PG().SetChatBridgeTask(ctx, req.Kind, req.ChatID, req.ChatType, tid)
 	}
