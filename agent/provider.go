@@ -272,9 +272,9 @@ func FromEnv() (Config, bool) {
 		BaseURL: os.Getenv("ARTEX_LLM_BASE_URL"),
 		Model:   os.Getenv("ARTEX_LLM_MODEL"),
 		Proxy:   strings.TrimSpace(os.Getenv("ARTEX_LLM_PROXY")),
-		// Streaming by default; ARTEX_LLM_STREAM=false/0/off explicitly switches to
-		// non-streaming.
-		Stream: !isFalsy(os.Getenv("ARTEX_LLM_STREAM")),
+		// Non-streaming by default; ARTEX_LLM_STREAM=true/1/on explicitly switches to
+		// streaming.
+		Stream: isTruthy(os.Getenv("ARTEX_LLM_STREAM")),
 	}
 	switch prov {
 	case "openai":
@@ -330,7 +330,7 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		APIKey:  strings.TrimSpace(apiKey),
 		Proxy:   strings.TrimSpace(proxy),
-		Stream:  true, // streaming by default; the caller overrides per profile
+		Stream:  false, // non-streaming by default; the caller may opt in per profile
 	}
 	switch strings.TrimSpace(provider) {
 	case "openai":
@@ -370,6 +370,16 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		}
 	}
 	return c
+}
+
+// isTruthy reports whether an env-var string explicitly requests "on". Empty or
+// unrecognized -> false (so an unset var keeps the non-streaming default).
+func isTruthy(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
 }
 
 // isFalsy reports whether an env-var string explicitly requests "off". Empty or

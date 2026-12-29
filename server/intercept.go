@@ -200,24 +200,13 @@ func streamCollectText(ctx context.Context, prov llm.Provider, system, user stri
 		Temperature: &temp,
 		Thinking:    "disabled",
 	}
-	var sb strings.Builder
-	stopReason := ""
-	for ev, err := range prov.Stream(ctx, req) {
-		if err != nil {
-			return "", err
-		}
-		switch ev.Type {
-		case llm.SETextDelta:
-			sb.WriteString(ev.Text)
-		case llm.SEMessageDelta:
-			if ev.StopReason != "" {
-				stopReason = ev.StopReason
-			}
-		}
+	msg, stopReason, _, err := prov.Complete(ctx, req)
+	if err != nil {
+		return "", err
 	}
-	text := sb.String()
-	if stopReason == "max_tokens" {
-		return text, fmt.Errorf("reply truncated at the %d-token output cap (stop_reason=max_tokens, %d characters of text received)", maxTokens, len(text))
+	text := msg.Text()
+	if stopReason == "max_tokens" || stopReason == "length" {
+		return text, fmt.Errorf("reply truncated at the %d-token output cap (stop_reason=%s, %d characters of text received)", maxTokens, stopReason, len(text))
 	}
 	return text, nil
 }

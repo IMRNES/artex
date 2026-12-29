@@ -394,8 +394,8 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     --   pool_exclude true=not a failover target (can still be explicitly bound by an agent/task).
     priority         INTEGER NOT NULL DEFAULT 0,
     pool_exclude     BOOLEAN NOT NULL DEFAULT false,
-    -- streaming=true (default) uses streaming SSE; false uses true non-streaming (stream:false, one-shot JSON).
-    streaming        BOOLEAN NOT NULL DEFAULT true,
+    -- streaming=false (default) uses true non-streaming (stream:false, one-shot JSON); true uses streaming SSE.
+    streaming        BOOLEAN NOT NULL DEFAULT false,
     -- Output cap (tokens) for a single reply. 0=do not send the field; the server default decides — preserves existing behavior.
     -- Different from context_window_k (total model capacity, used only locally for the compression threshold): this value is sent with the request.
     max_tokens       INTEGER NOT NULL DEFAULT 0,
@@ -433,8 +433,9 @@ CREATE TRIGGER trg_llm_upd BEFORE UPDATE ON llm_profiles
 -- Rotation order/exclusion flags; backfills old databases. Default 0 / false = every profile joins the rotation.
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS priority     INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS pool_exclude BOOLEAN NOT NULL DEFAULT false;
--- Streaming toggle; backfills old databases. Default true = keep existing streaming behavior; old configs upgrade transparently.
-ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS streaming    BOOLEAN NOT NULL DEFAULT true;
+-- Streaming toggle; backfills old databases. Default false = non-streaming by default.
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS streaming    BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE llm_profiles ALTER COLUMN streaming SET DEFAULT false;
 -- Relax the format constraint to allow openai-responses (OpenAI Responses API) and
 -- ollama (local Ollama server, keyless OpenAI-compatible endpoint); backfills old databases.
 -- Runs at every startup, idempotent: drop the old CHECK first, then create the current format CHECK.

@@ -803,7 +803,7 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
 	cfg.ReasoningEffort = p.ReasoningEffort
-	cfg.Stream = p.Streaming
+	cfg.Stream = false
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
 	cfg.RequestTimeout = time.Duration(db.ClampRequestTimeoutSeconds(p.RequestTimeoutSeconds)) * time.Second
 	cfg.ExtraBody = p.ExtraBody
@@ -829,7 +829,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 	// (max_tokens / max_tokens_field) to zero values.
 	var priority int
 	var poolExclude bool
-	streaming := true // legacy DBs / new saves default to streaming
+	streaming := false // legacy DBs / new saves default to non-streaming
 	var maxTokens int
 	var maxTokensField string
 	var extraBody string
@@ -2417,9 +2417,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	cfg.ReasoningEffort = req.ReasoningEffort
 	// Likewise, the streaming mode follows that profile's choice: endpoints supporting only one of the two channels must fail
 	// here already, instead of discovering mid-conversation that "the profile that passed the test cannot run at all".
-	if req.Streaming != nil {
-		cfg.Stream = *req.Streaming
-	}
+	cfg.Stream = false
 	cfg.RequestTimeout = time.Duration(profileTimeoutSeconds(req.RequestTimeoutSeconds, stored)) * time.Second
 	// The output-cap key follows the profile as well: OpenAI reasoning models reject
 	// max_tokens with unsupported_parameter, so a profile set to max_completion_tokens

@@ -386,7 +386,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     effort: fromStore(profile?.reasoning_effort),
     priority: String(profile?.priority ?? 0),
     poolExclude: profile?.pool_exclude ?? false,
-    streaming: profile?.streaming ?? true,
+    streaming: profile?.streaming ?? false,
     maxTokens: String(profile?.max_tokens ?? 0),
     maxTokensField: fromStore(profile?.max_tokens_field),
     requestTimeout: profileTimeoutInput(profile),
@@ -1034,7 +1034,7 @@ function ProfileSheet({
                 <Label className="text-sm">{t("Streaming output")}</Label>
                 <p className="text-muted-foreground text-xs">
                   {t(
-                    "On (default) streams over SSE, with live in-flight progress and real-time token counting. Off uses true non-streaming (stream:false, returning the full response in one shot) — a way around gateways with broken SSE implementations (empty frames / dropped thinking-field frames), at the cost of losing live in-flight progress.",
+                    "Off (default) uses true non-streaming (stream:false, returning the full response in one shot) — safer with gateways and combo failover. On streams over SSE, with live in-flight progress and real-time token counting.",
                   )}
                 </p>
               </div>

@@ -82,8 +82,8 @@ func (p *supervisorPanelProvider) Stream(ctx context.Context, req llm.Completion
 	}
 }
 
-func (p *supervisorPanelProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	return llm.Message{}, "", llm.Usage{}, nil
+func (p *supervisorPanelProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return accumulateStreamForTest(ctx, p.Stream, req)
 }
 
 // The default configuration runs the five strategy supervisors TOGETHER: one

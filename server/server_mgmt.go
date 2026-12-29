@@ -2415,7 +2415,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	} else {
 		p.ClearCustomHeaders = true
 	}
-	p.Streaming = body.Streaming == nil || *body.Streaming
+	p.Streaming = body.Streaming != nil && *body.Streaming
 	p.KeepRequestTimeout = body.RequestTimeoutSeconds == nil
 	if body.RequestTimeoutSeconds != nil {
 		p.RequestTimeoutSeconds = *body.RequestTimeoutSeconds

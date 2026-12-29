@@ -286,7 +286,7 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 // non-streaming. Unresolvable → streaming (false), the safe default.
 func (r *taskLLMRuntime) nonStreaming() bool {
 	cfg, ok := r.activeCfg()
-	return ok && !cfg.Stream
+	return !ok || !cfg.Stream
 }
 
 // maxTokens returns the currently-active source's per-reply output cap.

@@ -88,17 +88,12 @@ func (s *Server) llmGenerateOne(ctx context.Context, pid int64, system, user str
 			Messages:  []llm.Message{llm.UserText(user)},
 			MaxTokens: maxTokens,
 		}
-		var sb strings.Builder
-		for ev, err := range prov.Stream(ctx, req) {
-			if err != nil {
-				done <- genResult{"", err}
-				return
-			}
-			if ev.Type == llm.SETextDelta {
-				sb.WriteString(ev.Text)
-			}
+		msg, _, _, err := prov.Complete(ctx, req)
+		if err != nil {
+			done <- genResult{"", err}
+			return
 		}
-		done <- genResult{strings.TrimSpace(stripCodeFence(sb.String())), nil}
+		done <- genResult{strings.TrimSpace(stripCodeFence(msg.Text())), nil}
 	}()
 	wall := 4 * time.Minute // AI webshell ~1min; evasion skeleton mutation ~1min; 8min is the allowance
 	select {

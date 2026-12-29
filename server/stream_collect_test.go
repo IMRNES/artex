@@ -26,8 +26,8 @@ func (p stubStreamProvider) Stream(context.Context, llm.CompletionRequest) iter.
 	}
 }
 
-func (p stubStreamProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	return llm.Message{}, "", llm.Usage{}, nil
+func (p stubStreamProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return accumulateStreamForTest(ctx, p.Stream, req)
 }
 
 // A reply the gateway cut off at the output cap must be reported as truncation.
