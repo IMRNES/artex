@@ -118,9 +118,11 @@ export function RuntimeArchitectureCard() {
         </div>
 
         <p className="text-muted-foreground text-xs">
-          Native recon tools (<code className="font-mono">dns_lookup</code>,{" "}
-          <code className="font-mono">tls_inspect</code>, <code className="font-mono">waf_detect</code>) execute inside
-          the sandbox with <code className="font-mono">/workspace</code> confinement.
+          Recon &amp; scan tools (<code className="font-mono">port_scan</code>,{" "}
+          <code className="font-mono">dir_scan</code>, <code className="font-mono">web_screenshot</code>,{" "}
+          <code className="font-mono">dns_lookup</code>, <code className="font-mono">tls_inspect</code>,{" "}
+          <code className="font-mono">waf_detect</code>) execute inside the sandbox with{" "}
+          <code className="font-mono">/workspace</code> confinement.
         </p>
       </CardContent>
     </Card>

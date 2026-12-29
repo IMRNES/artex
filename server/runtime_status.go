@@ -134,9 +134,12 @@ func fetchVPNRelayStatus(ctx context.Context, cfg vpnRelayConfig) map[string]any
 }
 
 func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
+	s.isolationMu.RLock()
+	iso := s.isolation
+	s.isolationMu.RUnlock()
 	sandboxInfo := map[string]any{
 		"mode":                    s.sandboxMode,
-		"backend":                 s.isolation.Backend,
+		"backend":                 iso.Backend,
 		"healthy":                 false,
 		"workers":                 0,
 		"version":                 "",
@@ -149,7 +152,10 @@ func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			backend := h.Backend
 			if backend == "" {
-				backend = s.isolation.Backend
+				backend = iso.Backend
+			} else {
+				s.setIsolationBackend(backend)
+				iso.Backend = backend
 			}
 			sandboxInfo["backend"] = backend
 			sandboxInfo["healthy"] = h.OK && h.Docker
@@ -204,7 +210,7 @@ func (s *Server) systemRuntime(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"isolation": s.isolation,
+		"isolation": iso,
 		"sandbox":   sandboxInfo,
 		"worker_recovery": map[string]any{
 			"clean_restart_on_deploy": true,

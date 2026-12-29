@@ -198,7 +198,11 @@ func buildBackend() (sandbox.Backend, error) {
 		}
 	}
 
-	switch kind := strings.ToLower(envOr(sandbox.EnvRunnerBackend, sandbox.BackendDocker)); kind {
+	defaultBackend := sandbox.BackendDocker
+	if strings.TrimSpace(os.Getenv("ARTEX_DAYTONA_API_KEY")) != "" {
+		defaultBackend = sandbox.BackendDaytona
+	}
+	switch kind := strings.ToLower(envOr(sandbox.EnvRunnerBackend, defaultBackend)); kind {
 	case sandbox.BackendDocker:
 		profiles, err := sandbox.LoadMCPProfiles(os.Getenv("ARTEX_MCP_PROFILES_FILE"))
 		if err != nil {

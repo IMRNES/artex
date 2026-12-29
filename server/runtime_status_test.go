@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func relayStatusServer(t *testing.T, seen *[]string) *httptest.Server {
@@ -164,5 +167,65 @@ func TestSupervisorConfigIncludesActiveTasksAndRuntimeSummary(t *testing.T) {
 	}
 	if !strings.Contains(recRT.Body.String(), `"tracked_tasks":1`) || !strings.Contains(recRT.Body.String(), `"strategy":"offensive"`) {
 		t.Fatalf("expected supervisor summary in runtime: %s", recRT.Body.String())
+	}
+}
+
+type stubDaytonaSandboxClient struct {
+	health sandbox.HealthResponse
+}
+
+func (c stubDaytonaSandboxClient) Health(context.Context) (sandbox.HealthResponse, error) {
+	return c.health, nil
+}
+func (c stubDaytonaSandboxClient) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	return sandbox.ExecResponse{}, nil
+}
+func (c stubDaytonaSandboxClient) CancelExec(context.Context, string, string) error { return nil }
+func (c stubDaytonaSandboxClient) Kill(context.Context, string) (sandbox.KillResponse, error) {
+	return sandbox.KillResponse{}, nil
+}
+func (c stubDaytonaSandboxClient) Delete(context.Context, string) (sandbox.DeleteResponse, error) {
+	return sandbox.DeleteResponse{}, nil
+}
+
+func TestSystemRuntimeDetectsDaytonaBackendAfterStartup(t *testing.T) {
+	t.Setenv("ARTEX_VPN_RELAY_URL", "off")
+	s := &Server{
+		isolation:   IsolationStatus{Mode: IsolationSandboxed},
+		sandboxMode: sandbox.ModeRequired,
+		sandboxClient: stubDaytonaSandboxClient{
+			health: sandbox.HealthResponse{
+				OK:                    true,
+				Docker:                true,
+				Backend:               sandbox.BackendDaytona,
+				EgressProxyConfigured: true,
+				Workers:               2,
+			},
+		},
+	}
+	rec := httptest.NewRecorder()
+	s.systemRuntime(rec, httptest.NewRequest(http.MethodGet, "/api/system/runtime", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Isolation IsolationStatus `json:"isolation"`
+		Sandbox   struct {
+			Backend               string `json:"backend"`
+			Healthy               bool   `json:"healthy"`
+			EgressProxyConfigured bool   `json:"egress_proxy_configured"`
+		} `json:"sandbox"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Sandbox.Backend != sandbox.BackendDaytona || !out.Sandbox.Healthy || !out.Sandbox.EgressProxyConfigured {
+		t.Fatalf("unexpected sandbox info: %+v", out.Sandbox)
+	}
+	if out.Isolation.Backend != sandbox.BackendDaytona {
+		t.Fatalf("isolation.backend=%q, want %q", out.Isolation.Backend, sandbox.BackendDaytona)
+	}
+	if got := s.currentIsolation(context.Background()).Backend; got != sandbox.BackendDaytona {
+		t.Fatalf("currentIsolation().Backend=%q, want %q", got, sandbox.BackendDaytona)
 	}
 }

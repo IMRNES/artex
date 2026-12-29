@@ -307,7 +307,7 @@ func (t *ToolSet) fridaRunTool() actool.CoreTool {
 		}, "app", "scripts"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if SandboxRequired() {
-				return actool.Errorf("droid_unpack is disabled in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes)"), nil
+				return actool.Errorf("droid_frida is disabled in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes)"), nil
 			}
 			dir, err := t.needDroidDir()
 			if err != nil {

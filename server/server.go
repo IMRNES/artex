@@ -73,6 +73,7 @@ type Server struct {
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
 	execPriv      ExecPrivilege // identity agent processes run under; zero keeps the server's own
+	isolationMu   sync.RWMutex
 	isolation     IsolationStatus
 	sandboxMode   string
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
@@ -1988,6 +1989,33 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 
 // --- handlers ---
 
+func (s *Server) setIsolationBackend(backend string) {
+	if backend == "" {
+		return
+	}
+	s.isolationMu.Lock()
+	defer s.isolationMu.Unlock()
+	if s.isolation.Mode == IsolationSandboxed {
+		s.isolation.Backend = backend
+	}
+}
+
+func (s *Server) currentIsolation(ctx context.Context) IsolationStatus {
+	s.isolationMu.RLock()
+	iso := s.isolation
+	s.isolationMu.RUnlock()
+	if iso.Mode == IsolationSandboxed && iso.Backend == "" && s.sandboxClient != nil {
+		hctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		h, err := s.sandboxClient.Health(hctx)
+		cancel()
+		if err == nil && h.Backend != "" {
+			s.setIsolationBackend(h.Backend)
+			iso.Backend = h.Backend
+		}
+	}
+	return iso
+}
+
 // health answers without a token (requireAuth exempts it), but only a caller
 // with a valid session gets the service name and version; the web UI's
 // preferences panel reads the version, and sends its token.
@@ -1998,8 +2026,8 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"ok": true, "service": "artex", "version": BuildVersion, "build": currentBuildInfo(BuildVersion, BuildCommit)}
 	// The web UI shows a banner on every page for a degraded isolation (isolation.go).
-	if s.isolation.Mode != "" {
-		out["isolation"] = s.isolation
+	if iso := s.currentIsolation(r.Context()); iso.Mode != "" {
+		out["isolation"] = iso
 	}
 	// Opt-in only (ARTEX_UPDATE_CHECK); off, this returns "" without any request.
 	if latest := updates.newerVersion(r.Context(), time.Now(), BuildVersion); latest != "" {

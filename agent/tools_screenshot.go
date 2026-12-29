@@ -31,11 +31,9 @@ func (t *ToolSet) screenshotTool() actool.CoreTool {
 		}, "url"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if SandboxRequired() {
-				return actool.Errorf("web_screenshot is disabled in ARTEX_SANDBOX=required mode; use the sandboxed shared browser"), nil
-			}
-			dir, err := t.needDroidDir()
-			if err != nil {
-				return actool.Errorf(err.Error()), nil
+				if SandboxContextMissing(ctx) {
+					return actool.Errorf("web_screenshot needs a task sandbox in ARTEX_SANDBOX=required mode, but this conversation has no sandbox context (no local fallback). Run it as a task."), nil
+				}
 			}
 			var a struct {
 				URL      string   `json:"url"`
@@ -49,6 +47,15 @@ func (t *ToolSet) screenshotTool() actool.CoreTool {
 			}
 			if err := json.Unmarshal(in, &a); err != nil || strings.TrimSpace(a.URL) == "" {
 				return actool.Errorf("url is required"), nil
+			}
+			dir, err := t.needDroidDir()
+			if err != nil && SandboxRequired() {
+				if info, ierr := CurrentSandboxRunInfo(ctx); ierr == nil && strings.TrimSpace(info.TaskDir) != "" {
+					dir, err = info.TaskDir, nil
+				}
+			}
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			rawURL := strings.TrimSpace(a.URL)
 			if strings.HasPrefix(rawURL, "file://") {
@@ -78,6 +85,78 @@ func (t *ToolSet) screenshotTool() actool.CoreTool {
 			name := fmt.Sprintf("shot-%s.png", time.Now().Format("0102-150405"))
 			outPath := filepath.Join(outDir, name)
 
+			if SandboxRequired() {
+				info, ierr := CurrentSandboxRunInfo(ctx)
+				if ierr != nil {
+					return actool.Errorf("web_screenshot: " + ierr.Error()), nil
+				}
+				relOut, rerr := filepath.Rel(info.TaskDir, outPath)
+				if rerr != nil || strings.HasPrefix(relOut, "..") {
+					return actool.Errorf("web_screenshot: output path must stay inside the task workspace"), nil
+				}
+				relOut = filepath.ToSlash(relOut)
+				if len(a.Cookies) > 0 || len(a.Headers) > 0 || strings.TrimSpace(a.JS) != "" {
+					helperDir := filepath.Join(info.TaskDir, "tools")
+					_ = os.MkdirAll(helperDir, 0o755)
+					helper := filepath.Join(helperDir, "webshot.py")
+					if err := os.WriteFile(helper, []byte(webshotScript), 0o644); err != nil {
+						return actool.Errorf("failed to release the helper script: " + err.Error()), nil
+					}
+					relHelper := "tools/webshot.py"
+					pargs := []string{"python3", relHelper, "--url", a.URL, "--out", relOut,
+						"--width", strconv.Itoa(a.Width), "--height", strconv.Itoa(a.Height),
+						"--wait", strconv.Itoa(a.WaitMs)}
+					if a.FullPage == "true" {
+						pargs = append(pargs, "--full")
+					}
+					for _, c := range a.Cookies {
+						pargs = append(pargs, "--cookie", c)
+					}
+					for _, h := range a.Headers {
+						pargs = append(pargs, "--header", h)
+					}
+					if strings.TrimSpace(a.JS) != "" {
+						pargs = append(pargs, "--js", a.JS)
+					}
+					resp, serr := ExecInSandbox(ctx, pargs, "", a.WaitMs+60000, nil)
+					if serr != nil {
+						return actool.Errorf("the Playwright screenshot failed inside the sandbox: " + serr.Error()), nil
+					}
+					if resp.ExitCode != 0 {
+						return actool.Errorf("the Playwright screenshot failed inside the sandbox: " + strings.TrimSpace(resp.Stderr+resp.Stdout)), nil
+					}
+				} else {
+					height := a.Height
+					if a.FullPage == "true" {
+						height = 10000
+					}
+					script := `set -eu
+CHROME=""
+for bin in chromium chromium-browser google-chrome; do
+  if command -v "$bin" >/dev/null 2>&1; then CHROME="$bin"; break; fi
+done
+if [ -z "$CHROME" ]; then
+  echo "headless chromium is not installed in the task sandbox image; use the sandboxed shared browser MCP" >&2
+  exit 127
+fi
+exec "$CHROME" --headless --disable-gpu --no-sandbox --hide-scrollbars --window-size="$1,$2" --virtual-time-budget="$3" --screenshot="$4" "$5"`
+					argv := []string{"bash", "-c", script, "_",
+						strconv.Itoa(a.Width), strconv.Itoa(height),
+						strconv.Itoa(a.WaitMs), relOut, a.URL}
+					resp, serr := ExecInSandbox(ctx, argv, "", a.WaitMs+60000, nil)
+					if serr != nil {
+						return actool.Errorf("screenshot failed inside the sandbox: " + serr.Error()), nil
+					}
+					if resp.ExitCode != 0 {
+						return actool.Errorf(fmt.Sprintf("screenshot failed inside the sandbox: %s", vulnPreview(strings.TrimSpace(resp.Stderr+resp.Stdout), 300))), nil
+					}
+				}
+				st, serr := os.Stat(outPath)
+				if serr != nil || st.Size() < 1000 {
+					return actool.Errorf("the screenshot artefact is invalid (missing or under 1KB)"), nil
+				}
+				return actool.Text(fmt.Sprintf("✅ Screenshot saved: %s (%d KB)\nReference it in report_finding evidence with {\"kind\":\"screenshot\",\"path\":\"%s\"}.", outPath, st.Size()/1024, outPath)), nil
+			}
 			// With a logged-in session or injected JS, render through Playwright (the chromium CLI cannot set custom request headers)
 			if len(a.Cookies) > 0 || len(a.Headers) > 0 || strings.TrimSpace(a.JS) != "" {
 				helper := filepath.Join(dir, "tools", "webshot.py")

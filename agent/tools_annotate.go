@@ -29,7 +29,9 @@ func (t *ToolSet) annotateTool() actool.CoreTool {
 		}, "img", "x", "y", "label"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if SandboxRequired() {
-				return actool.Errorf("droid_annotate cannot run host python3 in ARTEX_SANDBOX=required mode"), nil
+				if SandboxContextMissing(ctx) {
+					return actool.Errorf("droid_annotate needs a task sandbox in ARTEX_SANDBOX=required mode, but this conversation has no sandbox context (no local fallback). Run it as a task."), nil
+				}
 			}
 			var a struct {
 				Img   string `json:"img"`
@@ -74,6 +76,45 @@ func (t *ToolSet) annotateTool() actool.CoreTool {
 			}
 			if a.Note != "" {
 				args = append(args, "--note", a.Note)
+			}
+			if SandboxRequired() {
+				info, ierr := CurrentSandboxRunInfo(ctx)
+				if ierr != nil {
+					return actool.Errorf("droid_annotate: " + ierr.Error()), nil
+				}
+				relImg, rerr1 := filepath.Rel(info.TaskDir, imgAbs)
+				relOut, rerr2 := filepath.Rel(info.TaskDir, out)
+				if rerr1 != nil || rerr2 != nil || strings.HasPrefix(relImg, "..") || strings.HasPrefix(relOut, "..") {
+					return actool.Errorf("droid_annotate: image paths must stay inside the task workspace"), nil
+				}
+				sbHelperDir := filepath.Join(info.TaskDir, "tools")
+				_ = os.MkdirAll(sbHelperDir, 0o755)
+				if err := os.WriteFile(filepath.Join(sbHelperDir, "annotate.py"), []byte(annotateScript), 0o644); err != nil {
+					return actool.Errorf("failed to release the annotation script: " + err.Error()), nil
+				}
+				sbArgs := []string{"python3", "tools/annotate.py",
+					"--img", filepath.ToSlash(relImg), "--out", filepath.ToSlash(relOut),
+					"--x", fmt.Sprintf("%d", a.X), "--y", fmt.Sprintf("%d", a.Y),
+				}
+				if a.Label != "" {
+					sbArgs = append(sbArgs, "--label", a.Label)
+				}
+				if a.Note != "" {
+					sbArgs = append(sbArgs, "--note", a.Note)
+				}
+				resp, serr := ExecInSandbox(ctx, sbArgs, "", 30000, nil)
+				if serr != nil {
+					return actool.Errorf("annotation failed in sandbox: " + serr.Error()), nil
+				}
+				if resp.ExitCode != 0 {
+					return actool.Errorf("annotation failed in sandbox: " + strings.TrimSpace(resp.Stderr+resp.Stdout)), nil
+				}
+				st, serr := os.Stat(out)
+				if serr != nil {
+					return actool.Errorf("the annotation artefact is missing"), nil
+				}
+				return actool.Text(fmt.Sprintf("✅ Annotation complete: %s (%d KB)\nBind it to the vulnerability with bind_finding_evidence and the report embeds it automatically.",
+					out, st.Size()/1024)), nil
 			}
 			probe := execPy(ctx, args...)
 			if probe.err != nil {

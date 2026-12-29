@@ -114,9 +114,6 @@ func (t *ToolSet) portScanTool() actool.CoreTool {
 			"wait_sec":    intp("Optional: seconds to wait for the result, default 120 (on timeout the job keeps running and can be checked again later)"),
 		}, "targets"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			if SandboxRequired() {
-				return actool.Errorf("port_scan is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run scans inside the task sandbox via Bash"), nil
-			}
 			var a struct {
 				Targets    string `json:"targets"`
 				Ports      string `json:"ports"`
@@ -125,6 +122,9 @@ func (t *ToolSet) portScanTool() actool.CoreTool {
 			}
 			if err := json.Unmarshal(in, &a); err != nil || strings.TrimSpace(a.Targets) == "" {
 				return actool.Errorf("targets is required"), nil
+			}
+			if SandboxRequired() {
+				return t.runPortScanSandbox(ctx, a.Targets, a.Ports, a.TimeoutSec, a.WaitSec)
 			}
 			start, err := platformCall(ctx, http.MethodPost, "/api/tools/portscan", map[string]any{
 				"targets": a.Targets, "ports": a.Ports, "timeout_sec": a.TimeoutSec,
@@ -208,9 +208,6 @@ func (t *ToolSet) dirScanTool() actool.CoreTool {
 			"wait_sec":   intp("Optional: seconds to wait for the result, default 120"),
 		}, "base_url"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			if SandboxRequired() {
-				return actool.Errorf("dir_scan is disabled on the panel in ARTEX_SANDBOX=required mode (Daytona/Docker/Kubernetes); run scans inside the task sandbox via Bash"), nil
-			}
 			var a struct {
 				BaseURL    string `json:"base_url"`
 				Wordlist   string `json:"wordlist"`
@@ -219,6 +216,9 @@ func (t *ToolSet) dirScanTool() actool.CoreTool {
 			}
 			if err := json.Unmarshal(in, &a); err != nil || strings.TrimSpace(a.BaseURL) == "" {
 				return actool.Errorf("base_url is required"), nil
+			}
+			if SandboxRequired() {
+				return t.runDirScanSandbox(ctx, a.BaseURL, a.Wordlist, a.Extensions, a.WaitSec)
 			}
 			start, err := platformCall(ctx, http.MethodPost, "/api/tools/dirscan", map[string]any{
 				"base_url": a.BaseURL, "wordlist": a.Wordlist, "extensions": a.Extensions,

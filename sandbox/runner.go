@@ -145,6 +145,14 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	var taskIDs []string
 	var generations map[string]string
 	var inventoryStatus string
+	if rs.backend != nil {
+		if bn, ok := rs.backend.(interface{ BackendName() string }); ok {
+			backendName = bn.BackendName()
+		}
+		if ep, ok := rs.backend.(interface{ EgressProxyConfigured() bool }); ok {
+			egressProxyConfigured = ep.EgressProxyConfigured()
+		}
+	}
 	if b, ok := rs.backend.(idleReaper); ok {
 		var recovered bool
 		taskIDs, generations, recovered = b.taskInventory()
@@ -155,12 +163,6 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		workers = len(taskIDs)
 	} else if rs.backend != nil {
 		workers = rs.backend.WorkerCount()
-		if bn, ok := rs.backend.(interface{ BackendName() string }); ok {
-			backendName = bn.BackendName()
-		}
-		if ep, ok := rs.backend.(interface{ EgressProxyConfigured() bool }); ok {
-			egressProxyConfigured = ep.EgressProxyConfigured()
-		}
 		if lister, ok := rs.backend.(taskIDLister); ok {
 			taskIDs = lister.TaskIDs()
 		}
