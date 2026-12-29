@@ -39,7 +39,7 @@ var toolRAGCore = map[string]bool{
 	// Execution tools: an intent can need any of them, whatever words it uses.
 	"Bash": true, "Read": true, "Write": true, "Edit": true, "Grep": true, "LS": true, "py_exec": true,
 	"shell_open": true, "shell_send": true, "shell_read": true, "shell_close": true, "shell_list": true,
-	"RawHTTP": true, "WebFetch": true, "Skill": true,
+	"RawHTTP": true, "WebFetch": true, "Skill": true, "multi_tool_call": true,
 }
 
 // OperatorTool marks a custom tool of the operator, which the projection never

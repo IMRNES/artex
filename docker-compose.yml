@@ -181,7 +181,9 @@ services:
       ARTEX_TOOL_RAG: ${ARTEX_TOOL_RAG:-}
       ARTEX_TOOL_RAG_TOPK: ${ARTEX_TOOL_RAG_TOPK:-}
       # Send workers the specialised built-in tools by name only, to be loaded when needed (empty = off). See docs/OPS.md.
-      ARTEX_DEFERRED_BUILTIN_TOOLS: ${ARTEX_DEFERRED_BUILTIN_TOOLS:-}
+      ARTEX_DEFERRED_BUILTIN_TOOLS: ${ARTEX_DEFERRED_BUILTIN_TOOLS:-on}
+      ARTEX_SUPERVISOR_SINGLE_CALL: ${ARTEX_SUPERVISOR_SINGLE_CALL:-1}
+      ARTEX_MAX_TOOL_CONCURRENCY: ${ARTEX_MAX_TOOL_CONCURRENCY:-10}
       # Shortest planner heartbeat a task may ask for, in seconds (default 600, at least 60).
       ARTEX_MIN_PLAN_HEARTBEAT_S: ${ARTEX_MIN_PLAN_HEARTBEAT_S:-}
       # Opt-in shared browser with live view and operator take-over (Function -> Browser),

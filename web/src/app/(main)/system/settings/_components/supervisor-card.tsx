@@ -33,6 +33,7 @@ const STRATEGY_LABELS: Record<string, string> = {
 
 const DEFAULT_CFG: SupervisorConfig = {
   enabled: false,
+  single_call: false,
   profile_id: 0,
   interval_sec: 120,
   min_actions: 8,
@@ -74,6 +75,7 @@ export function SupervisorCard() {
       setOrder(nextOrder);
       setCfg({
         enabled: res.enabled,
+        single_call: res.single_call ?? false,
         profile_id: res.profile_id,
         interval_sec: res.interval_sec,
         min_actions: res.min_actions,
@@ -183,6 +185,25 @@ export function SupervisorCard() {
             </p>
           </div>
           <Switch checked={cfg.enabled} disabled={loading || saving} onCheckedChange={toggleEnabled} />
+        </div>
+
+        <div className="flex items-center justify-between gap-4 rounded-md border p-3">
+          <div className="space-y-0.5">
+            <div className="font-medium text-sm">Single-Call Multi-Lens Mode</div>
+            <p className="text-muted-foreground text-xs">
+              Evaluates all active strategy lenses in 1 LLM call (~5x fewer requests and tokens) with the same consensus
+              merge.
+            </p>
+          </div>
+          <Switch
+            checked={Boolean(cfg.single_call)}
+            disabled={loading || saving}
+            onCheckedChange={(single_call) => {
+              const next = { ...cfg, single_call };
+              setCfg(next);
+              void persist(next, single_call ? "Single-call mode enabled" : "Single-call mode disabled");
+            }}
+          />
         </div>
 
         <div className="space-y-2">

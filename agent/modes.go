@@ -39,7 +39,7 @@ var engagementModes = []EngagementMode{
 		SupervisorStrategy: "offensive",
 		Safety:             EngagementSafety{ScopeStrictness: "moderate", DoSProtection: true, StealthMode: false, ExfiltrationGuard: true, ExploitationAllowed: true},
 		ToolPhasePriority:  []string{"recon", "enumeration", "exploitation", "reporting"},
-		RecommendedSkills:  []string{"api-recon", "api-security"},
+		RecommendedSkills:  []string{"recon-web-osint", "api-recon", "api-security", "web-injection", "web-auth-session", "web-ssrf-request-abuse", "web-xss-client-side", "web-file-upload-traversal", "finding-evidence"},
 		ReportFormat:       "standard",
 	},
 	{
@@ -51,7 +51,7 @@ var engagementModes = []EngagementMode{
 		SupervisorStrategy: "validation",
 		Safety:             EngagementSafety{ScopeStrictness: "strict", DoSProtection: true, StealthMode: false, ExfiltrationGuard: true, ExploitationAllowed: true},
 		ToolPhasePriority:  []string{"recon", "enumeration", "api_web", "exploitation"},
-		RecommendedSkills:  []string{"api-recon", "api-security", "pentest-browser"},
+		RecommendedSkills:  []string{"recon-web-osint", "api-recon", "api-security", "web-injection", "web-ssrf-request-abuse", "web-auth-session", "web-xss-client-side", "web-file-upload-traversal", "pentest-browser", "finding-evidence"},
 		ReportFormat:       "bug-bounty",
 	},
 	{
@@ -63,7 +63,7 @@ var engagementModes = []EngagementMode{
 		SupervisorStrategy: "stealth",
 		Safety:             EngagementSafety{ScopeStrictness: "moderate", DoSProtection: true, StealthMode: true, ExfiltrationGuard: true, ExploitationAllowed: true},
 		ToolPhasePriority:  []string{"recon", "enumeration", "exploitation"},
-		RecommendedSkills:  []string{"bbot-recon", "proto-smb", "proto-ldap", "proto-ssh"},
+		RecommendedSkills:  []string{"recon-web-osint", "bbot-recon", "ad-network-audit", "cloud-k8s-audit", "proto-smb", "proto-ldap", "proto-ssh", "nuclei-scan"},
 		ReportFormat:       "red-team",
 	},
 	{
@@ -75,7 +75,7 @@ var engagementModes = []EngagementMode{
 		SupervisorStrategy: "offensive",
 		Safety:             EngagementSafety{ScopeStrictness: "none", DoSProtection: false, StealthMode: false, ExfiltrationGuard: false, ExploitationAllowed: true},
 		ToolPhasePriority:  []string{"enumeration", "exploitation", "reverse-engineering"},
-		RecommendedSkills:  []string{"api-security", "ghidra"},
+		RecommendedSkills:  []string{"api-security", "web-injection", "web-ssrf-request-abuse", "web-file-upload-traversal", "ghidra", "binary-security-review"},
 		ReportFormat:       "ctf",
 	},
 	{
@@ -87,7 +87,7 @@ var engagementModes = []EngagementMode{
 		SupervisorStrategy: "steady",
 		Safety:             EngagementSafety{ScopeStrictness: "moderate", DoSProtection: true, StealthMode: false, ExfiltrationGuard: true, ExploitationAllowed: false},
 		ToolPhasePriority:  []string{"enumeration", "supply_chain", "forensics"},
-		RecommendedSkills:  []string{"codeaudit"},
+		RecommendedSkills:  []string{"codeaudit", "gsc-sast", "third-party-code-review", "cloud-k8s-audit", "ad-network-audit", "finding-evidence"},
 		ReportFormat:       "defensive",
 	},
 	{
@@ -99,7 +99,7 @@ var engagementModes = []EngagementMode{
 		SupervisorStrategy: "steady",
 		Safety:             EngagementSafety{ScopeStrictness: "strict", DoSProtection: true, StealthMode: false, ExfiltrationGuard: false, ExploitationAllowed: false},
 		ToolPhasePriority:  []string{"forensics", "utility"},
-		RecommendedSkills:  []string{},
+		RecommendedSkills:  []string{"finding-evidence", "patch-diff"},
 		ReportFormat:       "forensic",
 	},
 	{
@@ -111,7 +111,7 @@ var engagementModes = []EngagementMode{
 		SupervisorStrategy: "steady",
 		Safety:             EngagementSafety{ScopeStrictness: "none", DoSProtection: false, StealthMode: false, ExfiltrationGuard: false, ExploitationAllowed: true},
 		ToolPhasePriority:  []string{"reverse-engineering", "forensics"},
-		RecommendedSkills:  []string{"ghidra"},
+		RecommendedSkills:  []string{"ghidra", "rea", "binary-security-review", "electron-fuses", "patch-diff"},
 		ReportFormat:       "re",
 	},
 	{
@@ -123,7 +123,7 @@ var engagementModes = []EngagementMode{
 		SupervisorStrategy: "validation",
 		Safety:             EngagementSafety{ScopeStrictness: "strict", DoSProtection: true, StealthMode: false, ExfiltrationGuard: true, ExploitationAllowed: true},
 		ToolPhasePriority:  []string{"mobile", "enumeration", "api_web"},
-		RecommendedSkills:  []string{"api-recon", "api-security"},
+		RecommendedSkills:  []string{"android-surface", "android-device", "api-recon", "api-security", "web-auth-session", "finding-evidence"},
 		ReportFormat:       "mobile",
 	},
 }

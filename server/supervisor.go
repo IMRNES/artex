@@ -34,6 +34,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"os"
 	"regexp"
 	"runtime/debug"
 	"sort"
@@ -61,6 +62,9 @@ type SupervisorConfig struct {
 	// Strategies is the ordered set of strategy supervisors that run together.
 	// Empty falls back to Strategy (see strategyLanes).
 	Strategies []string `json:"strategies"`
+	// SingleCall consolidates all strategy lanes into one multi-lens LLM call
+	// (5x fewer requests/tokens). Defaults to ARTEX_SUPERVISOR_SINGLE_CALL.
+	SingleCall bool `json:"single_call,omitempty"`
 }
 
 // supervisorStrategyOrder lists the five supervisors that run together by
@@ -74,6 +78,11 @@ func allSupervisorStrategies() []string {
 }
 
 func defaultSupervisorConfig() SupervisorConfig {
+	single := false
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_SUPERVISOR_SINGLE_CALL"))) {
+	case "1", "true", "on", "yes":
+		single = true
+	}
 	return SupervisorConfig{
 		Enabled:     false,
 		ProfileID:   0,
@@ -82,6 +91,7 @@ func defaultSupervisorConfig() SupervisorConfig {
 		MaxEvents:   40,
 		Strategy:    "all",
 		Strategies:  allSupervisorStrategies(),
+		SingleCall:  single,
 	}
 }
 
@@ -222,10 +232,11 @@ type supervisorTask struct {
 	cleanup   bool
 	// Rolling state, merged from every supervisor's episodes (merged by code;
 	// the model never rewrites history wholesale).
-	phase    string   // recon/enum/vuln_mapping/exploitation/post/report
-	tested   []string // confirmed conclusions (deduplicated union, capped)
-	excluded []string // excluded directions (deduplicated union, capped)
-	lanes    map[string]*supervisorLane
+	phase        string   // recon/enum/vuln_mapping/exploitation/post/report
+	tested       []string // confirmed conclusions (deduplicated union, capped)
+	excluded     []string // excluded directions (deduplicated union, capped)
+	lastHintHash string
+	lanes        map[string]*supervisorLane
 }
 
 type Supervisor struct {
@@ -557,6 +568,86 @@ func (sv *Supervisor) runLaneBatch(t *Task, events []db.Activity, state supervis
 	return results
 }
 
+// runSingleCallBatch evaluates every requested strategy lane in one LLM call
+// to cut supervisor token usage and latency by ~Nx while keeping the exact same
+// per-lane merge semantics.
+func (sv *Supervisor) runSingleCallBatch(t *Task, events []db.Activity, state supervisorTask, cfg SupervisorConfig, lanes []string, prov llm.Provider, maxTokens int) []supervisorLaneResult {
+	results := make([]supervisorLaneResult, len(lanes))
+	for i, name := range lanes {
+		results[i].Strategy = name
+	}
+	if prov == nil {
+		for i := range results {
+			results[i].Err = fmt.Errorf("the LLM provider is unavailable")
+		}
+		return results
+	}
+	var sb strings.Builder
+	sb.WriteString("Evaluate the SAME activity stream below simultaneously from each listed strategy lens.\n")
+	sb.WriteString("Strategy lenses:\n")
+	for _, name := range lanes {
+		fmt.Fprintf(&sb, "- %s: %s\n", name, supervisorStrategies[name])
+	}
+	sb.WriteString("\n")
+	laneCfg := cfg
+	laneCfg.Strategy = strings.Join(lanes, ",")
+	if taskCtx := activeTaskContext(t); taskCtx != "" {
+		sb.WriteString(taskCtx + "\n")
+	}
+	sb.WriteString(renderSupervisorInput(events, state, laneCfg))
+	sb.WriteString("\nOutput ONLY one JSON object (no markdown fence, no extra text) shaped as:\n")
+	sb.WriteString(`{"lanes":{"<strategy>":{"phase":"...","assessment":"...","recommended_strategy":"","avoid":[],"next":[],"excluded":[],"tested":[]}}}`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), supervisorCallTimeout)
+	defer cancel()
+	ctx = llmrec.WithWorker(ctx, supervisorLaneV2)
+	text, err := streamCollectText(ctx, prov, supervisorSystemPrompt, sb.String(), maxTokens)
+	if err != nil {
+		for i := range results {
+			results[i].Err = err
+		}
+		return results
+	}
+	raw := strings.TrimSpace(text)
+	if i := strings.IndexByte(raw, '{'); i >= 0 {
+		raw = raw[i:]
+	}
+	if j := strings.LastIndexByte(raw, '}'); j >= 0 && j+1 <= len(raw) {
+		raw = raw[:j+1]
+	}
+	var envelope struct {
+		Lanes map[string]json.RawMessage `json:"lanes"`
+	}
+	if err := json.Unmarshal([]byte(raw), &envelope); err != nil || len(envelope.Lanes) == 0 {
+		// Fallback: treat the response as a single episode shared by all lanes.
+		ep, perr := parseSupervisorEpisode(text)
+		if perr != nil {
+			for i := range results {
+				results[i].Err = fmt.Errorf("single-call parse failed: %w (raw=%s)", perr, preview(text, 240))
+			}
+			return results
+		}
+		for i := range results {
+			results[i].Episode = ep
+		}
+		return results
+	}
+	for i, name := range lanes {
+		laneRaw, ok := envelope.Lanes[name]
+		if !ok {
+			results[i].Err = fmt.Errorf("lane %q missing from single-call response", name)
+			continue
+		}
+		ep, perr := parseSupervisorEpisode(string(laneRaw))
+		if perr != nil {
+			results[i].Err = fmt.Errorf("lane %q parse failed: %w", name, perr)
+			continue
+		}
+		results[i].Episode = ep
+	}
+	return results
+}
+
 // supervisorMerged is the code-merged verdict of one supervisor panel round.
 type supervisorMerged struct {
 	Episode          supervisorEpisode
@@ -766,7 +857,12 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 		return
 	}
 	budget := collectBudget(llmCfg, supervisorMaxTokens)
-	results := sv.runLaneBatch(t, events, state, cfg, lanes, prov, budget)
+	var results []supervisorLaneResult
+	if cfg.SingleCall && len(lanes) > 1 {
+		results = sv.runSingleCallBatch(t, events, state, cfg, lanes, prov, budget)
+	} else {
+		results = sv.runLaneBatch(t, events, state, cfg, lanes, prov, budget)
+	}
 
 	sv.mu.Lock()
 	if e, ok := sv.tasks[taskID]; ok {
@@ -847,6 +943,21 @@ func (sv *Supervisor) analyze(taskID string, events []db.Activity, state supervi
 	hints := buildSupervisorHints(merged)
 	if len(hints) == 0 {
 		logSupervisorOutcome(taskID, merged.Episode, nil)
+		return
+	}
+	hsum := sha256.Sum256([]byte(strings.Join(hints, "\n")))
+	hintHash := hex.EncodeToString(hsum[:8])
+	sv.mu.Lock()
+	dup := false
+	if e, ok := sv.tasks[taskID]; ok {
+		if e.lastHintHash == hintHash {
+			dup = true
+		} else {
+			e.lastHintHash = hintHash
+		}
+	}
+	sv.mu.Unlock()
+	if dup {
 		return
 	}
 	note := renderSupervisorPanelNote(merged, results)

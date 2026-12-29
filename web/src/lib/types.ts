@@ -83,6 +83,7 @@ export interface SupervisorLaneStatus {
 
 export interface SupervisorConfig {
   enabled: boolean;
+  single_call?: boolean;
   profile_id: number;
   interval_sec: number;
   min_actions: number;
@@ -142,6 +143,7 @@ export interface SupervisorLaneStatus {
 
 export interface SupervisorConfig {
   enabled: boolean;
+  single_call?: boolean;
   profile_id: number;
   interval_sec: number;
   min_actions: number;
@@ -263,6 +265,7 @@ export interface SupervisorLaneStatus {
 
 export interface SupervisorConfig {
   enabled: boolean;
+  single_call?: boolean;
   profile_id: number;
   interval_sec: number;
   min_actions: number;
@@ -1031,6 +1034,7 @@ export interface SupervisorLaneStatus {
 
 export interface SupervisorConfig {
   enabled: boolean;
+  single_call?: boolean;
   profile_id: number;
   interval_sec: number;
   min_actions: number;
@@ -1953,6 +1957,7 @@ export interface SupervisorLaneStatus {
 
 export interface SupervisorConfig {
   enabled: boolean;
+  single_call?: boolean;
   profile_id: number;
   interval_sec: number;
   min_actions: number;
@@ -2042,6 +2047,7 @@ export interface SupervisorLaneStatus {
 
 export interface SupervisorConfig {
   enabled: boolean;
+  single_call?: boolean;
   profile_id: number;
   interval_sec: number;
   min_actions: number;
@@ -2102,6 +2108,7 @@ export interface SupervisorLaneStatus {
 
 export interface SupervisorConfig {
   enabled: boolean;
+  single_call?: boolean;
   profile_id: number;
   interval_sec: number;
   min_actions: number;
@@ -2863,6 +2870,7 @@ export interface SupervisorLaneStatus {
 
 export interface SupervisorConfig {
   enabled: boolean;
+  single_call?: boolean;
   profile_id: number;
   interval_sec: number;
   min_actions: number;
