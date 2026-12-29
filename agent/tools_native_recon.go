@@ -29,7 +29,8 @@ import (
 
 const sandboxDNSScript = `set -eu
 if command -v dnsx >/dev/null 2>&1; then
-  exec dnsx -d "$1" -a -aaaa -cname -mx -txt -ns -resp -json -silent
+  printf '%s\n' "$1" | dnsx -a -aaaa -cname -mx -txt -ns -resp -json -silent
+  exit 0
 fi
 if command -v python3 >/dev/null 2>&1; then
   exec python3 -c '
@@ -124,7 +125,7 @@ exit 127
 
 const sandboxWAFScript = `set -eu
 if command -v curl >/dev/null 2>&1; then
-  exec curl -sS -i --max-time 12 --max-redirs 0 -k -A 'Mozilla/5.0 (compatible; ARTEX-Probe/1.0)' -- "$1"
+  exec curl -sS -i --http1.1 --max-time 12 --max-redirs 0 -k -A 'Mozilla/5.0 (compatible; ARTEX-Probe/1.0)' -- "$1"
 fi
 if command -v python3 >/dev/null 2>&1; then
   exec python3 -c '
@@ -543,6 +544,12 @@ func normalizeCurlHTTPOutput(raw string) string {
 			continue
 		}
 		break
+	}
+	// Go's http.ReadResponse rejects "HTTP/2" and "HTTP/3" without a minor version.
+	if strings.HasPrefix(normalized, "HTTP/2 ") {
+		normalized = "HTTP/2.0 " + normalized[len("HTTP/2 "):]
+	} else if strings.HasPrefix(normalized, "HTTP/3 ") {
+		normalized = "HTTP/3.0 " + normalized[len("HTTP/3 "):]
 	}
 	if idx := strings.Index(normalized, "\n\n"); idx >= 0 {
 		hdr := strings.ReplaceAll(normalized[:idx], "\n", "\r\n")
